@@ -5,8 +5,9 @@ Choices made while porting, with the reason for each. Where Limulus does somethi
 
 ## What it's compared with
 
-- **ShellCheck 0.12.0**, the official binary of the release for each platform. When the binary and the source
-  disagree, the binary wins.
+- **ShellCheck 0.12.0**, the official binary of the release for each platform. A few error messages differ
+  between those binaries, and there the one for Linux on x86-64 wins. When the binary and the source disagree,
+  the binary wins.
 - **Versions of the Haskell libraries.** The binary contains `parsec-3.1.18.0`, `regex-tdfa-1.3.2.7`,
   `Diff-2.0.1`, `fgl-5.8.3.1`, `containers-0.7` and `aeson-2.3.3.0`. Parts of its output depend on how those
   behave. `scripts/setup --library` fetches the sources of the ones that matter.
