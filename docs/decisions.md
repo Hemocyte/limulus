@@ -16,11 +16,11 @@ Choices made while porting, with the reason for each. Where Limulus does somethi
 
 ## Where the code started
 
-Hemolint is a linter for Dockerfiles in Blood, by the author of Limulus. It isn't public yet.
+[Hemolint](https://github.com/mschieller/hemolint) is a linter for Dockerfiles in Blood, by the author of
+Limulus.
 
-- `packages/shell` and `packages/unicode` started as Hemolint's parser. The part of `shell`'s interface that
-  Hemolint uses still works, and `scripts/try-hemolint` runs all of Hemolint's checks with these packages in
-  place of its own.
+- `packages/shell` and `packages/unicode` started as Hemolint's parser. Now Hemolint takes them from here,
+  together with the checks. `scripts/try-hemolint` runs its checks with the last commit of Limulus.
 - `scripts/lib/haskell.py`, the small Haskell interpreter that converts tests, came from there too.
 - `corpus/dockerfiles.tsv` is Hemolint's list of Dockerfiles, for the scripts in `RUN`.
 

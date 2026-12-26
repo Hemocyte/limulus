@@ -1,4 +1,4 @@
-// Written by scripts/generate-unicode from Unicode 16.
+// Written by scripts/generate-unicode from the data of Unicode 16. The README has its license.
 namespace unicode
 
 /// Where a run of characters of one class starts, times 8, plus the class.

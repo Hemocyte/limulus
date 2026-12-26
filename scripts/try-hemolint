@@ -1,111 +1,61 @@
 #!/usr/bin/env python3
-"""Compiles Limulus into a copy of Hemolint, and runs all of Hemolint's checks there.
+"""Runs the checks of Hemolint, a linter for Dockerfiles, with this Limulus instead of a released one.
 
-    scripts/try-hemolint          a few minutes
-    scripts/try-hemolint --quick  only the types, the contract and tests of the rules, and the program
+    HEMOLINT=https://github.com/mschieller/hemolint scripts/try-hemolint
+    HEMOLINT=../hemolint scripts/try-hemolint --quick   without the comparisons on many files
 
-Hemolint checks Dockerfiles, and can use Limulus instead of the program `shellcheck`. It isn't
-public yet, so this only runs if the environment variable HEMOLINT names a checkout of it. The
-checkout itself isn't changed. The copy, of its last commit, is in .tools/hemolint. It takes
-Limulus from the last commit here, as a Git dependency, and has no `shellcheck` in its PATH.
+Without the environment variable HEMOLINT this does nothing, since a change in Hemolint shouldn't
+fail the checks here. It works on a copy of the last commit there, in .tools/hemolint, and takes
+Limulus from the last commit here.
 """
 import argparse, fcntl, os, pathlib, re, shutil, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TRIAL = ROOT / ".tools/hemolint"
-HEMOLINT = pathlib.Path(os.environ.get("HEMOLINT") or "/nonexistent")
+HEMOLINT = os.environ.get("HEMOLINT")
 # The status that tells scripts/check that a step didn't run.
 SKIPPED = 77
 # Blood asks for this before packages from this computer may use others from here.
-ENV = {**os.environ, "BLOOD_PKG_ALLOW_LOCAL": "1",
-       "PATH": f"{TRIAL / '.tools/bin'}:{os.environ.get('PATH', '')}:{pathlib.Path.home() / '.blood/bin'}"}
+ENV = {**os.environ, "BLOOD_PKG_ALLOW_LOCAL": "1", "PATH": f"{os.environ.get('PATH', '')}:{pathlib.Path.home() / '.blood/bin'}"}
 
 
-def run(*command, cwd=None):
-    if subprocess.run(command, cwd=cwd or TRIAL, env=ENV).returncode:
+def run(*command, cwd=TRIAL):
+    if subprocess.run(command, cwd=cwd, env=ENV).returncode:
         sys.exit(f"try-hemolint: {' '.join(map(str, command))} failed")
-
-
-def edit(name, *changes):
-    """Replaces texts that have to be there."""
-    path = TRIAL / name
-    text = path.read_text()
-    for old, new in changes:
-        if old not in text:
-            sys.exit(f"try-hemolint: {name} in Hemolint no longer has {old!r}")
-        text = text.replace(old, new)
-    path.write_text(text)
 
 
 def copy():
     shutil.rmtree(TRIAL, ignore_errors=True)
-    run("git", "clone", "--quiet", "--no-hardlinks", HEMOLINT, TRIAL, cwd=ROOT)
+    # A path is relative to where this was started.
+    run("git", "clone", "--quiet", "--no-hardlinks", HEMOLINT, TRIAL, cwd=None)
     # Downloads that Hemolint's scripts check by SHA-256.
     for name in ("dl", "corpus"):
-        if (HEMOLINT / ".tools" / name).is_dir():
-            shutil.copytree(HEMOLINT / ".tools" / name, TRIAL / ".tools" / name)
+        there = pathlib.Path(HEMOLINT) / ".tools" / name
+        if there.is_dir():
+            shutil.copytree(there, TRIAL / ".tools" / name)
 
 
-def use_limulus():
+def use_this_limulus():
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
     if subprocess.run(["git", "status", "--porcelain", "packages"], cwd=ROOT, check=True, capture_output=True).stdout:
         print("try-hemolint: this uses the last commit, without the changes since", file=sys.stderr)
-    package = lambda name: (f'Dep {{ name: "{name}", source: .Git {{ url: "file://{ROOT}", rev: "{commit}", '
-                            f'path: "packages/{name}" }} }}')
-    for name in ("shell", "unicode"):
-        shutil.rmtree(TRIAL / "packages" / name)
-    # No library starts a process any more. The program still provides all of `std.sys.Host`.
-    for path in sorted(TRIAL.glob("packages/*/package.blood")):
-        text = path.read_text().replace(", caps: [.Process]", "").replace("caps: [.Process]", "caps: []")
-        for name in ("shell", "unicode"):
-            text = text.replace(f'Dep {{ name: "{name}", source: .Workspace }}', package(name))
+    changed = 0
+    for path in TRIAL.glob("packages/*/package.blood"):
+        text, count = re.subn(r'url: "https://github\.com/mschieller/limulus\.git", tag: "[^"]*"',
+                              f'url: "file://{ROOT}", rev: "{commit}"', path.read_text())
         path.write_text(text)
-    edit("packages/analyzer/package.blood", ("caps: []\n", f"caps: []\n    deps: [{package('limulus')}]\n"))
-    (TRIAL / "packages/analyzer/shellcheck.blood").unlink()
-    shutil.copy(ROOT / "scripts/hemolint/limulus.blood", TRIAL / "packages/analyzer/limulus.blood")
-    edit("packages/analyzer/contract_tests.blood",
-         ("shellcheck meets the contract", "Limulus meets the contract"),
-         ("std.sys.Host, ShellAnalyzer.Shellcheck", "ShellAnalyzer.Limulus"))
-    edit("packages/hemolint/main.blood", ("analyzer.ShellAnalyzer.Shellcheck", "analyzer.ShellAnalyzer.Limulus"))
-    # The tests of the rules no longer need to start a process either.
-    host = re.compile(r"    provide \{ std\.sys\.Host \} \{\n(.*?)\n    \}\n", re.S)
-    for path in TRIAL.glob("packages/rules/*_tests.blood"):
-        text = path.read_text()
-        new = text.replace("analyzer.ShellAnalyzer.Shellcheck", "analyzer.ShellAnalyzer.Limulus").replace(", std.sys.Process", "")
-        new = host.sub(lambda m: re.sub("(?m)^    ", "", m[1]) + "\n", new)
-        if new != text:
-            path.write_text(new)
-
-
-def adapt_scripts():
-    """Hemolint's scripts expect the external program in a few places."""
-    edit("scripts/port-tests", ('body = "    provide { std.sys.Host } {\\n" + re.sub("(?m)^(?=.)", "    ", body) + "    }\\n"', "pass"))
-    # Comparing the parsers still needs ShellCheck, but not in PATH.
-    edit("scripts/setup", ('"$tools/bin/shellcheck"', '"$tools/reference/shellcheck"'), ('mkdir -p "$tools/bin"', 'mkdir -p "$tools/bin" "$tools/reference"'))
-    edit("scripts/compare-shell", (".tools/bin/shellcheck", ".tools/reference/shellcheck"))
-    # The program works without `shellcheck`, and never calls one.
-    path = TRIAL / "scripts/test-program"
-    text = path.read_text()
-    without = lambda name: re.compile(r'    expect\("' + re.escape(name) + r'".*?\n(?=\n|    \S)', re.S)
-    for name, new in (
-        ("no shellcheck", '    expect("no shellcheck", run("Dockerfile", cwd=here, path=str(here / "empty")), lambda r: r == (1, finding("Dockerfile"), ""))\n'),
-        ("no shellcheck and no script", '    expect("no script", run("plain", cwd=here, path=str(here / "empty")), lambda r: r == (0, "", ""))\n'),
-        ("a shellcheck that fails", '    expect("another shellcheck", run("Dockerfile", cwd=here, path=f"{broken}:/bin"), lambda r: r == (1, finding("Dockerfile"), ""))\n'),
-        ("a shellcheck that can't run", ""),
-    ):
-        text, count = without(name).subn(lambda _: new, text)
-        if count != 1:
-            sys.exit(f"try-hemolint: scripts/test-program in Hemolint changed at {name!r}")
-    start, end = text.index("    # Ctrl-C reaches"), text.index("    # Many scripts")
-    path.write_text(text[:start] + text[end:])
+        changed += count
+    if not changed:
+        sys.exit("try-hemolint: no package of Hemolint depends on a tag of Limulus")
+    run("blood", "pkg", "lock")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--quick", action="store_true")
     options = parser.parse_args()
-    if not HEMOLINT.is_dir():
-        print("skipped, because HEMOLINT doesn't name a checkout of Hemolint")
+    if not HEMOLINT:
+        print("skipped, because HEMOLINT doesn't name a repository of Hemolint")
         return SKIPPED
     TRIAL.parent.mkdir(exist_ok=True)
     lock = open(TRIAL.with_suffix(".lock"), "w")
@@ -114,20 +64,21 @@ def main():
     except BlockingIOError:
         sys.exit("try-hemolint: another trial is running")
     copy()
-    use_limulus()
-    adapt_scripts()
-    run("blood", "pkg", "lock")
-    if shutil.which("shellcheck", path=ENV["PATH"]):
-        sys.exit("try-hemolint: there's a `shellcheck` in PATH, so this can't show that Hemolint works without it")
-    if options.quick:
-        run("scripts/setup")
-        run("blood", "check")
-        run("blood", "test", "--all-reaching", "analyzer", "rules")
-        run("scripts/build")
-        run("scripts/test-program")
-    else:
-        run("scripts/check")
-    print("Hemolint works with Limulus")
+    use_this_limulus()
+    # Not Hemolint's scripts/check, which also wants a released version of Limulus.
+    run("scripts/setup")
+    run("scripts/build")
+    run("blood", "check")
+    run("blood", "test")
+    run("scripts/test-program")
+    run("scripts/compare", "--cases")
+    if not options.quick:
+        run("scripts/test-limits", "--no-build")
+        run("scripts/fetch-corpus")
+        run("scripts/compare", "--held-out")
+        run("scripts/compare", "--mutate", "1500")
+        run("scripts/compare-shell", "--mutate", "1000")
+    print("Hemolint works with this Limulus")
     return 0
 
 
