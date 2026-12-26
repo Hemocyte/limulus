@@ -103,7 +103,8 @@ priv fn reason(path: str, error: std.sys.IoError) -> str {
         .Denied => "permission denied (Permission denied)"
         .IsDir => "inappropriate type (is a directory)"
         .NotDir => "inappropriate type (Not a directory)"
-        .Other(code) if code == 40 => "invalid argument (Symbolic link loop)"
+        .Other(code) if code == std.os.ELOOP => "invalid argument (Symbolic link loop)"
+        .Other(code) if code == std.os.ENAMETOOLONG => "invalid argument (Filename too long)"
         _ => "failed (${error.kind.message()})"
     }
     "$path: openBinaryFile: $why"

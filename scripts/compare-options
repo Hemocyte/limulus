@@ -30,7 +30,7 @@ def project(place):
 
 def command(line, place):
     """The environment, the arguments and standard input of a line."""
-    words = shlex.split(line.replace("$PWD", str(place)))
+    words = shlex.split(line.replace("$PWD", str(place)).replace("$LONG_NAME", cases.LONG_NAME))
     env = dict(programs.ENV)
     while words and re.match(r"[A-Z_]+=", words[0]):
         name, _, value = words.pop(0).partition("=")

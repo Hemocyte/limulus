@@ -52,8 +52,20 @@ cause = """
 `readFilesFrom` in shellcheck.hs doesn't catch errors that come up after opening the file.
 Limulus replaces what isn't UTF-8, as in scripts, and says that standard input can't be read twice."""
 evidence = "`shellcheck --files-from - --files-from - < list` ends with a call stack and exit code 1."
-when.shellcheck = { exit = '^1$', stderr = '^shellcheck: [^\n]*: hGetContents: (invalid argument \(cannot decode byte sequence|illegal operation \(handle is semi-closed)' }
+when.shellcheck = { exit = '^1$', stderr = '^shellcheck: (Uncaught exception [^\n]*:\n\n)?[^\n]*: hGetContents: (invalid argument \(cannot decode byte sequence|illegal operation \(handle is semi-closed)' }
 when.limulus = { exit = '^2$' }
+
+[[difference]]
+id = "file-errors"
+title = "ShellCheck's programs word two errors about files differently"
+cause = """
+The text comes from the C library that each official program was built with. Limulus says the same as the one for
+Linux on x86-64 on every platform."""
+evidence = "For a link to itself, ShellCheck 0.12.0 prints `Symbolic link loop` on Linux on x86-64, and `Too many levels of symbolic links` on Linux on arm64 and on macOS."
+renames = [
+    ['Too many levels of symbolic links', 'Symbolic link loop'],
+    ['File name too long', 'Filename too long'],
+]
 
 [[difference]]
 id = "nested-too-deeply"
