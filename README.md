@@ -174,7 +174,7 @@ It adds this line to the `deps` in `package.blood`, and locks the exact commit i
 the line yourself, run `blood pkg lock` after it.
 
 ```blood
-Dep { name: "limulus", source: .Git { url: "https://github.com/mschieller/limulus.git", tag: "v0.1.0", path: "packages/limulus" }, caps: [] }
+Dep { name: "limulus", source: .Git { url: "https://github.com/mschieller/limulus.git", tag: "v0.1.0", path: "packages/limulus" } }
 ```
 
 <!-- x-release-please-end -->
