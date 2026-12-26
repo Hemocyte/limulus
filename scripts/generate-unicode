@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Writes the table of character classes in packages/unicode.
+
+It has to agree with the Haskell library that ShellCheck was built with, which follows the general
+categories of Unicode 16. Python 3.14 has those.
+"""
+import pathlib, sys, unicodedata
+
+if unicodedata.unidata_version != "16.0.0":
+    sys.exit("generate-unicode: this needs a Python with Unicode 16, such as 3.14")
+CLASSES = {"Lu": 1, "Ll": 1, "Lt": 1, "Lm": 2, "Lo": 2, "Nd": 3, "Nl": 4, "No": 4}
+starts, last = [], None
+for c in range(0x110000):
+    now = CLASSES.get(unicodedata.category(chr(c)), 0)
+    if now != last:
+        starts.append(c * 8 + now)
+        last = now
+rows = [", ".join(map(str, starts[i : i + 12])) for i in range(0, len(starts), 12)]
+path = pathlib.Path(__file__).resolve().parent.parent / "packages/unicode/table.blood"
+path.write_text(
+    "// Written by scripts/generate-unicode from the data of Unicode 16. The README has its license.\nnamespace unicode\n\n"
+    "/// Where a run of characters of one class starts, times 8, plus the class.\n"
+    f"priv const STARTS: [u32; {len(starts)}] = [\n" + "".join(f"    {r},\n" for r in rows) + "]\n")

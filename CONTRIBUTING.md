@@ -80,7 +80,6 @@ Never run a script from the corpus. The scripts are other people's, and Limulus 
 | `scripts/compare-codes` | Whether Limulus has every `SC` code that's in ShellCheck's source |
 | `scripts/test-limits` | Extremely nested, long and ambiguous scripts |
 | `scripts/benchmark` | Speed and memory next to ShellCheck, `--against FILE` also next to another build of Limulus |
-| `scripts/try-hemolint` | Builds a linter for Dockerfiles with Limulus in it. That project isn't public yet, so this is skipped without it. |
 
 CI does the full check every night and for each release. ShellCheck's answers stay in `.tools/cache`, which
 makes later runs faster.
