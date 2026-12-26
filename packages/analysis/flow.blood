@@ -110,7 +110,7 @@ priv struct State {
     local: u32 = EMPTY
     prefix: u32 = EMPTY
     functions: u32 = EMPTY
-    /// The nodes that may have set `$?`, as an index into `Engine.sets` plus 1, or 0 if
+    /// The nodes that may have set `$?`, as an index into `Engine.exits` plus 1, or 0 if
     /// nothing did.
     exits: u32 = 0
     unreachable: bool = false
@@ -233,6 +233,36 @@ priv fn Neighbors.range(n: Neighbors, step: u32) -> (u64, u64) {
     (n.starts[step.to_u64()].to_u64(), n.starts[step.to_u64() + 1].to_u64())
 }
 
+/// The nodes that may have set `$?`: a set, or all that are in two others. After a command
+/// with thousands of branches, a set for each merge would take gigabytes, and hardly
+/// any script asks for one.
+@derive(Copy)
+priv struct Exits {
+    /// The index in `Engine.sets`, or `NOWHERE` until somebody asks.
+    set: u32 = NOWHERE
+    a: u32 = 0
+    b: u32 = 0
+}
+
+/// The sets that `at` consists of.
+priv fn parts_of(exits: Vec<Exits>, at: u32) -> Vec<u32> {
+    if exits[at.to_u64()].set != NOWHERE { return [exits[at.to_u64()].set] }
+    let out: Vec<u32> = []
+    let known: Set<u32> = Set.new()
+    let open: Vec<u32> = [at]
+    while open.try_pop() is .Some(next) {
+        if !known.insert(next) { continue }
+        let e = exits[next.to_u64()]
+        if e.set != NOWHERE {
+            out.push(e.set)
+        } else {
+            open.push(e.a)
+            open.push(e.b)
+        }
+    }
+    out
+}
+
 /// The most merges of map nodes to remember. It has to be a power of 2.
 priv const MOST_MERGES: u64 = 4096
 
@@ -256,6 +286,7 @@ priv struct Engine {
     /// where 0 is an unknown one.
     sets: Vec<Vec<u32>> = []
     set_index: Map<Vec<u32>, u32> = Map.new()
+    exits: Vec<Exits> = []
     /// The last merges, each at a place that depends on its nodes. The length is a power
     /// of 2.
     merges: Vec<Merge>
@@ -348,6 +379,25 @@ priv fn Engine.new_union(mut e: Engine, a: u32, b: u32) -> u32 {
     if out.len() == x.len() { return a }
     if out.len() == y.len() { return b }
     e.set(out)
+}
+
+/// Adds something to `exits`, and gives what refers to it in a state.
+priv fn Engine.exits_of(mut e: Engine, exits: Exits) -> u32 {
+    e.exits.push(exits)
+    e.exits.len().to_u32()
+}
+
+/// The set for what a state has in `exits`.
+priv fn Engine.exit_set(mut e: Engine, exits: u32) -> u32 {
+    let at = exits.to_u64() - 1
+    if e.exits[at].set != NOWHERE { return e.exits[at].set }
+    let all: Vec<u32> = []
+    for part in parts_of(e.exits, exits - 1) { all.append_cloned(e.sets[part.to_u64()]) }
+    all.sort()
+    all.dedup()
+    let set = e.set(all)
+    e.exits[at].set = set
+    set
 }
 
 /// The unset variable, whose value is known to be empty.
@@ -528,17 +578,18 @@ pub fn Engine.read_function(mut e: Engine, name: u32) -> u32 {
     targets
 }
 
+/// What may have set `$?`, as a state has it.
 pub fn Engine.read_exits(mut e: Engine) -> u32 {
-    if e.input.exits != 0 { return e.input.exits - 1 }
+    if e.input.exits != 0 { return e.input.exits }
     let i = e.frames.len()
     let found: u32 = 0
     while i > 0 && found == 0 {
         i -= 1
         found = e.frames[i].state.exits
     }
-    let set = if found == 0 { e.set([]) } else { found - 1 }
+    let set = if found == 0 { e.set([]) } else { e.exit_set(found) }
     e.depend(i, .Exits(set))
-    set
+    if found == 0 { e.exits_of(Exits { set }) } else { found }
 }
 
 // Writing to the output
@@ -635,9 +686,9 @@ pub fn Engine.merge(mut e: Engine, a: State, b: State) -> State {
         functions: e.merge_maps(a.functions, b.functions, .Functions, 0, top),
     }
     if a.exits != 0 || b.exits != 0 {
-        let p = if a.exits == 0 { e.read_exits() } else { a.exits - 1 }
-        let q = if b.exits == 0 { e.read_exits() } else { b.exits - 1 }
-        out.exits = e.union(p, q) + 1
+        let p = if a.exits == 0 { e.read_exits() } else { a.exits }
+        let q = if b.exits == 0 { e.read_exits() } else { b.exits }
+        out.exits = if p == q { p } else { e.exits_of(Exits { a: p - 1, b: q - 1 }) }
     }
     e.input = input
     out
@@ -649,7 +700,7 @@ pub fn Engine.run_step(mut e: Engine, g: Graph, step: u32) {
     match g.steps[step.to_u64()] {
         .Structural | .Marker | .Entry | .ResolvedExit => ()
         .DropPrefixAssignments => e.output.prefix = EMPTY
-        .SetExitCode(id) => e.output.exits = e.set([id]) + 1
+        .SetExitCode(id) => e.output.exits = e.exits_of(Exits { set: e.set([id]) })
         .UnresolvedExit | .Unreachable => e.output.unreachable = true
         .Effects(list) => for effect in list { e.run_effect(effect) }
         .Execute { name } => if name is .Some(n) { e.run_command(g, n) }
@@ -815,9 +866,10 @@ pub fn Engine.run_function(mut e: Engine, g: Graph, entry: u32) {
 
 pub fn Engine.run_cached(mut e: Engine, g: Graph, entry: u32, exit: u32, is_call: bool) {
     let found: Option<State> = .None
+    let exits: Option<u32> = if e.use_cache && e.cache.contains(entry) { e.peek_exits() } else { .None }
     if e.use_cache && e.cache.get_view(entry) is .Some(list) {
         for i in 0..list.len() {
-            if e.meets(entry, list[i].needs) {
+            if e.meets(entry, list[i].needs, exits) {
                 found = .Some(list[i].result)
                 break
             }
@@ -863,8 +915,8 @@ pub fn Engine.run_frame(mut e: Engine, g: Graph, entry: u32, exit: u32, is_call:
     (needs, end)
 }
 
-/// Whether what a cached result depends on is the same here.
-pub fn Engine.meets(e: Engine, entry: u32, needs: Vec<Dependency>) -> bool {
+/// Whether what a cached result depends on is the same here, where `exits` is the set for `$?`.
+pub fn Engine.meets(e: Engine, entry: u32, needs: Vec<Dependency>, exits: Option<u32>) -> bool {
     for need in needs {
         let fine = match need {
             .Whole { scope, name, variable } => {
@@ -877,7 +929,7 @@ pub fn Engine.meets(e: Engine, entry: u32, needs: Vec<Dependency>) -> bool {
             }
             .Function { name, targets } => e.peek_function(name) == .Some(targets)
             .Running { entry: other, is } => other == entry || is == e.frames.any { f => f.entry == other }
-            .Exits(set) => e.peek_exits() == .Some(set)
+            .Exits(set) => exits == .Some(set)
         }
         if !fine { return false }
     }
@@ -907,7 +959,7 @@ pub fn Engine.peek_function(e: Engine, name: u32) -> Option<u32> {
     found
 }
 
-pub fn Engine.peek_exits(e: Engine) -> Option<u32> {
+pub fn Engine.peek_exits(mut e: Engine) -> Option<u32> {
     let found = e.input.exits
     let i = e.frames.len()
     while i > 0 && found == 0 {
@@ -915,7 +967,19 @@ pub fn Engine.peek_exits(e: Engine) -> Option<u32> {
         found = e.frames[i].state.exits
     }
     if found == 0 { return e.set_index.lookup([]) }
-    .Some(found - 1)
+    .Some(e.exit_set(found))
+}
+
+/// How many steps before another one are worth remembering their merged state for.
+priv const MANY: u64 = 8
+
+/// The merged state of the first `count` steps before another one, for as long as none of
+/// them runs again. The step after a `case` runs once more for each item, and would merge
+/// all the earlier ones each time.
+@derive(Copy)
+priv struct Joined {
+    count: u64 = 0
+    state: Option<State> = .None
 }
 
 /// Runs the steps from `entry` until nothing changes.
@@ -923,19 +987,29 @@ pub fn Engine.settle(mut e: Engine, g: Graph, entry: u32) -> Vec<Settled> {
     let states: Vec<Settled> = []
     let pending: Vec<u32> = [entry]
     let rounds = MOST_ROUNDS
+    let joined: Map<u32, Joined> = Map.new()
     while pending.try_pop() is .Some(step) {
         if rounds == LAST_ROUNDS { e.use_cache = false }
         if rounds == 0 { break }
         rounds -= 1
         let (first, last) = e.before.range(step)
-        let input: Option<State> = .None
-        for i in first..last {
+        let many = last - first >= MANY
+        let known = if many { joined.lookup(step) ?? Joined {} } else { Joined {} }
+        let input = known.state
+        // Whether all steps so far have a state.
+        let all = true
+        for i in first + known.count..last {
             let at = e.settled[e.before.steps[i].to_u64()]
-            if at == NOWHERE { continue }
+            if at == NOWHERE {
+                if many && all { joined.insert(step, Joined { count: i - first, state: input }) }
+                all = false
+                continue
+            }
             let state = states[at.to_u64()].after
             if state.unreachable { continue }
             input = .Some(if input is .Some(i) { e.merge(i, state) } else { state })
         }
+        if many && all { joined.insert(step, Joined { count: last - first, state: input }) }
         let start = input ?? (if first == last { State {} } else { UNREACHABLE })
         e.input = start
         e.output = start
@@ -946,6 +1020,10 @@ pub fn Engine.settle(mut e: Engine, g: Graph, entry: u32) -> Vec<Settled> {
         if at != NOWHERE {
             let old = states[at.to_u64()].after
             states[at.to_u64()] = result
+            if !joined.is_empty() {
+                let (next, end) = e.after.range(step)
+                for i in next..end { joined.remove(e.after.steps[i]) }
+            }
             if e.same(old, result.after) { continue }
         } else {
             e.settled[step.to_u64()] = states.len().to_u32()
@@ -987,6 +1065,7 @@ pub struct Flow {
     graph: Graph
     variables: Vec<Variable>
     sets: Vec<Vec<u32>>
+    exits: Vec<Exits>
     maps: Maps
     /// For each run, the state in which what it depends on is met.
     bases: Vec<State>
@@ -1097,6 +1176,7 @@ pub fn Flow.analyze(t: shell.Tree, rules: Rules) -> Flow {
     Flow {
         variables: std.mem.replace(mut e.variables, []),
         sets: std.mem.replace(mut e.sets, []),
+        exits: std.mem.replace(mut e.exits, []),
         maps: std.mem.replace(mut e.maps, Maps.new(1)),
         bases,
         seen,
@@ -1150,7 +1230,7 @@ pub fn Engine.state_from(mut e: Engine, needs: Vec<Dependency>) -> State {
                 let variable = e.variable(Variable { properties })
                 partial.set_map(scope, e.maps.insert(partial.map(scope), name, variable))
             }
-            .Exits(set) => whole.exits = set + 1
+            .Exits(set) => whole.exits = e.exits_of(Exits { set })
             // Nothing asks for the functions.
             .Function { .. } | .Running { .. } => ()
         }
@@ -1256,7 +1336,9 @@ pub fn Flow.exits(f: Flow, m: Moment) -> Vec<shell.NodeId> {
     while at != NOWHERE {
         let seen = f.seen[at.to_u64()]
         let set = if seen.state.exits == 0 { f.bases[seen.base.to_u64()].exits } else { seen.state.exits }
-        if set != 0 { for x in f.sets[set.to_u64() - 1] { found.insert(x) } }
+        if set != 0 {
+            for part in parts_of(f.exits, set - 1) { for x in f.sets[part.to_u64()] { found.insert(x) } }
+        }
         at = seen.previous
     }
     let all = found.items()
