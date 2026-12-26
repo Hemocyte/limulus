@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.1](https://github.com/mschieller/limulus/compare/v0.1.0...v0.1.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* add the license notice for the data from Unicode ([#4](https://github.com/mschieller/limulus/issues/4)) ([be6c41b](https://github.com/mschieller/limulus/commit/be6c41b854e5e8f6be609d6bd28dc538003f40a3))
+
+
+### Performance Improvements
+
+* check commands with thousands of branches in a fraction of the time ([#5](https://github.com/mschieller/limulus/issues/5)) ([20d29cd](https://github.com/mschieller/limulus/commit/20d29cd22d4b96b00136ac0c4e9226e1a36e774f))
+
 ## 0.1.0 (2026-12-26)
 
 
