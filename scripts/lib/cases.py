@@ -77,7 +77,11 @@ MORE = {"cfg/link/l.sh": "#!/bin/sh\necho $1\n", "cfg/locked/k.sh": "#!/bin/sh\n
 FORMATS = ["checkstyle", "diff", "gcc", "json", "json1", "quiet", "tty"]
 SHELLS = ["sh", "bash", "dash", "ksh", "bats", "busybox"]
 
+# Longer than the 255 bytes that a file name can have, so opening it gives another error than a missing file.
+LONG_NAME = "x" * 300
+
 # One command line each. `NAME=value` in front sets the environment, `< file` standard input.
+# `$PWD` is the directory of the project and `$LONG_NAME` the name above.
 COMMAND_LINES = r"""
 --help
 --version
@@ -108,7 +112,7 @@ sub
 secret.sh
 dead.sh
 self.sh
-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+$LONG_NAME
 link.sh
 a.sh/x
 nodir/x.sh
