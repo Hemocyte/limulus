@@ -1,0 +1,7 @@
+/// For the ported tests of `script.blood`.
+namespace analysis
+
+priv fn dialect_of_script(script: str, fallback: Option<shell.Shell>) -> Option<shell.Shell> {
+    let tree = shell.parse_script(script, shell.ParseOptions {}).tree?
+    .Some(Script.new(tree.clone(), Setup { fallback }).dialect)
+}

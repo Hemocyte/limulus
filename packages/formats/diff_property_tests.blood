@@ -1,0 +1,33 @@
+/// The differences between random texts.
+namespace formats
+
+test "differences have both texts and change as few lines as possible" {
+    verify.property(seed: 7, trials: 3000) { mut t =>
+        let old = ["${t.pick(3)}" for _ in 0..t.pick(9)]
+        let new = ["${t.pick(3)}" for _ in 0..t.pick(9)]
+        let changes = differences(old, new)
+        let kept = changes.count { c => c.side == Side.Both }
+        [c.text.clone() for c in changes if c.side != Side.New] == old
+            && [c.text.clone() for c in changes if c.side != Side.Old] == new
+            && kept == most_in_common(old, new)
+    }
+}
+
+/// The length of the longest common subsequence.
+priv fn most_in_common(a: Vec<str>, b: Vec<str>) -> u64 {
+    let row: Vec<u64> = Vec.filled(b.len() + 1, 0)
+    for x in a {
+        let before: u64 = 0
+        for i in 0..b.len() {
+            let above = row[i + 1]
+            row[i + 1] = if x == b[i] { before + 1 } else { std.num.max(above, row[i]) }
+            before = above
+        }
+    }
+    row[b.len()]
+}
+
+test "of several shortest differences, this is the one Haskell's Diff gives" {
+    let sides = [c.side for c in differences(["a", "b"], ["b", "a"])]
+    assert sides == [Side.Old, Side.Both, Side.New]
+}

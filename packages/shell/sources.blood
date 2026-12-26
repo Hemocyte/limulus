@@ -1,0 +1,227 @@
+/// Files that a script includes with `source`.
+///
+/// This package doesn't read files. Where a script sources one that isn't in
+/// `ParseOptions.sources`, the parser adds a `Request` and goes on without it. The
+/// caller finds the file, adds an `Answer` and parses again, until nothing is asked. If
+/// none of the files can be used, `ParseResult.settle` saves parsing again.
+namespace shell
+
+/// A file to find, by what ShellCheck knows about it.
+@derive(Eq, Hash, Show)
+pub struct Request {
+    /// As written in the script or its `source` directive.
+    pub name: str
+    /// From `source-path` directives, the innermost first.
+    pub paths: Vec<str>
+    /// From `external-sources` directives.
+    pub external: Option<bool>
+}
+
+pub struct Answer {
+    pub request: Request
+    /// The path of the file, for findings in it.
+    pub file: str
+    /// The file, or why there is none.
+    pub content: Result<str, str>
+}
+
+/// A note for SC1091 without its message, which depends on the answer to a request.
+pub struct Waiting {
+    /// How many of the other notes come before it.
+    after: u64
+    note: Note
+    request: u64
+}
+
+/// Completes a result with requests if each has an answer without a file. Otherwise the
+/// script has to be parsed again, and this gives false.
+pub fn ParseResult.settle(mut r: ParseResult, answers: Vec<Answer>) -> bool {
+    let messages: Vec<str> = []
+    for request in r.requests {
+        let before = messages.len()
+        for a in answers {
+            if a.request != request { continue }
+            if a.content is .Err(why) { messages.push(not_followed(why)) }
+            break
+        }
+        if messages.len() == before { return false }
+    }
+    r.requests.clear()
+    if r.waiting.is_empty() { return true }
+    let seen: Set<Note> = Set.new()
+    let notes: Vec<Note> = []
+    let next: u64 = 0
+    for i in 0..r.notes.len() + 1 {
+        while next < r.waiting.len() && r.waiting[next].after == i {
+            let note = r.waiting[next].note.clone()
+            note.message = messages[r.waiting[next].request].clone()
+            // Different requests can get the same answer.
+            if seen.insert(note.clone()) { notes.push(note) }
+            next += 1
+        }
+        if i < r.notes.len() && seen.insert(r.notes[i].clone()) { notes.push(r.notes[i].clone()) }
+    }
+    r.notes = notes
+    r.waiting.clear()
+    true
+}
+
+priv const NOT_FOLLOWED: str = "Not following: "
+
+priv fn not_followed(why: str) -> str { "$NOT_FOLLOWED$why" }
+
+/// The number of the request that the message of a note waits for, which is all it says
+/// until then.
+pub fn awaited(note: Note) -> Option<u64> {
+    if note.code != 1091 || note.message.starts_with(NOT_FOLLOWED) { return .None }
+    .Some(std.num.parse_u64(note.message) ?? 0)
+}
+
+/// A `source` command, with the script it includes if that's known.
+pub fn sourced(mut p: Parser, id: NodeId, command: NodeId, words: Vec<NodeId>) -> Option<NodeId> {
+    let file = source_argument(p, words)
+    let place = file ?? words[0]
+    let name = source_override(p)
+    if file is .Some(word) {
+        if name is .None { name = p.tree.literal(word) }
+        if name is .None { name = without_dynamic_directory(p.tree, word) }
+    }
+    if name is .Some(n) && n.starts_with("~/") { name = .None }
+    let .Some(path) = name else {
+        p.note_on(place, .Warning, 1090,
+            "ShellCheck can't follow non-constant source. Use a directive to specify location.")
+        return .Some(id)
+    }
+    if !should_follow(mut p, path) {
+        p.note_on(place, .Info, 1093, "This file appears to be recursively sourced. Ignoring.")
+        return .Some(id)
+    }
+    let resolved = path.clone()
+    let text = ""
+    if path != "/dev/null" {
+        let request = source_request(p, path)
+        let known = false
+        for answer in p.options.sources {
+            if answer.request != request { continue }
+            known = true
+            resolved = answer.file.clone()
+            match answer.content {
+                .Ok(content) => text = content.clone()
+                .Err(why) => {
+                    p.note_on(place, .Info, 1091, not_followed(why))
+                    return .Some(id)
+                }
+            }
+            break
+        }
+        if !known {
+            let at: u64 = 0
+            while at < p.requests.len() && p.requests[at] != request { at += 1 }
+            if at == p.requests.len() { p.requests.push(request) }
+            p.note_on(place, .Info, 1091, "$at")
+            return .Some(id)
+        }
+    }
+    let outer = p.node_between(p.start_of(command), p.end_of(command), .Placeholder)
+    let include = p.node_between(p.start_of(command), p.end_of(command), .Placeholder)
+    p.choice(2) { p, i =>
+        if i == 1 {
+            p.note_on(place, .Warning, 1094, "Parsing of sourced file failed. Ignoring it.")
+            return .Some(id)
+        }
+        let script = included_script(mut p, resolved, text)?
+        p.fill(include, .Include(script))
+        .Some(p.fill(outer, .SourceCommand { command: id, include }))
+    }
+}
+
+priv fn included_script(mut p: Parser, file: str, text: str) -> Option<NodeId> {
+    p.in_context(.Source(file.clone())) { p =>
+        // ShellCheck's `inSeparateContext`: problems in the file are always forgotten.
+        // Only its notes are kept.
+        let outside = p.outside()
+        let start = p.at
+        let mark = p.mark()
+        let window = p.load(text)
+        window.at = Position { file: p.file_id(file) }
+        let docs = p.hold_docs()
+        let script = p.nested { p => p.within(window) { p => script_file(mut p, true) } }
+        p.release_docs(docs)
+        p.restore(outside)
+        if script is .None {
+            p.reset(mark)
+            p.error = p.merged(p.error, Failure { at: start, known: true })
+        }
+        script
+    }
+}
+
+priv fn source_argument(p: Parser, words: Vec<NodeId>) -> Option<NodeId> {
+    if words.len() < 2 { return .None }
+    let skipped: u64 = match p.tree.literal(words[1]) ?? "" {
+        "--" => 1
+        "-p" => 2
+        _ => 0
+    }
+    if words.len() > 1 + skipped { .Some(words[1 + skipped]) } else { .None }
+}
+
+/// The path in a `source` directive for this command.
+priv fn source_override(p: Parser) -> Option<str> {
+    let found: Option<str> = .None
+    p.each_context { context =>
+        if context is .Source(_) { return false }
+        if context is .Annotations(directives) {
+            for d in directives {
+                if d is .Source(path) {
+                    found = .Some(path.clone())
+                    return false
+                }
+            }
+        }
+        true
+    }
+    found
+}
+
+/// `./lib.sh` for `$dir/lib.sh`, but `.None` for `${dir}-old/lib.sh`.
+priv fn without_dynamic_directory(t: Tree, word: NodeId) -> Option<str> {
+    let parts = t.word_parts(word)
+    if parts.is_empty() || !t.is_string_expansion(parts[0]) { return .None }
+    let rest = ""
+    for part in parts[1..] { rest.push(t.literal(part)?) }
+    if rest.starts_with("/") { .Some(".$rest") } else { .None }
+}
+
+priv fn should_follow(mut p: Parser, file: str) -> bool {
+    let frames: u64 = 0
+    let recursive = false
+    p.each_context { context =>
+        if context is .Source(name) {
+            frames += 1
+            if name == file { recursive = true }
+        }
+        true
+    }
+    if recursive { return false }
+    if frames >= 100 {
+        p.problem(.Error, 1092, "Stopping at 100 'source' frames :O")
+        return false
+    }
+    true
+}
+
+priv fn source_request(p: Parser, name: str) -> Request {
+    let paths: Vec<str> = []
+    let external: Option<bool> = .None
+    p.each_context { context =>
+        if context is .Annotations(directives) {
+            for d in directives {
+                if d is .SourcePath(path) { paths.push(path.clone()) }
+                if external is .None && d is .ExternalSources(allowed) { external = .Some(allowed) }
+            }
+        }
+        true
+    }
+    Request { name: name.clone(), paths, external }
+}

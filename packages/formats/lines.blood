@@ -1,0 +1,67 @@
+/// The `gcc` and `checkstyle` formats.
+namespace formats
+
+priv fn gcc(result: Checked) -> str {
+    let out = ""
+    for group in by_file(result) {
+        for x in group.findings {
+            let level = match x.severity {
+                .Error => "error"
+                .Warning => "warning"
+                _ => "note"
+            }
+            let message = std.text.join(limulus.lines_of(x.message), "")
+            out.push("${group.file}:${x.start.line}:${x.start.column}: $level: $message [SC${x.code}]\n")
+        }
+    }
+    out
+}
+
+priv fn checkstyle(result: Checked) -> str {
+    if result.findings.is_empty() { return "<file ${attribute("name", result.file)}>\n</file>\n" }
+    let out = ""
+    for group in by_file(result) {
+        out.push("<file ${attribute("name", group.file)}>\n")
+        for x in group.findings {
+            let level = match x.severity {
+                .Error => "error"
+                .Warning => "warning"
+                _ => "info"
+            }
+            out.push(checkstyle_error(x.start, level, x.message, "ShellCheck.SC${x.code}"))
+        }
+        out.push("</file>\n")
+    }
+    out
+}
+
+priv fn checkstyle_failure(file: str, why: str) -> str {
+    let error = checkstyle_error(limulus.Place { line: 1, column: 1 }, "error", why, "ShellCheck")
+    "<file ${attribute("name", file)}>\n$error</file>\n"
+}
+
+priv fn checkstyle_error(at: limulus.Place, level: str, message: str, source: str) -> str {
+    let out = "<error "
+    out.push(attribute("line", "${at.line}"))
+    out.push(attribute("column", "${at.column}"))
+    out.push(attribute("severity", level))
+    out.push(attribute("message", message))
+    out.push(attribute("source", source))
+    out.push("/>\n")
+    out
+}
+
+/// An attribute with everything but the plainest characters escaped.
+priv fn attribute(name: str, value: str) -> str {
+    let out = "$name='"
+    for c: u32 in value.chars() {
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if plain || c == ' ' || c == '.' || c == '/' {
+            std.text.push_scalar(mut out, c)
+        } else {
+            out.push("&#$c;")
+        }
+    }
+    out.push("' ")
+    out
+}

@@ -1,0 +1,488 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkShorthandIf" { check_finds("checkShorthandIf", "[[ ! -z file ]] && scp file host || rm file") }
+
+test "prop_checkShorthandIf2" {
+    check_finds_nothing("checkShorthandIf", "[[ ! -z file ]] && { scp file host || echo 'Eek'; }")
+}
+
+test "prop_checkShorthandIf3" { check_finds_nothing("checkShorthandIf", "foo && bar || echo baz") }
+
+test "prop_checkShorthandIf4" { check_finds_nothing("checkShorthandIf", "foo && a=b || a=c") }
+
+test "prop_checkShorthandIf5" { check_finds_nothing("checkShorthandIf", "foo && rm || printf b") }
+
+test "prop_checkShorthandIf6" { check_finds_nothing("checkShorthandIf", "if foo && bar || baz; then true; fi") }
+
+test "prop_checkShorthandIf7" { check_finds_nothing("checkShorthandIf", "while foo && bar || baz; do true; done") }
+
+test "prop_checkShorthandIf8" { check_finds("checkShorthandIf", "if true; then foo && bar || baz; fi") }
+
+test "prop_checkShorthandIf9" { check_finds_nothing("checkShorthandIf", "foo && [ -x /file ] || bar") }
+
+test "prop_checkShorthandIf10" { check_finds_nothing("checkShorthandIf", "foo && bar || true") }
+
+test "prop_checkShorthandIf11" { check_finds("checkShorthandIf", "foo && bar || false") }
+
+test "prop_checkUnquotedN" { check_finds("checkUnquotedN", "if [ -n $$foo ]; then echo cow; fi") }
+
+test "prop_checkUnquotedN2" { check_finds("checkUnquotedN", "[ -n $$cow ]") }
+
+test "prop_checkUnquotedN3" { check_finds_nothing("checkUnquotedN", "[[ -n $$foo ]] && echo cow") }
+
+test "prop_checkUnquotedN4" { check_finds("checkUnquotedN", "[ -n $$cow -o -t 1 ]") }
+
+test "prop_checkUnquotedN5" { check_finds_nothing("checkUnquotedN", "[ -n \"$$@\" ]") }
+
+test "prop_checkNumberComparisons1" { check_finds("checkNumberComparisons", "[[ $$foo < 3 ]]") }
+
+test "prop_checkNumberComparisons2" { check_finds("checkNumberComparisons", "[[ 0 >= $$(cmd) ]]") }
+
+test "prop_checkNumberComparisons3" { check_finds_nothing("checkNumberComparisons", "[[ $$foo ]] > 3") }
+
+test "prop_checkNumberComparisons4" { check_finds("checkNumberComparisons", "[[ $$foo > 2.72 ]]") }
+
+test "prop_checkNumberComparisons5" { check_finds("checkNumberComparisons", "[[ $$foo -le 2.72 ]]") }
+
+test "prop_checkNumberComparisons6" { check_finds("checkNumberComparisons", "[[ 3.14 -eq $$foo ]]") }
+
+test "prop_checkNumberComparisons7" { check_finds_nothing("checkNumberComparisons", "[[ 3.14 == $$foo ]]") }
+
+test "prop_checkNumberComparisons8" { check_finds("checkNumberComparisons", "[ foo <= bar ]") }
+
+test "prop_checkNumberComparisons9" { check_finds("checkNumberComparisons", "[ foo \\>= bar ]") }
+
+test "prop_checkNumberComparisons11" { check_finds("checkNumberComparisons", "[ $$foo -eq 'N' ]") }
+
+test "prop_checkNumberComparisons12" { check_finds("checkNumberComparisons", "[ x$$foo -gt x$${N} ]") }
+
+test "prop_checkNumberComparisons13" { check_finds("checkNumberComparisons", "[ $$foo > $$bar ]") }
+
+test "prop_checkNumberComparisons14" { check_finds_nothing("checkNumberComparisons", "[[ foo < bar ]]") }
+
+test "prop_checkNumberComparisons15" { check_finds_nothing("checkNumberComparisons", "[ $$foo '>' $$bar ]") }
+
+test "prop_checkNumberComparisons16" { check_finds("checkNumberComparisons", "[ foo -eq 'y' ]") }
+
+test "prop_checkNumberComparisons17" { check_finds("checkNumberComparisons", "[[ 'foo' -eq 2 ]]") }
+
+test "prop_checkNumberComparisons18" { check_finds("checkNumberComparisons", "[[ foo -eq 2 ]]") }
+
+test "prop_checkNumberComparisons19" { check_finds_nothing("checkNumberComparisons", "foo=1; [[ foo -eq 2 ]]") }
+
+test "prop_checkNumberComparisons20" { check_finds("checkNumberComparisons", "[[ 2 -eq / ]]") }
+
+test "prop_checkNumberComparisons21" { check_finds("checkNumberComparisons", "[[ foo -eq foo ]]") }
+
+test "prop_checkNumberComparisons22" { check_finds("checkNumberComparisons", "x=10; [[ $$x > $$z ]]") }
+
+test "prop_checkNumberComparisons23" {
+    check_finds("checkNumberComparisons", "x=0; if [[ -n $$def ]]; then x=$$def; fi; while [ $$x > $$z ]; do lol; done")
+}
+
+test "prop_checkNumberComparisons24" { check_finds("checkNumberComparisons", "x=$$RANDOM; [ $$x > $$z ]") }
+
+test "prop_checkNumberComparisons25" { check_finds("checkNumberComparisons", "[[ $$((n++)) > $$x ]]") }
+
+test "prop_checkSingleBracketOperators1" { check_finds("checkSingleBracketOperators", "[ test =~ foo ]") }
+
+test "prop_checkDoubleBracketOperators1" { check_finds("checkDoubleBracketOperators", "[[ 3 \\< 4 ]]") }
+
+test "prop_checkDoubleBracketOperators3" { check_finds_nothing("checkDoubleBracketOperators", "[[ foo < bar ]]") }
+
+test "prop_checkConditionalAndOrs1" { check_finds("checkConditionalAndOrs", "[ foo && bar ]") }
+
+test "prop_checkConditionalAndOrs2" { check_finds("checkConditionalAndOrs", "[[ foo -o bar ]]") }
+
+test "prop_checkConditionalAndOrs3" { check_finds_nothing("checkConditionalAndOrs", "[[ foo || bar ]]") }
+
+test "prop_checkConditionalAndOrs4" { check_finds("checkConditionalAndOrs", "[ foo -a bar ]") }
+
+test "prop_checkConditionalAndOrs5" { check_finds("checkConditionalAndOrs", "[ -z 3 -o a = b ]") }
+
+test "prop_checkQuotedCondRegex1" { check_finds("checkQuotedCondRegex", "[[ $$foo =~ \"bar.*\" ]]") }
+
+test "prop_checkQuotedCondRegex2" { check_finds("checkQuotedCondRegex", "[[ $$foo =~ '(cow|bar)' ]]") }
+
+test "prop_checkQuotedCondRegex3" { check_finds_nothing("checkQuotedCondRegex", "[[ $$foo =~ $$foo ]]") }
+
+test "prop_checkQuotedCondRegex4" { check_finds_nothing("checkQuotedCondRegex", "[[ $$foo =~ \"bar\" ]]") }
+
+test "prop_checkQuotedCondRegex5" { check_finds_nothing("checkQuotedCondRegex", "[[ $$foo =~ 'cow bar' ]]") }
+
+test "prop_checkQuotedCondRegex6" { check_finds("checkQuotedCondRegex", "[[ $$foo =~ 'cow|bar' ]]") }
+
+test "prop_checkGlobbedRegex1" { check_finds("checkGlobbedRegex", "[[ $$foo =~ *foo* ]]") }
+
+test "prop_checkGlobbedRegex2" { check_finds("checkGlobbedRegex", "[[ $$foo =~ f* ]]") }
+
+test "prop_checkGlobbedRegex3" { check_finds_nothing("checkGlobbedRegex", "[[ $$foo =~ $$foo ]]") }
+
+test "prop_checkGlobbedRegex4" { check_finds_nothing("checkGlobbedRegex", "[[ $$foo =~ ^c.* ]]") }
+
+test "prop_checkGlobbedRegex5" { check_finds_nothing("checkGlobbedRegex", "[[ $$foo =~ \\* ]]") }
+
+test "prop_checkGlobbedRegex6" { check_finds_nothing("checkGlobbedRegex", "[[ $$foo =~ (o*) ]]") }
+
+test "prop_checkGlobbedRegex7" { check_finds_nothing("checkGlobbedRegex", "[[ $$foo =~ \\*foo ]]") }
+
+test "prop_checkGlobbedRegex8" { check_finds_nothing("checkGlobbedRegex", "[[ $$foo =~ x\\* ]]") }
+
+test "prop_checkConstantIfs1" { check_finds("checkConstantIfs", "[[ foo != bar ]]") }
+
+test "prop_checkConstantIfs2a" { check_finds("checkConstantIfs", "[ n -le 4 ]") }
+
+test "prop_checkConstantIfs2b" { check_finds_nothing("checkConstantIfs", "[[ n -le 4 ]]") }
+
+test "prop_checkConstantIfs3" { check_finds("checkConstantIfs", "[[ $$n -le 4 && n != 2 ]]") }
+
+test "prop_checkConstantIfs4" { check_finds_nothing("checkConstantIfs", "[[ $$n -le 3 ]]") }
+
+test "prop_checkConstantIfs5" { check_finds_nothing("checkConstantIfs", "[[ $$n -le $$n ]]") }
+
+test "prop_checkConstantIfs6" { check_finds_nothing("checkConstantIfs", "[[ a -ot b ]]") }
+
+test "prop_checkConstantIfs7" { check_finds_nothing("checkConstantIfs", "[ a -nt b ]") }
+
+test "prop_checkConstantIfs8" { check_finds_nothing("checkConstantIfs", "[[ ~foo == '~foo' ]]") }
+
+test "prop_checkConstantIfs9" { check_finds("checkConstantIfs", "[[ *.png == [a-z] ]]") }
+
+test "prop_checkConstantIfs10" { check_finds_nothing("checkConstantIfs", "[[ ~me == ~+ ]]") }
+
+test "prop_checkConstantIfs11" { check_finds_nothing("checkConstantIfs", "[[ ~ == ~+ ]]") }
+
+test "prop_checkConstantIfs12" { check_finds("checkConstantIfs", "[[ '~' == x ]]") }
+
+test "prop_checkLiteralBreakingTest" { check_finds("checkLiteralBreakingTest", "[[ a==$$foo ]]") }
+
+test "prop_checkLiteralBreakingTest2" { check_finds("checkLiteralBreakingTest", "[ $$foo=3 ]") }
+
+test "prop_checkLiteralBreakingTest3" { check_finds("checkLiteralBreakingTest", "[ $$foo!=3 ]") }
+
+test "prop_checkLiteralBreakingTest4" { check_finds("checkLiteralBreakingTest", "[ \"$$(ls) \" ]") }
+
+test "prop_checkLiteralBreakingTest5" { check_finds("checkLiteralBreakingTest", "[ -n \"$$(true) \" ]") }
+
+test "prop_checkLiteralBreakingTest6" { check_finds("checkLiteralBreakingTest", "[ -z $$(true)z ]") }
+
+test "prop_checkLiteralBreakingTest7" { check_finds_nothing("checkLiteralBreakingTest", "[ -z $$(true) ]") }
+
+test "prop_checkLiteralBreakingTest8" { check_finds_nothing("checkLiteralBreakingTest", "[ $$(true)$$(true) ]") }
+
+test "prop_checkLiteralBreakingTest10" { check_finds("checkLiteralBreakingTest", "[ -z foo ]") }
+
+test "prop_checkConstantNullary" { check_finds("checkConstantNullary", "[[ '$$(foo)' ]]") }
+
+test "prop_checkConstantNullary2" { check_finds("checkConstantNullary", "[ \"-f lol\" ]") }
+
+test "prop_checkConstantNullary3" { check_finds("checkConstantNullary", "[[ cmd ]]") }
+
+test "prop_checkConstantNullary4" { check_finds("checkConstantNullary", "[[ ! cmd ]]") }
+
+test "prop_checkConstantNullary5" { check_finds("checkConstantNullary", "[[ true ]]") }
+
+test "prop_checkConstantNullary6" { check_finds("checkConstantNullary", "[ 1 ]") }
+
+test "prop_checkConstantNullary7" { check_finds("checkConstantNullary", "[ false ]") }
+
+test "prop_checkComparisonAgainstGlob" { check_finds("checkComparisonAgainstGlob", "[[ $$cow == $$bar ]]") }
+
+test "prop_checkComparisonAgainstGlob2" { check_finds_nothing("checkComparisonAgainstGlob", "[[ $$cow == \"$$bar\" ]]") }
+
+test "prop_checkComparisonAgainstGlob3" { check_finds("checkComparisonAgainstGlob", "[ $$cow = *foo* ]") }
+
+test "prop_checkComparisonAgainstGlob4" { check_finds_nothing("checkComparisonAgainstGlob", "[ $$cow = foo ]") }
+
+test "prop_checkComparisonAgainstGlob5" { check_finds("checkComparisonAgainstGlob", "[[ $$cow != $$bar ]]") }
+
+test "prop_checkComparisonAgainstGlob6" { check_finds("checkComparisonAgainstGlob", "[ $$f != /* ]") }
+
+test "prop_checkComparisonAgainstGlob7" { check_finds("checkComparisonAgainstGlob", "#!/bin/busybox sh\n[[ $$f == *foo* ]]") }
+
+test "prop_checkCaseAgainstGlob1" { check_finds("checkCaseAgainstGlob", "case foo in lol$$n) foo;; esac") }
+
+test "prop_checkCaseAgainstGlob2" { check_finds("checkCaseAgainstGlob", "case foo in $$(foo)) foo;; esac") }
+
+test "prop_checkCaseAgainstGlob3" { check_finds_nothing("checkCaseAgainstGlob", "case foo in *$$bar*) foo;; esac") }
+
+test "prop_checkOrNeq1" {
+    check_finds("checkOrNeq", "if [[ $$lol -ne cow || $$lol -ne foo ]]; then echo foo; fi")
+}
+
+test "prop_checkOrNeq2" { check_finds("checkOrNeq", "(( a!=lol || a!=foo ))") }
+
+test "prop_checkOrNeq3" { check_finds("checkOrNeq", "[ \"$$a\" != lol || \"$$a\" != foo ]") }
+
+test "prop_checkOrNeq4" { check_finds_nothing("checkOrNeq", "[ a != $$cow || b != $$foo ]") }
+
+test "prop_checkOrNeq5" { check_finds_nothing("checkOrNeq", "[[ $$a != /home || $$a != */public_html/* ]]") }
+
+test "prop_checkOrNeq6" { check_finds("checkOrNeq", "[ $$a != a ] || [ $$a != b ]") }
+
+test "prop_checkOrNeq7" { check_finds("checkOrNeq", "[ $$a != a ] || [ $$a != b ] || true") }
+
+test "prop_checkOrNeq8" { check_finds_nothing("checkOrNeq", "[[ $$a != x || $$a != x ]]") }
+
+test "prop_checkOrNeq9" { check_finds_nothing("checkOrNeq", "[ 0 -ne $$FOO ] || [ 0 -ne $$BAR ]") }
+
+test "prop_checkAndEq1" {
+    check_finds_nothing("checkAndEq", "cow=0; foo=0; if [[ $$lol -eq cow && $$lol -eq foo ]]; then echo foo; fi")
+}
+
+test "prop_checkAndEq2" { check_finds_nothing("checkAndEq", "lol=0 foo=0; (( a==lol && a==foo ))") }
+
+test "prop_checkAndEq3" { check_finds("checkAndEq", "[ \"$$a\" = lol && \"$$a\" = foo ]") }
+
+test "prop_checkAndEq4" { check_finds_nothing("checkAndEq", "[ a = $$cow && b = $$foo ]") }
+
+test "prop_checkAndEq5" { check_finds_nothing("checkAndEq", "[[ $$a = /home && $$a = */public_html/* ]]") }
+
+test "prop_checkAndEq6" { check_finds("checkAndEq", "[ $$a = a ] && [ $$a = b ]") }
+
+test "prop_checkAndEq7" { check_finds("checkAndEq", "[ $$a = a ] && [ $$a = b ] || true") }
+
+test "prop_checkAndEq8" { check_finds_nothing("checkAndEq", "[[ $$a == x && $$a == x ]]") }
+
+test "prop_checkAndEq9" { check_finds_nothing("checkAndEq", "[ 0 -eq $$FOO ] && [ 0 -eq $$BAR ]") }
+
+test "prop_checkAndEq10" { check_finds("checkAndEq", "(( a == 1 && a == 2 ))") }
+
+test "prop_checkAndEq11" { check_finds("checkAndEq", "[ $$x -eq 1 ] && [ $$x -eq 2 ]") }
+
+test "prop_checkAndEq12" { check_finds("checkAndEq", "[ 1 -eq $$x ] && [ $$x -eq 2 ]") }
+
+test "prop_checkAndEq13" { check_finds_nothing("checkAndEq", "[ 1 -eq $$x ] && [ $$x -eq 1 ]") }
+
+test "prop_checkAndEq14" { check_finds_nothing("checkAndEq", "[ $$a = $$b ] && [ $$a = $$c ]") }
+
+test "prop_checkValidCondOps1" { check_finds("checkValidCondOps", "[[ a -xz b ]]") }
+
+test "prop_checkValidCondOps2" { check_finds("checkValidCondOps", "[ -M a ]") }
+
+test "prop_checkValidCondOps2a" { check_finds_nothing("checkValidCondOps", "[ 3 \\> 2 ]") }
+
+test "prop_checkValidCondOps3" { check_finds_nothing("checkValidCondOps", "[ 1 = 2 -a 3 -ge 4 ]") }
+
+test "prop_checkValidCondOps4" { check_finds_nothing("checkValidCondOps", "[[ ! -v foo ]]") }
+
+test "prop_checkValidCondOps5" { check_finds_nothing("checkValidCondOps", "[ \\! -e foo ]") }
+
+test "prop_checkValidCondOps6" { check_finds_nothing("checkValidCondOps", "[ '!' -e foo ]") }
+
+test "prop_checkGrepQ1" { check_finds("checkShouldUseGrepQ", "[[ $$(foo | grep bar) ]]") }
+
+test "prop_checkGrepQ2" { check_finds("checkShouldUseGrepQ", "[ -z $$(fgrep lol) ]") }
+
+test "prop_checkGrepQ3" { check_finds("checkShouldUseGrepQ", "[ -n \"$$(foo | zgrep lol)\" ]") }
+
+test "prop_checkGrepQ4" { check_finds_nothing("checkShouldUseGrepQ", "[ -z $$(grep bar | cmd) ]") }
+
+test "prop_checkGrepQ5" { check_finds_nothing("checkShouldUseGrepQ", "rm $$(ls | grep file)") }
+
+test "prop_checkGrepQ6" { check_finds_nothing("checkShouldUseGrepQ", "[[ -n $$(pgrep foo) ]]") }
+
+test "prop_checkReturnAgainstZero1" { check_finds("checkReturnAgainstZero", "[ $$? -eq 0 ]") }
+
+test "prop_checkReturnAgainstZero2" { check_finds("checkReturnAgainstZero", "[[ \"$$?\" -gt 0 ]]") }
+
+test "prop_checkReturnAgainstZero3" { check_finds("checkReturnAgainstZero", "[[ 0 -ne $$? ]]") }
+
+test "prop_checkReturnAgainstZero4" { check_finds_nothing("checkReturnAgainstZero", "[[ $$? -eq 4 ]]") }
+
+test "prop_checkReturnAgainstZero5" { check_finds("checkReturnAgainstZero", "[[ 0 -eq $$? ]]") }
+
+test "prop_checkReturnAgainstZero6" { check_finds_nothing("checkReturnAgainstZero", "[[ $$R -eq 0 ]]") }
+
+test "prop_checkReturnAgainstZero7" { check_finds("checkReturnAgainstZero", "(( $$? == 0 ))") }
+
+test "prop_checkReturnAgainstZero8" { check_finds("checkReturnAgainstZero", "(( $$? ))") }
+
+test "prop_checkReturnAgainstZero9" { check_finds("checkReturnAgainstZero", "(( ! $$? ))") }
+
+test "prop_checkReturnAgainstZero10" { check_finds_nothing("checkReturnAgainstZero", "x=$$(( $$? > 0 ))") }
+
+test "prop_checkReturnAgainstZero11" { check_finds("checkReturnAgainstZero", "(( ! ! ! $$? ))") }
+
+test "prop_checkReturnAgainstZero12" { check_finds("checkReturnAgainstZero", "[ ! $$? -eq 0 ]") }
+
+test "prop_checkReturnAgainstZero13" { check_finds_nothing("checkReturnAgainstZero", "(( ! $$? && $$? > 42))") }
+
+test "prop_checkReturnAgainstZero14" { check_finds_nothing("checkReturnAgainstZero", "[[ -e foo || $$? -eq 0 ]]") }
+
+test "prop_checkReturnAgainstZero15" { check_finds_nothing("checkReturnAgainstZero", "(( $$?, n=1 ))") }
+
+test "prop_checkReturnAgainstZero16" { check_finds_nothing("checkReturnAgainstZero", "(( $$? || $$? == 4 ))") }
+
+test "prop_checkReturnAgainstZero17" { check_finds_nothing("checkReturnAgainstZero", "(( $$? + 0 ))") }
+
+test "prop_checkReturnAgainstZero18" {
+    check_finds_nothing("checkReturnAgainstZero", "f() { if [ $$? -eq 0 ]; then :; fi; }")
+}
+
+test "prop_checkReturnAgainstZero19" { check_finds_nothing("checkReturnAgainstZero", "f() ( [ $$? -eq 0 ] || exit 42; )") }
+
+test "prop_checkReturnAgainstZero20" {
+    check_finds("checkReturnAgainstZero", "f() { if :; then x; [ $$? -eq 0 ] && exit; fi; }")
+}
+
+test "prop_checkReturnAgainstZero21" { check_finds("checkReturnAgainstZero", "(( ( $$? ) ))") }
+
+test "prop_checkReturnAgainstZero22" { check_finds("checkReturnAgainstZero", "[[ ( $$? -eq 0 ) ]]") }
+
+test "prop_checkUnmatchableCases1" { check_finds("checkUnmatchableCases", "case foo in bar) true; esac") }
+
+test "prop_checkUnmatchableCases2" { check_finds("checkUnmatchableCases", "case foo-$$bar in ??|*) true; esac") }
+
+test "prop_checkUnmatchableCases3" { check_finds("checkUnmatchableCases", "case foo in foo) true; esac") }
+
+test "prop_checkUnmatchableCases4" {
+    check_finds_nothing("checkUnmatchableCases", "case foo-$$bar in foo*|*bar|*baz*) true; esac")
+}
+
+test "prop_checkUnmatchableCases5" {
+    check_finds("checkUnmatchableCases", "case $$f in *.txt) true;; f??.txt) false;; esac")
+}
+
+test "prop_checkUnmatchableCases6" {
+    check_finds_nothing("checkUnmatchableCases", "case $$f in ?*) true;; *) false;; esac")
+}
+
+test "prop_checkUnmatchableCases7" {
+    check_finds_nothing("checkUnmatchableCases", "case $$f in $$(x)) true;; asdf) false;; esac")
+}
+
+test "prop_checkUnmatchableCases8" { check_finds("checkUnmatchableCases", "case $$f in cow) true;; bar|cow) false;; esac") }
+
+test "prop_checkUnmatchableCases9" {
+    check_finds_nothing("checkUnmatchableCases", "case $$f in x) true;;& x) false;; esac")
+}
+
+test "prop_checkSubshellAsTest1" { check_finds("checkSubshellAsTest", "( -e file )") }
+
+test "prop_checkSubshellAsTest2" { check_finds("checkSubshellAsTest", "( 1 -gt 2 )") }
+
+test "prop_checkSubshellAsTest3" { check_finds_nothing("checkSubshellAsTest", "( grep -c foo bar )") }
+
+test "prop_checkSubshellAsTest4" { check_finds_nothing("checkSubshellAsTest", "[ 1 -gt 2 ]") }
+
+test "prop_checkSubshellAsTest5" { check_finds("checkSubshellAsTest", "( -e file && -x file )") }
+
+test "prop_checkSubshellAsTest6" { check_finds("checkSubshellAsTest", "( -e file || -x file && -t 1 )") }
+
+test "prop_checkSubshellAsTest7" { check_finds("checkSubshellAsTest", "( ! -d file )") }
+
+test "prop_checkEmptyCondition1" { check_finds("checkEmptyCondition", "if [ ]; then ..; fi") }
+
+test "prop_checkEmptyCondition2" { check_finds_nothing("checkEmptyCondition", "[ foo -o bar ]") }
+
+test "prop_checkSubshelledTests1" { check_finds("checkSubshelledTests", "a && ( [ b ] || ! [ c ] )") }
+
+test "prop_checkSubshelledTests2" { check_finds("checkSubshelledTests", "( [ a ] )") }
+
+test "prop_checkSubshelledTests3" { check_finds("checkSubshelledTests", "( [ a ] && [ b ] || test c )") }
+
+test "prop_checkSubshelledTests4" { check_finds("checkSubshelledTests", "( [ a ] && { [ b ] && [ c ]; } )") }
+
+test "prop_checkSubshelledTests5" { check_finds_nothing("checkSubshelledTests", "( [[ $${var:=x} = y ]] )") }
+
+test "prop_checkSubshelledTests6" { check_finds_nothing("checkSubshelledTests", "( [[ $$((i++)) = 10 ]] )") }
+
+test "prop_checkSubshelledTests7" { check_finds_nothing("checkSubshelledTests", "( [[ $$((i+=1)) = 10 ]] )") }
+
+test "prop_checkSubshelledTests8" { check_finds("checkSubshelledTests", "# shellcheck disable=SC2234\nf() ( [[ x ]] )") }
+
+test "prop_checkUnnecessarilyInvertedTest1" { check_finds("avoid-negated-conditions", "[ ! -z $$var ]") }
+
+test "prop_checkUnnecessarilyInvertedTest2" { check_finds("avoid-negated-conditions", "! [[ -n $$var ]]") }
+
+test "prop_checkUnnecessarilyInvertedTest3" { check_finds_nothing("avoid-negated-conditions", "! [ -x $$var ]") }
+
+test "prop_checkUnnecessarilyInvertedTest4" { check_finds_nothing("avoid-negated-conditions", "[[ ! -w $$var ]]") }
+
+test "prop_checkUnnecessarilyInvertedTest5" { check_finds_nothing("avoid-negated-conditions", "[ -z $$var ]") }
+
+test "prop_checkUnnecessarilyInvertedTest6" { check_finds("avoid-negated-conditions", "! [ $$var != foo ]") }
+
+test "prop_checkUnnecessarilyInvertedTest7" { check_finds("avoid-negated-conditions", "[[ ! $$var == foo ]]") }
+
+test "prop_checkUnnecessarilyInvertedTest8" { check_finds_nothing("avoid-negated-conditions", "! [[ $$var =~ .* ]]") }
+
+test "prop_checkUnnecessarilyInvertedTest9" { check_finds("avoid-negated-conditions", "[ ! $$var -eq 0 ]") }
+
+test "prop_checkUnnecessarilyInvertedTest10" { check_finds("avoid-negated-conditions", "! [[ $$var -gt 3 ]]") }
+
+test "prop_checkUnnecessarilyInvertedTest11" { check_finds("avoid-negated-conditions", "test ! -n \"$$1\"") }
+
+test "prop_checkUnnecessarilyInvertedTest12" { check_finds("avoid-negated-conditions", "! test -z \"$$1\"") }
+
+test "prop_checkUnnecessarilyInvertedTest13" { check_finds_nothing("avoid-negated-conditions", "test ! -x \"$$1\"") }
+
+test "prop_checkUnnecessarilyInvertedTest14" { check_finds_nothing("avoid-negated-conditions", "test -n \"$$1\"") }
+
+test "prop_checkUnnecessarilyInvertedTest15" { check_finds_nothing("avoid-negated-conditions", "! test -x \"$$1\"") }
+
+test "prop_checkNullaryExpansionTest1" { check_finds("avoid-nullary-conditions", "[[ $$(a) ]]") }
+
+test "prop_checkNullaryExpansionTest2" { check_finds("avoid-nullary-conditions", "[[ $$a ]]") }
+
+test "prop_checkNullaryExpansionTest3" { check_finds_nothing("avoid-nullary-conditions", "[[ $$a=1 ]]") }
+
+test "prop_checkNullaryExpansionTest4" { check_finds_nothing("avoid-nullary-conditions", "[[ -n $$(a) ]]") }
+
+test "prop_checkNullaryExpansionTest5" { check_finds("avoid-nullary-conditions", "[[ \"$$a$$b\" ]]") }
+
+test "prop_checkNullaryExpansionTest6" { check_finds("avoid-nullary-conditions", "[[ `x` ]]") }
+
+test "prop_checkDefaultCase1" { check_finds("add-default-case", "case $$1 in a) true ;; esac") }
+
+test "prop_checkDefaultCase2" { check_finds("add-default-case", "case $$1 in ?*?) true ;; *? ) true ;; esac") }
+
+test "prop_checkDefaultCase3" { check_finds_nothing("add-default-case", "case $$1 in x|*) true ;; esac") }
+
+test "prop_checkDefaultCase4" { check_finds_nothing("add-default-case", "case $$1 in **) true ;; esac") }
+
+test "prop_checkBadTestAndOr1" { check_finds("checkBadTestAndOr", "[ x ] & [ y ]") }
+
+test "prop_checkBadTestAndOr2" { check_finds("checkBadTestAndOr", "test -e foo & [ y ]") }
+
+test "prop_checkBadTestAndOr3" { check_finds("checkBadTestAndOr", "[ x ] | [ y ]") }
+
+test "prop_checkComparisonWithLeadingX1" { check_finds("checkComparisonWithLeadingX", "[ x$$foo = xlol ]") }
+
+test "prop_checkComparisonWithLeadingX2" { check_finds("checkComparisonWithLeadingX", "test x$$foo = xlol") }
+
+test "prop_checkComparisonWithLeadingX3" { check_finds_nothing("checkComparisonWithLeadingX", "[ $$foo = xbar ]") }
+
+test "prop_checkComparisonWithLeadingX4" { check_finds_nothing("checkComparisonWithLeadingX", "test $$foo = xbar") }
+
+test "prop_checkComparisonWithLeadingX5" { check_finds("checkComparisonWithLeadingX", "[ \"x$$foo\" = 'xlol' ]") }
+
+test "prop_checkComparisonWithLeadingX6" { check_finds("checkComparisonWithLeadingX", "[ x\"$$foo\" = x'lol' ]") }
+
+test "prop_checkComparisonWithLeadingX7" { check_finds("checkComparisonWithLeadingX", "[ X$$foo != Xbar ]") }
+
+test "prop_checkRequireDoubleBracket1" { check_finds("require-double-brackets", "[ -x foo ]") }
+
+test "prop_checkRequireDoubleBracket2" { check_finds("require-double-brackets", "[ foo -o bar ]") }
+
+test "prop_checkRequireDoubleBracket3" { check_finds_nothing("require-double-brackets", "#!/bin/sh\n[ -x foo ]") }
+
+test "prop_checkRequireDoubleBracket4" { check_finds_nothing("require-double-brackets", "[[ -x foo ]]") }
+
+test "prop_checkRequireDoubleEquals1" { check_finds("require-double-equals", "[[ \"$$x\" = \"$$y\" ]]") }
+
+test "prop_checkRequireDoubleEquals2" { check_finds("require-double-equals", "[ \"$$x\" = \"$$y\" ]") }
+
+test "prop_checkRequireDoubleEquals3" { check_finds_nothing("require-double-equals", "[[ \"$$x\" == \"$$y\" ]]") }
+
+test "prop_checkRequireDoubleEquals4" { check_finds_nothing("require-double-equals", "#!/bin/sh\n[ \"$$x\" = \"$$y\" ]") }
+
+test "prop_checkRequireDoubleEquals5" { check_finds_nothing("require-double-equals", "#!/bin/ksh\n[[ \"$$x\" = \"$$y\" ]]") }
+
+test "prop_checkUnaryTestA1" { check_finds("checkUnaryTestA", "[ -a foo ]") }
+
+test "prop_checkUnaryTestA2" { check_finds("checkUnaryTestA", "[ ! -a foo ]") }
+
+test "prop_checkUnaryTestA3" { check_finds_nothing("checkUnaryTestA", "[ foo -a bar ]") }

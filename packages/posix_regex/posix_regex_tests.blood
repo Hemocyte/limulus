@@ -1,0 +1,58 @@
+namespace posix_regex
+
+priv fn found(pattern: str, text: str) -> str {
+    let .Some(r) = Regex.new(pattern) else { return "(refused)" }
+    if r.find(text) is .Some(m) { m.text.clone() } else { "(none)" }
+}
+
+priv fn groups(pattern: str, text: str) -> Vec<str> {
+    let .Some(r) = Regex.new(pattern) else { return [] }
+    if r.find(text) is .Some(m) { m.groups.clone() } else { [] }
+}
+
+test "the longest alternative wins, not the first" {
+    assert found("a|ab|abc", "xabcd") == "abc"
+    assert found("(h|hh|l|ll)?[du]", "%lld") == "lld"
+}
+
+test "the leftmost match wins over a longer one" {
+    assert found("b+|abc", "xbbabc") == "bb"
+}
+
+test "groups take as much as they can from left to right" {
+    assert groups("(a*)(ab)*(b*)", "abb") == ["a", "", "bb"]
+    assert groups("^([_a-z]+)([+*-]).+$$", "foo-bar") == ["foo", "-"]
+    assert groups("(a|b)*", "abab") == ["b"]
+}
+
+test "line ends are special" {
+    assert found("a.*", "xab\ncd") == "ab"
+    assert found("[^x]+", "ab\ncd") == "ab"
+    assert found("^c", "ab\ncd") == "c"
+    assert found("b$$", "ab\ncd") == "b"
+    assert found("(\n|.)*", "ab\ncd") == "ab\ncd"
+}
+
+test "brackets" {
+    assert found("[][*.+()|]", "a]") == "]"
+    assert found("[^][$$+\\\\]", "]$$\\a") == "a"
+    assert found("[[:space:]]-", "a -") == " -"
+    assert found("[a-c]+", "xabcd") == "abc"
+    assert found("[a-]+", "x-a-b") == "-a-"
+}
+
+test "escapes and counts" {
+    assert found("\\d", "5d") == "d"
+    assert found("[0-7]{1,3}", "x12345") == "123"
+    assert found("a{2}", "aaa") == "aa"
+}
+
+test "something that isn't a pattern is refused" {
+    for pattern in ["(", ")", "[a", "*", "a{", "a{2,1}", "[b-a]", "\\"] { assert Regex.new(pattern) is .None }
+}
+
+test "matching all and replacing" {
+    let .Some(r) = Regex.new("[a-z]+") else { assert false; return }
+    assert [m.text.clone() for m in r.find_all("ab, cd1e")] == ["ab", "cd", "e"]
+    assert r.replace("ab, cd1e", "-") == "-, -1-"
+}

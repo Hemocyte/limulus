@@ -1,0 +1,330 @@
+/// Everything that starts with `$`, backticks and process substitution.
+namespace shell
+
+/// A `$` in a word, which may be just a dollar sign.
+pub fn dollar(mut p: Parser) -> Option<NodeId> {
+    if p.peek() != '$' { return p.refuse<NodeId>() }
+    p.choice(4) { p, i =>
+        match i {
+            0 => dollar_expression(mut p)
+            1 => dollar_double_quoted(mut p)
+            2 => dollar_single_quoted(mut p)
+            _ => lone_dollar(mut p, false)
+        }
+    }
+}
+
+pub fn quoted_dollar(mut p: Parser) -> Option<NodeId> {
+    p.choice(2) { p, i => if i == 0 { dollar_expression(mut p) } else { lone_dollar(mut p, true) } }
+}
+
+priv fn dollar_double_quoted(mut p: Parser) -> Option<NodeId> {
+    if !p.sees("$$\"") { return p.refuse<NodeId>() }
+    let start = p.here()
+    p.string("$$\"")?
+    let parts = p.many(double_quoted_part)?
+    if p.char('"') is .None { return p.fail<NodeId>("Expected end of translated double quoted string") }
+    .Some(p.node(start, .DollarDoubleQuoted(parts)))
+}
+
+priv fn dollar_single_quoted(mut p: Parser) -> Option<NodeId> {
+    p.called("$$'..' expression") { p =>
+        let start = p.here()
+        p.token("$$'")?
+        let text = generic_literal(mut p, "'")?
+        p.char('\'')?
+        .Some(p.node(start, .DollarSingleQuoted(text)))
+    }
+}
+
+priv fn lone_dollar(mut p: Parser, quoted: bool) -> Option<NodeId> {
+    let start = p.here()
+    p.char('$')?
+    let id = p.node(start, .Literal("$$"))
+    // `"foo $"bar` and `"foo $""bar"`, but not `"$"*` or `"$"$pattern`.
+    if quoted && p.peek() == '"' {
+        let next = if p.peek_at(1) == '"' { p.peek_at(2) } else { p.peek_at(1) }
+        if next != END && (variable_char(next) || among(next, "-?!#@")) {
+            p.problem_on(id, .Style, 1135,
+                "Prefer escape over ending quote to make $$ literal. Instead of \"It costs $$\"5, use \"It costs \\$$5\".")
+        }
+        p.error = p.followed(p.error, Failure { at: p.at, known: true })
+    }
+    .Some(id)
+}
+
+/// An expansion that starts with `$`, or a failure that consumes nothing when the
+/// `$` starts none.
+pub fn dollar_expression(mut p: Parser) -> Option<NodeId> {
+    if p.peek() != '$' { return p.refuse<NodeId>() }
+    let next = p.peek_at(1)
+    if next == '(' && p.peek_at(2) == '(' {
+        return ambiguous(mut p, dollar_arithmetic, command_substitution, 1102,
+            "Shells disambiguate $$(( differently or not at all. For $$(command substitution), add space after $$( . For $$((arithmetics)), fix parsing errors.")
+    }
+    if next == '(' { return command_substitution(mut p) }
+    if next == '[' { return dollar_bracket(mut p) }
+    p.choice_among(3, if next == '{' { 0b111 } else { 0b100 }) { p, i =>
+        match i {
+            0 => brace_substitution(mut p)
+            1 => parameter(mut p)
+            _ => p.attempt(plain_variable)
+        }
+    }
+}
+
+/// ShellCheck's `readAmbiguous`: `((` starts arithmetic if that parses, and
+/// otherwise nested parentheses, with a warning. If neither parses, the errors are
+/// those for arithmetic.
+pub fn ambiguous(
+    mut p: Parser,
+    expected: (mut Parser) -> Option<NodeId> from { expected },
+    alternative: (mut Parser) -> Option<NodeId> from { alternative },
+    code: u32,
+    warning: str,
+) -> Option<NodeId> {
+    let at = p.at
+    p.choice(3) { p, i =>
+        if i == 1 {
+            return p.attempt { p =>
+                let id = p.forgetting(alternative)?
+                p.note_at(at, .Error, code, warning.clone())
+                .Some(id)
+            }
+        }
+        let mark = p.mark()
+        let before = p.error
+        let id = expected(mut p)
+        if id is .None && i == 0 {
+            p.error = p.followed(before, p.error)
+            p.reset(mark)
+        }
+        id
+    }
+}
+
+priv fn dollar_arithmetic(mut p: Parser) -> Option<NodeId> {
+    p.called("$$((..)) expression") { p =>
+        let start = p.here()
+        p.token("$$((")?
+        let inner = arithmetic(mut p)?
+        p.char(')')?
+        if p.char(')') is .None { return p.fail<NodeId>("Expected a double )) to end the $$((..))") }
+        .Some(p.node(start, .DollarArithmetic(inner)))
+    }
+}
+
+priv fn dollar_bracket(mut p: Parser) -> Option<NodeId> {
+    p.called("$$[..] expression") { p =>
+        let start = p.here()
+        p.token("$$[")?
+        let inner = arithmetic(mut p)?
+        p.char(']')?
+        .Some(p.node(start, .DollarBracket(inner)))
+    }
+}
+
+priv fn command_substitution(mut p: Parser) -> Option<NodeId> {
+    p.called("command expansion") { p =>
+        let start = p.here()
+        p.token("$$(")?
+        let commands = commands_or_none(mut p)?
+        if p.char(')') is .None { return p.fail<NodeId>("Expected end of $$(..) expression") }
+        .Some(p.node(start, .CommandSubstitution(commands)))
+    }
+}
+
+/// `${ ..; }` or `${| ..; }`
+priv fn brace_substitution(mut p: Parser) -> Option<NodeId> {
+    // It's nearly always a parameter.
+    if variable_char(p.peek_at(2)) && p.fails_at(p.index + 2) { return .None }
+    p.called("ksh-style $${ ..; } command expansion") { p =>
+        let start = p.here()
+        let piped = p.attempt { p =>
+            p.string("$${")?
+            if p.peek() == '|' {
+                p.advance()
+                return .Some(true)
+            }
+            whitespace(mut p)?
+            .Some(false)
+        }?
+        let _ = all_spacing(mut p)?
+        let commands = command_list(mut p)?
+        if p.char('}') is .None {
+            return p.fail<NodeId>("Expected } to end the ksh-style $${ ..; } command expansion")
+        }
+        .Some(p.node(start, .BraceSubstitution { piped, commands }))
+    }
+}
+
+/// `${..}`
+priv fn parameter(mut p: Parser) -> Option<NodeId> {
+    p.called("parameter expansion") { p =>
+        let start = p.here()
+        p.token("$${")?
+        let from = p.here()
+        let parts = p.many(parameter_part)?
+        let content = p.node(from, .Word(parts))
+        p.char('}')?
+        .Some(p.node(start, .Parameter { braced: true, content }))
+    }
+}
+
+priv fn parameter_part(mut p: Parser) -> Option<NodeId> {
+    let able: u32 = match p.peek() {
+        '\'' => 0b100_0001
+        '"' => 0b100_0010
+        '/' | ':' | '-' | '=' | '%' => 0b100_0100
+        '+' => 0b100_1100
+        '?' | '*' | '@' | '!' => 0b100_1000
+        '$' => 0b101_0000
+        '`' | 0xb4 => 0b110_0000
+        _ => 0b100_0000
+    }
+    p.nested { p =>
+        p.choice_among(7, able) { p, i =>
+            let start = p.here()
+            match i {
+                0 => single_quoted(mut p)
+                1 => double_quoted(mut p)
+                2 => {
+                    let text = p.take_while1 { c => among(c, "/:+-=%") }?
+                    .Some(p.node(start, .ParameterOperator(text)))
+                }
+                3 => extglob(mut p)
+                4 => dollar(mut p)
+                5 => backticks(mut p, false)
+                _ => {
+                    let out = ""
+                    p.until1({ p =>
+                        if p.peek() == '\\' {
+                            out.push(escaped_in(mut p, "}\"$$`'")?)
+                        } else {
+                            std.text.push_scalar(mut out, p.satisfy { _ => true }?)
+                        }
+                        .Some(())
+                    }, { p => p.satisfy { c => among(c, "}\"$$`'") } })?
+                    .Some(p.node(start, .Literal(out)))
+                }
+            }
+        }
+    }
+}
+
+/// `$name`, `$1` or `$?`.
+priv fn plain_variable(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    p.char('$')?
+    let from = p.here()
+    let index = p.index
+    let positional = digit(p.peek())
+    let special = among(p.peek(), "-$$?!#@*")
+    if positional || special { p.advance() } else { let _ = variable_name(mut p)? }
+    let text = p.text(index, p.index)
+    let content = p.reserve(from)
+    let name = p.node(from, .Literal(text))
+    p.fill(content, .Word([name]))
+    let id = p.node(start, .Parameter { braced: false, content })
+    if positional && digit(p.peek()) {
+        p.note_at(start.at, .Error, 1037, "Braces are required for positionals over 9, e.g. $${10}.")
+    }
+    if !positional && !special && p.peek() == '[' {
+        p.note_at(start.at, .Error, 1087,
+            "Use braces when expanding arrays, e.g. $${array[idx]} (or $${var}[.. to quiet).")
+    }
+    .Some(id)
+}
+
+/// `` `..` ``. Commands that don't parse make it empty, not the script invalid.
+pub fn backticks(mut p: Parser, quoted: bool) -> Option<NodeId> {
+    p.called("backtick expansion") { p =>
+        let start = p.here()
+        backtick(mut p)?
+        let from = p.index
+        let inside = p.at
+        let text = generic_literal(mut p, "`\u{b4}")?
+        let to = p.index
+        let end = p.at
+        backtick(mut p)?
+        // ShellCheck gives the node its id before it parses what's inside.
+        let id = p.reserve(start)
+        if suspect_after_quote(p.peek()) {
+            if text.contains("\n") && !text.starts_with("\n") {
+                forgotten_quote(mut p, start.at, end, "backtick expansion")
+            }
+        } else {
+            p.refuse<()>()
+        }
+        let window = unescape(mut p, from, to, quoted)
+        window.at = inside
+        let commands = p.within(window) { p =>
+            let found = p.optional { p =>
+                p.with_errors { p =>
+                    let commands = commands_or_none(mut p)?
+                    verify_end(mut p)?
+                    .Some(commands)
+                }
+            }?
+            .Some(found ?? [])
+        }?
+        .Some(p.fill(id, .Backticks(commands)))
+    }
+}
+
+priv fn backtick(mut p: Parser) -> Option<()> {
+    let at = p.at
+    if p.peek() == 0xb4 {
+        p.advance()
+        p.problem_at(at, .Error, 1077,
+            "For command expansion, the tick should slant left (` vs \u{b4}). Use $$(..) instead.")
+        return .Some(())
+    }
+    p.char('`')
+}
+
+/// The code between backticks without the escapes that nesting needs, as new input.
+priv fn unescape(mut p: Parser, from: u64, to: u64, quoted: bool) -> Window {
+    let start = p.chars.len()
+    let at = from
+    while at < to {
+        // An escaped character starts at its backslash.
+        let origin = p.origin[at]
+        if p.chars[at] == '\\' && at + 1 < to {
+            let next = p.chars[at + 1]
+            at += 1
+            if next == '\n' {
+                at += 1
+                continue
+            }
+            if !(next == '$' || next == '`' || next == '\\' || (quoted && next == '"')) {
+                p.chars.push('\\')
+                p.origin.push(origin)
+                origin = p.origin[at]
+            }
+        }
+        p.chars.push(p.chars[at])
+        p.origin.push(origin)
+        at += 1
+    }
+    let end = p.chars.len()
+    p.chars.push(END)
+    p.origin.push(p.origin[to])
+    Window { from: start, to: end, at: Position {} }
+}
+
+/// `<(..)` or `>(..)`
+pub fn process_substitution(mut p: Parser) -> Option<NodeId> {
+    p.called("process substitution") { p =>
+        let start = p.here()
+        let direction = p.attempt { p =>
+            let c = p.satisfy { c => c == '<' || c == '>' }?
+            p.char('(')?
+            .Some(std.text.from_scalar(c))
+        }?
+        let commands = commands_or_none(mut p)?
+        let _ = all_spacing(mut p)?
+        p.char(')')?
+        .Some(p.node(start, .ProcessSubstitution { direction, commands }))
+    }
+}

@@ -1,0 +1,108 @@
+/// Comparing parts of a script by what they say, not where they are.
+namespace shell
+
+/// Whether two nodes are the same apart from their place and the white space in them.
+pub fn Tree.same(t: Tree, a: NodeId, b: NodeId) -> bool {
+    if a == b { return true }
+    let x = t.children(a)
+    let y = t.children(b)
+    if x.len() != y.len() || label(t.kind(a)) != label(t.kind(b)) { return false }
+    // Names of coprocesses aren't among the children.
+    if t.kind(a) is .Coprocess { name: .Some(m), .. } && t.kind(b) is .Coprocess { name: .Some(n), .. } && !t.same(m, n) {
+        return false
+    }
+    for i in 0..x.len() { if !t.same(x[i], y[i]) { return false } }
+    true
+}
+
+pub fn Tree.all_same(t: Tree, a: Vec<NodeId>, b: Vec<NodeId>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !t.same(a[i], b[i]) { return false } }
+    true
+}
+
+/// Everything about a node except its children: its kind, the text and flags in it, and
+/// how many children are in each list.
+priv fn label(kind: Kind) -> str {
+    match kind {
+        .ArithBinary { op, .. } => "binary $op"
+        .ArithAssignment { op, .. } => "assignment $op"
+        .ArithVariable { name, .. } => "variable $name"
+        .ArithExpansion(_) => "expansion"
+        .ArithSequence(_) => "sequence"
+        .ArithGroup(_) => "group"
+        .ArithTernary { .. } => "ternary"
+        .ArithUnary { op, .. } => "unary $op"
+        .TestAnd { double, op, .. } => "test-and $double $op"
+        .TestOr { double, op, .. } => "test-or $double $op"
+        .TestBinary { double, op, .. } => "test-binary $double $op"
+        .TestUnary { double, op, .. } => "test-unary $double $op"
+        .TestGroup { double, .. } => "test-group $double"
+        .TestWord { double, .. } => "test-word $double"
+        .TestEmpty { double } => "test-empty $double"
+        .Word(_) => "word"
+        .Literal(text) => "literal $text"
+        .SingleQuoted(text) => "single $text"
+        .DoubleQuoted(_) => "double"
+        .DollarSingleQuoted(text) => "dollar-single $text"
+        .DollarDoubleQuoted(_) => "dollar-double"
+        .Glob(text) => "glob $text"
+        .Extglob { op, .. } => "extglob $op"
+        .BraceExpansion(_) => "braces"
+        .Parameter { braced, .. } => "parameter $braced"
+        .ParameterOperator(text) => "operator $text"
+        .CommandSubstitution(_) => "command"
+        .BraceSubstitution { piped, .. } => "brace-command $piped"
+        .Backticks(_) => "backticks"
+        .ProcessSubstitution { direction, .. } => "process $direction"
+        .DollarArithmetic(_) => "arithmetic"
+        .DollarBracket(_) => "bracket"
+        .Array(_) => "array"
+        .ArrayElement { indices, .. } => "element ${indices.len()}"
+        .RawIndex(_) => "index"
+        .Placeholder => ""
+        .Assignment { append, name, indices, .. } => "set $append ${indices.len()} $name"
+        .SimpleCommand { assignments, .. } => "simple ${assignments.len()}"
+        .Redirected { .. } => "redirected"
+        .Redirection { fd, .. } => "redirection $fd"
+        .FileRedirect { op, .. } => "file $op"
+        .DescriptorRedirect { op, target, .. } => "descriptor $op $target"
+        .Operator(text) => "sign $text"
+        .HereDoc { dashed, quoted, token, .. } => "doc $dashed $quoted $token"
+        .HereString { .. } => "string"
+        .Pipeline { commands, .. } => "pipeline ${commands.len()}"
+        .Pipe(text) => "pipe $text"
+        .Negated { .. } => "not"
+        .AndIf { .. } => "and"
+        .OrIf { .. } => "or"
+        .Background { .. } => "background"
+        .KshCoprocess { .. } => "ksh-coprocess"
+        .Condition { double, .. } => "condition $double"
+        .ArithCommand(_) => "arith-command"
+        .Subshell(_) => "subshell"
+        .BraceGroup(_) => "group-command"
+        .If { branches, otherwise } => {
+            let out = "if ${otherwise.len()}"
+            for b in branches { out.push(" ${b.condition.len()} ${b.body.len()}") }
+            out
+        }
+        .While { condition, .. } => "while ${condition.len()}"
+        .Until { condition, .. } => "until ${condition.len()}"
+        .For { name, words, .. } => "for ${words.len()} $name"
+        .ArithFor { .. } => "arith-for"
+        .Select { name, words, .. } => "select ${words.len()} $name"
+        .Case { items, .. } => {
+            let out = "case"
+            for i in items { out.push(" ${i.patterns.len()} ${i.body.len()} ${i.end}") }
+            out
+        }
+        .Function { keyword, parentheses, name, .. } => "function $keyword $parentheses $name"
+        .Coprocess { name, .. } => "coproc ${name.is_some()}"
+        .CoprocessBody { .. } => "coproc-body"
+        .BatsTest { name, .. } => "test $name"
+        .Annotated { directives, .. } => "annotated $directives"
+        .SourceCommand { .. } => "source"
+        .Include { .. } => "include"
+        .Script { .. } => "script"
+    }
+}

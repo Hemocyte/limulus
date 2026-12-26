@@ -1,0 +1,626 @@
+/// Simple commands, assignments, pipelines and lists.
+namespace shell
+
+// Lists
+
+/// Commands up to something that can't start or continue one.
+pub fn command_list(mut p: Parser) -> Option<Vec<NodeId>> {
+    let _ = all_spacing(mut p)?
+    let out: Vec<NodeId> = []
+    let current = and_or(mut p)?
+    while true {
+        let .Some(found) = p.optional(separator)? else { break }
+        let id = p.node_between(found.extent.start, found.extent.end, .Placeholder)
+        current = match found.kind {
+            .Sequence => current
+            .Background => p.fill(id, .Background(current))
+            .Coprocess => p.fill(id, .KshCoprocess(current))
+        }
+        out.push(current)
+        let .Some(next) = p.optional(and_or)? else { return .Some(out) }
+        current = next
+    }
+    out.push(current)
+    .Some(out)
+}
+
+pub fn commands_or_none(mut p: Parser) -> Option<Vec<NodeId>> {
+    let _ = all_spacing(mut p)?
+    .Some(p.optional(command_list)? ?? [])
+}
+
+/// ShellCheck's `readTermOrNone`: only the end of the input will do for no commands.
+pub fn commands_or_end(mut p: Parser) -> Option<Vec<NodeId>> {
+    let _ = all_spacing(mut p)?
+    p.choice(2) { p, i =>
+        if i == 0 { return command_list(mut p) }
+        p.eof()?
+        .Some([])
+    }
+}
+
+@derive(Copy)
+priv enum SeparatorKind {
+    Sequence
+    Background
+    Coprocess
+}
+
+@derive(Copy)
+priv struct Separator {
+    kind: SeparatorKind
+    extent: Extent
+}
+
+/// What separates two commands: `;`, which a line end counts as, `&` or `|&`.
+priv fn separator(mut p: Parser) -> Option<Separator> {
+    // `separator_operator` has nothing for a line end, but reads on to look for `esac`.
+    let only_lines = p.peek() == '\n' && no_word_after_lines(mut p, "esac")
+    p.choice_among(2, if only_lines { 0b10 } else { 0b11 }) { p, i =>
+        let start = p.here()
+        if i == 1 {
+            newlines(mut p)?
+            return .Some(Separator { kind: .Sequence, extent: Extent { start, end: p.here() } })
+        }
+        let found = separator_operator(mut p)?
+        line_break(mut p)?
+        .Some(found)
+    }
+}
+
+priv fn separator_operator(mut p: Parser) -> Option<Separator> {
+    let c = p.peek()
+    if c != ';' && c != '&' && c != '|' && c != '\n' && c != '\r' && c != 'e' && c != 'E' { return p.refuse<Separator>() }
+    p.not_followed_by { p =>
+        p.choice(2) { p, i =>
+            if i == 0 { operator(mut p, "&&")? } else { case_end(mut p)? }
+            .Some(())
+        }
+    }?
+    p.not_followed_by { p => p.string("&>") }?
+    let start = p.here()
+    let kind = p.choice(4) { p, i =>
+        match i {
+            0 => {
+                if p.shell != Shell.Ksh { return p.zero<SeparatorKind>() }
+                p.token("|&")?
+                .Some(.Coprocess)
+            }
+            1 => p.attempt(ampersand_semicolon)
+            2 => {
+                p.char(';')?
+                .Some(.Sequence)
+            }
+            _ => {
+                p.char('&')?
+                .Some(.Background)
+            }
+        }
+    }?
+    let end = p.here()
+    let _ = spacing(mut p)
+    .Some(Separator { kind, extent: Extent { start, end } })
+}
+
+/// `&;`, which should be `&`. Also warns about what else an `&` may have meant.
+priv fn ampersand_semicolon(mut p: Parser) -> Option<SeparatorKind> {
+    let at = p.at
+    p.char('&')?
+    if p.sees("amp;") || p.sees("gt;") || p.sees("lt;") {
+        p.problem_at(at, .Error, 1109,
+            "This is an unquoted HTML entity. Replace with corresponding character.")
+    } else if variable_start(p.peek()) {
+        p.problem_at(at, .Warning, 1132,
+            "This & terminates the command. Escape it or add space after & to silence.")
+    }
+    let _ = spacing(mut p)
+    let semicolon_at = p.at
+    p.char(';')?
+    // `foo & ;;` is fine in a case item.
+    p.not_followed_by { p => p.char(';') }?
+    p.problem_at(semicolon_at, .Error, 1045, "It's not 'foo &; bar', just 'foo & bar'.")
+    .Some(.Background)
+}
+
+pub fn case_end(mut p: Parser) -> Option<CaseEnd> {
+    p.choice(4) { p, i =>
+        match i {
+            0 => {
+                operator(mut p, ";;&")?
+                .Some(.Continue)
+            }
+            1 => {
+                operator(mut p, ";&")?
+                .Some(.FallThrough)
+            }
+            2 => {
+                operator(mut p, ";;")?
+                .Some(.Break)
+            }
+            _ => {
+                p.ahead { p =>
+                    line_break(mut p)?
+                    keyword(mut p, "esac")
+                }?
+                .Some(.Break)
+            }
+        }
+    }
+}
+
+/// Pipelines joined by `&&` and `||`, with the directives before them.
+priv fn and_or(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    let found = directives(mut p)?
+    if found.is_empty() { return joined_pipelines(mut p) }
+    let id = p.reserve(start)
+    let _ = p.optional { p =>
+        p.attempt { p => p.ahead(any_keyword) }?
+        p.problem_at(start.at, .Error, 1123,
+            "ShellCheck directives are only valid in front of complete compound commands, like 'if', not e.g. individual 'elif' branches.")
+        .Some(())
+    }?
+    let command = p.in_context(.Annotations(found.clone()), joined_pipelines)?
+    .Some(p.fill(id, .Annotated { directives: found, command }))
+}
+
+priv fn joined_pipelines(mut p: Parser) -> Option<NodeId> {
+    let left = pipeline(mut p)?
+    while p.peek() == '&' || p.peek() == '|' {
+        let op = p.optional { p =>
+            p.choice(2) { p, i =>
+                let extent = operator(mut p, if i == 0 { "&&" } else { "||" })?
+                line_break(mut p)?
+                .Some((p.node_between(extent.start, extent.end, .Placeholder), i == 0))
+            }
+        }?
+        let .Some((id, both)) = op else { return .Some(left) }
+        let right = pipeline(mut p)?
+        left = p.fill(id, if both { .AndIf { left, right } } else { .OrIf { left, right } })
+    }
+    p.refuse<()>()
+    .Some(left)
+}
+
+pub fn pipeline(mut p: Parser) -> Option<NodeId> {
+    if starts_keyword(p.peek()) { p.unexpecting("keyword/token", any_keyword)? } else { p.refuse<()>() }
+    p.nested(negated_pipeline)
+}
+
+/// `!` any number of times.
+priv fn bangs(mut p: Parser) -> Option<Vec<NodeId>> {
+    let out: Vec<NodeId> = []
+    while p.peek() == '!' {
+        let start = p.here()
+        p.advance()
+        out.push(p.reserve(start))
+        let spaced = p.optional(spacing1)?
+        if spaced is .None { p.problem(.Error, 1035, "You are missing a required space after the !.") }
+    }
+    if out.is_empty() { p.refuse<()>() }
+    .Some(out)
+}
+
+priv fn negate(mut p: Parser, bangs: Vec<NodeId>, command: NodeId) -> NodeId {
+    let out = command
+    for i in 0..bangs.len() { out = p.fill(bangs[bangs.len() - 1 - i], .Negated(out)) }
+    out
+}
+
+priv fn negated_pipeline(mut p: Parser) -> Option<NodeId> {
+    let signs = bangs(mut p)?
+    let inner = piped_commands(mut p)?
+    .Some(negate(mut p, signs, inner))
+}
+
+priv fn negated_command(mut p: Parser) -> Option<NodeId> {
+    let signs = bangs(mut p)?
+    let inner = command(mut p)?
+    .Some(negate(mut p, signs, inner))
+}
+
+priv fn piped_commands(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    let commands: Vec<NodeId> = [negated_command(mut p)?]
+    let pipes: Vec<NodeId> = []
+    while p.peek() == '|' && p.optional(pipe)? is .Some(id) {
+        pipes.push(id)
+        let _ = spacing(mut p)
+        line_break(mut p)?
+        commands.push(negated_command(mut p)?)
+    }
+    if p.peek() != '|' { p.refuse<()>() }
+    let id = p.node(start, .Pipeline { pipes, commands })
+    let _ = spacing(mut p)
+    .Some(id)
+}
+
+priv fn pipe(mut p: Parser) -> Option<NodeId> {
+    if p.peek() != '|' { return p.refuse<NodeId>() }
+    p.not_followed_by { p => operator(mut p, "||") }?
+    if p.shell == Shell.Ksh { p.not_followed_by { p => p.token("|&") }? }
+    let start = p.here()
+    p.char('|')?
+    let all = p.optional { p => p.char('&') }? is .Some(_)
+    let id = p.node(start, .Pipe(if all { "|&" } else { "|" }))
+    let _ = spacing(mut p)
+    .Some(id)
+}
+
+priv fn command(mut p: Parser) -> Option<NodeId> {
+    let able: u32 = match p.peek() {
+        '[' => 0b1011
+        'c' => 0b1101
+        _ => 0b1001
+    }
+    p.choice_among(4, able) { p, i =>
+        match i {
+            0 => compound(mut p)
+            1 => condition_command(mut p)
+            2 => coprocess(mut p)
+            _ => simple_command(mut p)
+        }
+    }
+}
+
+/// A command of any kind but a simple one, with its redirections.
+pub fn redirected(mut p: Parser, command: NodeId, move redirections: Vec<NodeId>) -> NodeId {
+    let last = if redirections.is_empty() { command } else { redirections[redirections.len() - 1] }
+    p.node_between(p.start_of(command), p.end_of(last), .Redirected { redirections, command })
+}
+
+/// `[ .. ]` or `[[ .. ]]` and its redirections.
+priv fn condition_command(mut p: Parser) -> Option<NodeId> {
+    let inner = condition(mut p)?
+    let redirections = p.many(redirection)?
+    let id = redirected(mut p, inner, redirections)
+    let at = p.at
+    let names = ["-o", "-a", "or", "and"]
+    let connected = p.follows { p =>
+        let which = p.choice(4) { p, i =>
+            p.token(names[i])?
+            .Some(i)
+        }?
+        let instead = if which % 2 == 0 { "||" } else { "&&" }
+        p.problem_in(Range { start: at, end: p.at }, .Error, 1139,
+            "Use $instead instead of '${names[which]}' between test commands.")
+        .Some(())
+    }
+    let closed = p.follows(any_keyword)
+    if p.follows(word) && !closed && !connected {
+        p.problem(.Error, 1140, "Unexpected parameters after condition. Missing &&/||, or bad expression?")
+    }
+    .Some(id)
+}
+
+// Simple commands
+
+pub fn simple_command(mut p: Parser) -> Option<NodeId> {
+    p.called("simple command") { p =>
+        let prefix = p.many { p =>
+            if !starts_redirection(p.peek()) { return assignment(mut p, true) }
+            p.choice(2) { p, i => if i == 0 { redirection(mut p) } else { assignment(mut p, true) } }
+        }?
+        misplaced_directive(mut p)?
+        let name = p.optional(command_name_word)?
+        if prefix.is_empty() && name is .None { return p.fail<NodeId>("Expected a command") }
+        let words: Vec<NodeId> = []
+        let suffix: Vec<NodeId> = []
+        let includes = false
+        let traps = false
+        if name is .Some(w) {
+            check_name(mut p, w)
+            includes = is_literal(p, w, ["source", "."])
+            traps = is_literal(p, w, ["trap"])
+            words.push(w)
+            suffix = suffix_of(mut p, w)?
+        }
+        let first = if prefix.is_empty() { words[0] } else { prefix[0] }
+        let last = if !suffix.is_empty() { suffix[suffix.len() - 1] } else { name ?? prefix[prefix.len() - 1] }
+        let start = p.start_of(first)
+        let end = p.end_of(last)
+        let assignments: Vec<NodeId> = []
+        let redirections: Vec<NodeId> = []
+        for id in prefix {
+            if p.kind(id) is .Assignment { .. } { assignments.push(id) } else { redirections.push(id) }
+        }
+        for id in suffix {
+            if p.kind(id) is .Redirection { .. } { redirections.push(id) } else { words.push(id) }
+        }
+        let id = p.node_between(start, end, .Placeholder)
+        let arguments: Vec<NodeId> = if includes || traps { words.clone() } else { [] }
+        let command = p.node_between(start, end, .SimpleCommand { assignments, words })
+        p.fill(id, .Redirected { redirections, command })
+        if includes { return sourced(mut p, id, command, arguments) }
+        if traps && arguments.len() > 1 { check_trap(mut p, arguments[1])? }
+        .Some(id)
+    }
+}
+
+/// Warns about names that show what another language would do.
+priv fn check_name(mut p: Parser, name: NodeId) {
+    let .Word(parts) = p.kind(name) else { return }
+    if parts.is_empty() { return }
+    let .Literal(text) = p.kind(parts[0]) else { return }
+    if !text.starts_with("e") && !text.starts_with("E") && !text.starts_with("/") { return }
+    let comment = text == "//" && parts.len() == 1
+    if text == "/" && parts.len() > 1 && p.kind(parts[1]) is .Glob(glob) && glob == "*" { comment = true }
+    let letters = ""
+    for c: u32 in text.chars() {
+        if !unicode.is_letter(c) { break }
+        std.text.push_scalar(mut letters, c)
+    }
+    letters = std.text.lower(letters)
+    if comment {
+        p.problem_on(name, .Error, 1127, "Was this intended as a comment? Use # in sh.")
+    } else if letters == "elsif" || letters == "elseif" {
+        p.problem_on(name, .Error, 1131, "Use 'elif' to start another branch.")
+    }
+}
+
+/// Parses a trap's handler to report its syntax errors.
+priv fn check_trap(mut p: Parser, handler: NodeId) -> Option<()> {
+    let .Some(text) = p.tree.literal(handler) else { return .Some(()) }
+    if text.starts_with("-") { return .Some(()) }
+    let start = p.start_of(handler)
+    let window = p.load(text)
+    window.at = start.at
+    // There's no telling where in the word a character came from.
+    for i in window.from..=window.to { p.origin[i] = start.offset }
+    p.within(window) { p =>
+        let _ = p.optional { p =>
+            p.with_errors { p =>
+                let _ = commands_or_none(mut p)?
+                verify_end(mut p)
+            }
+        }?
+        .Some(())
+    }
+}
+
+/// Whether a word is exactly one of `names`, unquoted.
+priv fn is_literal(p: Parser, id: NodeId, names: [str]) -> bool {
+    if p.kind(id) is .Word(parts) && parts.len() == 1 && p.kind(parts[0]) is .Literal(text) {
+        return one_of(text, names)
+    }
+    false
+}
+
+priv fn command_name_word(mut p: Parser) -> Option<NodeId> {
+    let _ = p.optional { p =>
+        if p.peek() != '\\' { return p.refuse<()>() }
+        // `\name` avoids an alias.
+        p.attempt { p =>
+            p.advance()
+            let c = p.peek()
+            if variable_char(c) || c == ':' || c == '.' { .Some(()) } else { p.refuse<()>() }
+        }
+    }?
+    command_word(mut p)
+}
+
+pub fn command_word(mut p: Parser) -> Option<NodeId> {
+    misplaced_directive(mut p)?
+    let id = word(mut p)?
+    let _ = spacing(mut p)
+    .Some(id)
+}
+
+/// Commands with arguments that have a syntax of their own.
+@derive(Copy, Eq)
+priv enum Special {
+    No
+    Declares
+    Times
+    Lets
+    Evaluates
+}
+
+priv fn special(p: Parser, name: NodeId) -> Special {
+    if p.kind(name) is .Word(parts) && parts.len() == 1 && p.kind(parts[0]) is .Literal(text) {
+        return match text {
+            "declare" | "export" | "local" | "readonly" | "typeset" => .Declares
+            "time" => .Times
+            "let" => .Lets
+            "eval" => .Evaluates
+            _ => .No
+        }
+    }
+    .No
+}
+
+/// The arguments and redirections after a command's name.
+priv fn suffix_of(mut p: Parser, name: NodeId) -> Option<Vec<NodeId>> {
+    let kind = special(p, name)
+    if is_literal(p, name, ["builtin"]) {
+        let outside = p.outside()
+        let next = p.optional { p =>
+            p.attempt { p =>
+                p.ahead { p =>
+                    let id = command_word(mut p)?
+                    .Some(special(p, id))
+                }
+            }
+        }?
+        p.restore(outside)
+        kind = next ?? .No
+    }
+    if kind == Special.Times { return .Some(p.optional(timed)? ?? []) }
+    p.many { p =>
+        // Most commands only have words after their name.
+        if kind == Special.No && !starts_redirection(p.peek()) { return command_word(mut p) }
+        p.choice(3) { p, i =>
+            if i == 0 { return redirection(mut p) }
+            if i == 1 {
+                return match kind {
+                    .Declares => assignment(mut p, false)
+                    .Lets => p.attempt(let_expression)
+                    _ => p.zero<NodeId>()
+                }
+            }
+            if kind != Special.Evaluates { return command_word(mut p) }
+            p.choice(2) { p, i =>
+                if i == 0 { return command_word(mut p) }
+                if p.peek() != '(' { return p.refuse<NodeId>() }
+                p.problem(.Warning, 1098,
+                    "Quote/escape special characters when using eval, e.g. eval \"a=(b)\".")
+                p.fail<NodeId>(
+                    "Unexpected parentheses. Make sure to quote when eval'ing as shell parsers differ.")
+            }
+        }
+    }
+}
+
+/// The flags of `time` and the pipeline it times.
+priv fn timed(mut p: Parser) -> Option<Vec<NodeId>> {
+    let out = p.many { p =>
+        if p.peek() != '-' { return p.refuse<NodeId>() }
+        command_word(mut p)
+    }?
+    out.push(pipeline(mut p)?)
+    .Some(out)
+}
+
+/// An argument of `let`, which is arithmetic even in quotes.
+priv fn let_expression(mut p: Parser) -> Option<NodeId> {
+    let window = p.raw(command_word)?
+    if window.to - window.from > 1 {
+        let first = p.chars[window.from]
+        if (first == '\'' || first == '"') && first == p.chars[window.to - 1] {
+            window = Window { from: window.from + 1, to: window.to - 1, at: after(window.at, first) }
+        }
+    }
+    p.within(window) { p =>
+        let id = arithmetic(mut p)?
+        p.eof()?
+        .Some(id)
+    }
+}
+
+// Assignments
+
+priv struct Target {
+    id: NodeId
+    name: str
+    indices: Vec<NodeId>
+    append: bool
+}
+
+/// `name=value`. If `lenient`, warns about `$name=value`.
+pub fn assignment(mut p: Parser, lenient: bool) -> Option<NodeId> {
+    let first = p.peek()
+    if !variable_start(first) && !(lenient && first == '$') { return p.refuse<NodeId>() }
+    if no_target(p) is .Some(to) && p.fails_at(to) { return .None }
+    p.called("variable assignment") { p =>
+        let target = p.attempt { p => assignment_target(mut p, lenient) }?
+        let from = p.at
+        let spaced = spacing(mut p)
+        let c = p.peek()
+        let ends = c == END || among(c, "\r\n;&|)")
+        if spaced || ends {
+            if target.name != "IFS" && spaced && !ends {
+                p.problem_in(Range { start: from, end: p.at }, .Warning, 1007,
+                    "Remove space after = if trying to assign a value (for empty string, use var='' ... ).")
+            }
+            let value = p.node(p.here(), .Literal(""))
+            return .Some(p.fill(target.id, .Assignment {
+                append: target.append,
+                name: target.name.clone(),
+                indices: target.indices.clone(),
+                value,
+            }))
+        }
+        if c == '=' {
+            p.problem(.Error, 1097,
+                "Unexpected ==. For assignment, use =. For comparison, use [/[[. Or quote for literal string.")
+        }
+        let value = array_value(mut p)?
+        let _ = spacing(mut p)
+        .Some(p.fill(target.id, .Assignment {
+            append: target.append,
+            name: target.name.clone(),
+            indices: target.indices.clone(),
+            value,
+        }))
+    }
+}
+
+/// Where `assignment_target` fails, if a glance at what's after the name shows that.
+priv fn no_target(p: Parser) -> Option<u64> {
+    let ahead: u64 = 0
+    while variable_char(p.peek_at(ahead)) { ahead += 1 }
+    if ahead == 0 || p.peek_at(ahead) == '[' { return .None }
+    let to = p.past_blanks(p.index + ahead)
+    let c = p.peek_at(to - p.index)
+    if c == '=' || c == '+' || c == '\\' || c == '#' || almost_space(c) { .None } else { .Some(to) }
+}
+
+/// Everything up to and including the `=`.
+priv fn assignment_target(mut p: Parser, lenient: bool) -> Option<Target> {
+    let start = p.here()
+    let dollar = false
+    if lenient && p.peek() == '$' {
+        p.advance()
+        dollar = true
+    }
+    let dollar_end = p.at
+    let name = variable_name(mut p)?
+    let indices = p.many(array_index)?
+    let spaced = spacing(mut p)
+    let id = p.reserve(start)
+    // This is probably the border of some ASCII art.
+    p.unexpecting("===") { p => p.string("===") }?
+    let append = p.peek() == '+'
+    p.string(if append { "+=" } else { "=" })?
+    if dollar || spaced {
+        let parenthesis = p.follows { p =>
+            let _ = spacing(mut p)
+            p.char('(')
+        }
+        if parenthesis && dollar {
+            p.problem_in(Range { start: start.at, end: dollar_end }, .Error, 1066,
+                "Don't use $$ on the left side of assignments.")
+        }
+        return p.fail<Target>("")
+    }
+    .Some(Target { id, name, indices, append })
+}
+
+priv fn array(mut p: Parser) -> Option<NodeId> {
+    p.called("array assignment") { p =>
+        let start = p.here()
+        p.char('(')?
+        if p.peek() == '(' {
+            p.problem_at(start.at, .Error, 1116,
+                "Missing $$ on a $$((..)) expression? (or use ( ( for arrays).")
+        }
+        let _ = all_spacing(mut p)?
+        let items = p.until({ p =>
+            let id = p.nested(array_item)?
+            let _ = p.optional(all_spacing)?
+            .Some(id)
+        }, { p => p.char(')') })?
+        if p.char(')') is .None { return p.fail<NodeId>("Expected ) to close array assignment") }
+        .Some(p.node(start, .Array(items)))
+    }
+}
+
+priv fn array_item(mut p: Parser) -> Option<NodeId> {
+    p.choice(2) { p, i =>
+        if i == 1 { return array_value(mut p) }
+        let start = p.here()
+        let indices = p.attempt { p =>
+            let found = p.many1(array_index)?
+            p.char('=')?
+            .Some(found)
+        }?
+        let value = p.optional(array_value)? ?? p.node(p.here(), .Literal(""))
+        .Some(p.node(start, .ArrayElement { indices, value }))
+    }
+}
+
+priv fn array_value(mut p: Parser) -> Option<NodeId> {
+    p.choice_among(2, if p.peek() == '(' { 0b11 } else { 0b10 }) { p, i =>
+        if i == 0 { array(mut p) } else { word(mut p) }
+    }
+}

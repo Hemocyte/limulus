@@ -1,0 +1,88 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkEqualsInCommand1a" { check_codes("checkEqualsInCommand", [2277], "#!/bin/bash\n0='foo'") }
+
+test "prop_checkEqualsInCommand2a" { check_codes("checkEqualsInCommand", [2278], "#!/bin/ksh \n$$0='foo'") }
+
+test "prop_checkEqualsInCommand3a" { check_codes("checkEqualsInCommand", [2279], "#!/bin/dash\n$${0}='foo'") }
+
+test "prop_checkEqualsInCommand4a" { check_codes("checkEqualsInCommand", [2280], "#!/bin/sh  \n0='foo'") }
+
+test "prop_checkEqualsInCommand1b" { check_codes("checkEqualsInCommand", [2270], "1='foo'") }
+
+test "prop_checkEqualsInCommand2b" { check_codes("checkEqualsInCommand", [2270], "$${2}='foo'") }
+
+test "prop_checkEqualsInCommand1c" { check_codes("checkEqualsInCommand", [2271], "var$$((n+1))=value") }
+
+test "prop_checkEqualsInCommand2c" { check_codes("checkEqualsInCommand", [2271], "var$${x}=value") }
+
+test "prop_checkEqualsInCommand3c" { check_codes("checkEqualsInCommand", [2271], "var$$((cmd))x='foo'") }
+
+test "prop_checkEqualsInCommand4c" { check_codes("checkEqualsInCommand", [2271], "$$(cmd)='foo'") }
+
+test "prop_checkEqualsInCommand1d" { check_codes("checkEqualsInCommand", [2273], "=======") }
+
+test "prop_checkEqualsInCommand2d" { check_codes("checkEqualsInCommand", [2274], "======= Here =======") }
+
+test "prop_checkEqualsInCommand3d" { check_codes("checkEqualsInCommand", [2275], "foo\n=42") }
+
+test "prop_checkEqualsInCommand1e" { check_codes("checkEqualsInCommand", [], "--foo=bar") }
+
+test "prop_checkEqualsInCommand2e" { check_codes("checkEqualsInCommand", [], "$$(cmd)'=foo'") }
+
+test "prop_checkEqualsInCommand3e" { check_codes("checkEqualsInCommand", [2276], "var$${x}/=value") }
+
+test "prop_checkEqualsInCommand4e" { check_codes("checkEqualsInCommand", [2276], "$${}=value") }
+
+test "prop_checkEqualsInCommand5e" { check_codes("checkEqualsInCommand", [2276], "$${#x}=value") }
+
+test "prop_checkEqualsInCommand1f" { check_codes("checkEqualsInCommand", [2281], "$$var=foo") }
+
+test "prop_checkEqualsInCommand2f" { check_codes("checkEqualsInCommand", [2281], "$$a=$$b") }
+
+test "prop_checkEqualsInCommand3f" { check_codes("checkEqualsInCommand", [2281], "$${var}=foo") }
+
+test "prop_checkEqualsInCommand4f" { check_codes("checkEqualsInCommand", [2281], "$${var[42]}=foo") }
+
+test "prop_checkEqualsInCommand5f" { check_codes("checkEqualsInCommand", [2281], "$$var+=foo") }
+
+test "prop_checkEqualsInCommand1g" { check_codes("checkEqualsInCommand", [2282], "411toppm=true") }
+
+test "prop_checkSecondArgIsComparison1" { check_finds("checkSecondArgIsComparison", "foo = $$bar") }
+
+test "prop_checkSecondArgIsComparison2" { check_finds("checkSecondArgIsComparison", "$$foo = $$bar") }
+
+test "prop_checkSecondArgIsComparison3" { check_finds("checkSecondArgIsComparison", "2f == $$bar") }
+
+test "prop_checkSecondArgIsComparison4" { check_finds("checkSecondArgIsComparison", "'var' =$$bar") }
+
+test "prop_checkSecondArgIsComparison5" { check_finds("checkSecondArgIsComparison", "foo ='$$bar'") }
+
+test "prop_checkSecondArgIsComparison6" { check_finds("checkSecondArgIsComparison", "$$foo =$$bar") }
+
+test "prop_checkSecondArgIsComparison7" { check_finds("checkSecondArgIsComparison", "2f ==$$bar") }
+
+test "prop_checkSecondArgIsComparison8" { check_finds("checkSecondArgIsComparison", "'var' =$$bar") }
+
+test "prop_checkSecondArgIsComparison9" { check_finds("checkSecondArgIsComparison", "var += $$(foo)") }
+
+test "prop_checkSecondArgIsComparison10" { check_finds("checkSecondArgIsComparison", "var +=$$(foo)") }
+
+test "prop_checkCommandWithTrailingSymbol1" { check_finds("checkCommandWithTrailingSymbol", "/") }
+
+test "prop_checkCommandWithTrailingSymbol2" { check_finds("checkCommandWithTrailingSymbol", "/foo/ bar/baz") }
+
+test "prop_checkCommandWithTrailingSymbol3" { check_finds("checkCommandWithTrailingSymbol", "/") }
+
+test "prop_checkCommandWithTrailingSymbol4" { check_finds_nothing("checkCommandWithTrailingSymbol", "/*") }
+
+test "prop_checkCommandWithTrailingSymbol5" { check_finds_nothing("checkCommandWithTrailingSymbol", "$$foo/$$bar") }
+
+test "prop_checkCommandWithTrailingSymbol6" { check_finds("checkCommandWithTrailingSymbol", "foo, bar") }
+
+test "prop_checkCommandWithTrailingSymbol7" { check_finds_nothing("checkCommandWithTrailingSymbol", ". foo.sh") }
+
+test "prop_checkCommandWithTrailingSymbol8" { check_finds_nothing("checkCommandWithTrailingSymbol", ": foo") }
+
+test "prop_checkCommandWithTrailingSymbol9" { check_finds_nothing("checkCommandWithTrailingSymbol", "/usr/bin/python[23] file.py") }

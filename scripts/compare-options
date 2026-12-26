@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Compares Limulus with ShellCheck on command lines, configuration, sourced files and the
+environment: standard output byte for byte, the exit status, and standard error.
+
+    scripts/compare-options               the command lines in scripts/lib/cases.py
+    scripts/compare-options --random N    N random projects
+"""
+import argparse, collections, os, pathlib, random, re, shlex, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+import cases, known, programs
+
+
+def write(place, files):
+    for name, text in files.items():
+        path = place / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text if isinstance(text, bytes) else text.encode())
+
+
+def project(place):
+    write(place, cases.SCRIPTS | cases.MORE)
+    for name, target in cases.LINKS.items():
+        (place / name).parent.mkdir(parents=True, exist_ok=True)
+        (place / name).symlink_to(target)
+    for name in cases.UNREADABLE:
+        (place / name).chmod(0)
+
+
+def command(line, place):
+    """The environment, the arguments and standard input of a line."""
+    words = shlex.split(line.replace("$PWD", str(place)))
+    env = dict(programs.ENV)
+    while words and re.match(r"[A-Z_]+=", words[0]):
+        name, _, value = words.pop(0).partition("=")
+        env[name] = value
+    stdin = b""
+    if "<" in words:
+        at = words.index("<")
+        stdin = (place / words[at + 1]).read_bytes()
+        words = words[:at] + words[at + 2 :]
+    return env, words, stdin
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--random", type=int, default=0, metavar="N")
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--show", type=int, default=20)
+    parser.add_argument("--no-build", action="store_true")
+    options = parser.parse_args()
+    if not options.no_build:
+        programs.build()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp).resolve()
+        jobs = []
+        if options.random:
+            rng = random.Random(options.seed)
+            for i in range(options.random):
+                files, args = cases.random_case(rng)
+                place = tmp / str(i)
+                write(place, files)
+                jobs.append((shlex.join(args), place, programs.ENV, args, b"", files))
+        else:
+            place = tmp / "project"
+            project(place)
+            lines = cases.COMMAND_LINES.strip("\n").split("\n")
+            jobs = [(line, place, *command(line, place), None) for line in lines]
+
+        def run(job):
+            line, place, env, args, stdin, files = job
+            return [programs.execute(p, args, place, stdin, env) for p in (programs.SHELLCHECK, programs.LIMULUS)]
+
+        with ThreadPoolExecutor(programs.WORKERS) as pool:
+            results = list(pool.map(run, jobs))
+        # For scripts/compare-codes.
+        programs.CACHE.mkdir(parents=True, exist_ok=True)
+        (programs.CACHE / f"options-{len(jobs)}").write_bytes(b"\n".join(a.out for a, b in results))
+        sys.exit(report(jobs, results, options.show))
+
+
+def report(jobs, results, most):
+    differ, explained = 0, collections.Counter()
+    for (line, place, env, args, stdin, files), (a, b) in zip(jobs, results):
+        wrong = [part for part in ("status", "out", "err") if getattr(a, part) != getattr(b, part)]
+        if not wrong:
+            continue
+        reason = known.explain(a, b)
+        if reason:
+            explained[reason] += 1
+            continue
+        differ += 1
+        if differ > most:
+            continue
+        print(f"--- {line}")
+        for name, text in (files or {}).items():
+            if not name.startswith("lib/"):
+                print(f"    {name}: {text!r}")
+        for part in wrong:
+            x, y = getattr(a, part), getattr(b, part)
+            if part == "status":
+                print(f"  status {x} and {y}")
+                continue
+            x, y = x.splitlines(), y.splitlines()
+            at = next((i for i, (l, r) in enumerate(zip(x, y)) if l != r), min(len(x), len(y)))
+            print(f"  std{part}, line {at + 1}")
+            for sign, lines in ("-", x), ("+", y):
+                for text in lines[at : at + 3]:
+                    print(f"    {sign} {text.decode(errors='replace')[:300]}")
+    for name, count in explained.items():
+        print(f"{count} explained by '{name}' in docs/known-differences.toml")
+    print(f"{len(jobs)} command lines, {differ} differ")
+    return 1 if differ else 0
+
+
+main()

@@ -1,0 +1,178 @@
+/// Pipelines.
+namespace checks
+
+pub fn check_echo_wc(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Pipeline { commands, .. } = s.kind(id) else { return }
+    if commands.len() != 2 { return }
+    if s.tree.oversimplify(commands[0]) != ["echo", "$${VAR}"] { return }
+    let count = s.tree.oversimplify(commands[1])
+    if count == ["wc", "-c"] || count == ["wc", "-m"] {
+        out.style(id, 2000, "See if you can use $${#variable} instead.")
+    }
+}
+
+pub fn check_piped_assignment(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Pipeline { commands, .. } = s.kind(id) else { return }
+    if commands.len() < 2 { return }
+    let .Redirected { command, .. } = s.kind(commands[0]) else { return }
+    if s.kind(command) is .SimpleCommand { assignments, words } && !assignments.is_empty() && words.is_empty() {
+        out.warn(command, 2036, "If you wanted to assign the output of the pipeline, use a=$$(b | c) .")
+    }
+}
+
+pub fn check_uuoc(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Pipeline { commands, .. } = s.kind(id) else { return }
+    if commands.len() < 2 { return }
+    let .Redirected { command, .. } = s.kind(commands[0]) else { return }
+    let words = s.tree.arguments(command)
+    if !s.is_command(command, "cat") || words.len() != 1 { return }
+    let word = words[0]
+    if s.tree.may_become_multiple(word) || s.tree.only_literal(word).starts_with("-") { return }
+    out.style(word, 2002, "Useless cat. Consider 'cmd < file | ..' or 'cmd file | ..' instead.")
+}
+
+/// The flags of a command of a pipeline.
+priv fn flag_names(s: analysis.Script, id: shell.NodeId) -> Vec<str> {
+    let .Some(command) = s.tree.command(id) else { return [] }
+    [f.name.clone() for f in s.tree.all_flags(command)]
+}
+
+priv fn any_of(names: Vec<str>, wanted: [str]) -> bool { names.any { n => shell.one_of(n, wanted) } }
+
+priv fn has_short_parameter(words: Vec<str>, letter: str) -> bool {
+    words.any { w => w.starts_with("-") && w.contains(letter) }
+}
+
+priv fn has_parameter(words: Vec<str>, name: str) -> bool { words.any { w => without_dashes(w).starts_with(name) } }
+
+pub fn check_pipe_pitfalls(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Pipeline { commands, .. } = s.kind(id) else { return }
+    if commands.len() < 2 { return }
+    let names: Vec<str> = []
+    for c in commands {
+        let text = s.tree.oversimplify(c)
+        names.push(if text.is_empty() { "" } else { text[0].clone() })
+    }
+    let used_ls = false
+    for i in 0..commands.len() {
+        if names[i] != "ls" || i + 1 == commands.len() { continue }
+        let place = s.tree.command_word_or_this(commands[i])
+        if names[i + 1] == "grep" {
+            out.warn(place, 2010, "Don't use ls | grep. Use a glob or a for loop with a condition to allow non-alphanumeric filenames.")
+            used_ls = true
+        }
+        if names[i + 1] == "xargs" {
+            out.warn(place, 2011, "Use 'find .. -print0 | xargs -0 ..' or 'find .. -exec .. +' to allow non-alphanumeric filenames.")
+            used_ls = true
+        }
+    }
+    for i in 1..commands.len() {
+        let a = commands[i - 1]
+        let b = commands[i]
+        match (names[i - 1].clone(), names[i].clone()) {
+            ("find", "xargs") => {
+                let words = s.tree.oversimplify(b)
+                words.append_move(s.tree.oversimplify(a))
+                if has_short_parameter(words, "0") || has_parameter(words, "null") || has_parameter(words, "print0")
+                    || has_parameter(words, "printf")
+                {
+                    continue
+                }
+                out.warn(a, 2038, "Use 'find .. -print0 | xargs -0 ..' or 'find .. -exec .. +' to allow non-alphanumeric filenames.")
+            }
+            ("ps", "grep") => {
+                if any_of(flag_names(s, a), ["p", "pid", "q", "quick-pid"]) { continue }
+                out.info(a, 2009, "Consider using pgrep instead of grepping ps output.")
+            }
+            ("grep", "wc") => {
+                let count = flag_names(s, b)
+                if any_of(flag_names(s, a), [
+                    "l", "files-with-matches", "L", "files-without-matches", "o", "only-matching", "r", "R",
+                    "recursive", "A", "after-context", "B", "before-context",
+                ]) || any_of(count, ["m", "chars", "w", "words", "c", "bytes", "L", "max-line-length"]) || count.is_empty() {
+                    continue
+                }
+                out.style(a, 2126, "Consider using 'grep -c' instead of 'grep|wc -l'.")
+            }
+            ("ls", _) => {
+                if used_ls || has_short_parameter(s.tree.oversimplify(a), "N") { continue }
+                out.info(a, 2012, "Use find instead of ls to better handle non-alphanumeric filenames.")
+            }
+            _ => ()
+        }
+    }
+}
+
+/// The files that a command of a pipeline reads and writes.
+priv fn redirected_files(s: analysis.Script, id: shell.NodeId) -> Vec<shell.NodeId> {
+    let out: Vec<shell.NodeId> = []
+    let .Redirected { redirections, .. } = s.kind(id) else { return out }
+    for r in redirections {
+        let .Redirection { target, .. } = s.kind(r) else { continue }
+        if s.kind(target) is .FileRedirect { op, file, .. } && (op == ">" || op == "<" || op == ">>") { out.push(file) }
+    }
+    out
+}
+
+/// The operator that a file is used with.
+priv fn operator_before(s: analysis.Script, file: shell.NodeId) -> str {
+    let .Some(p) = s.parent(file) else { return "" }
+    if s.kind(p) is .FileRedirect { op, .. } { op.clone() } else { "" }
+}
+
+priv fn harmless_or_assigning(s: analysis.Script, word: shell.NodeId, assigning: bool) -> bool {
+    let .Some(command) = s.closest_command(word) else { return false }
+    if assigning && s.tree.is_assignment(command) { return true }
+    s.tree.command_basename(command) is .Some(name) && shell.one_of(name, ["echo", "mapfile", "printf", "sponge"])
+}
+
+pub fn check_redirect_to_same(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Pipeline { commands, .. } = s.kind(id) else { return }
+    let files: Vec<shell.NodeId> = []
+    for c in commands { files.append_move(redirected_files(s, c)) }
+    if files.is_empty() { return }
+    let message = "Make sure not to read and write the same file in the same pipeline."
+    for c in commands {
+        for word in s.inside(c) {
+            if !(s.kind(word) is .Word(_)) { continue }
+            for file in files {
+                if file == word || !s.tree.same(file, word) { continue }
+                let a = operator_before(s, file)
+                let b = operator_before(s, word)
+                if (a == "<" && b == "<") || ((a == ">" || a == ">>") && (b == ">" || b == ">>")) { continue }
+                if s.tree.simplified(file).starts_with("/dev/") { continue }
+                if harmless_or_assigning(s, file, false) || harmless_or_assigning(s, word, true) { continue }
+                out.info(word, 2094, message.clone())
+                out.info(file, 2094, message.clone())
+            }
+        }
+    }
+}
+
+priv fn could_be_optimized(s: analysis.Script, id: shell.NodeId) -> bool {
+    match s.kind(id) {
+        .Glob(_) | .Extglob { .. } | .BraceExpansion(_) => false
+        .Word(parts) | .DoubleQuoted(parts) => {
+            for p in parts { if !could_be_optimized(s, p) { return false } }
+            true
+        }
+        _ => true
+    }
+}
+
+pub fn check_uuoe_var(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let commands: Vec<shell.NodeId> = match s.kind(id) {
+        .Backticks(commands) | .CommandSubstitution(commands) => commands.clone()
+        _ => return
+    }
+    if commands.len() != 1 { return }
+    let .Pipeline { commands: parts, .. } = s.kind(commands[0]) else { return }
+    if parts.len() != 1 { return }
+    let .Redirected { command, .. } = s.kind(parts[0]) else { return }
+    if !s.is_unqualified_command(command, "echo") { return }
+    let words = s.tree.arguments(command)
+    if words.is_empty() || (words.len() == 1 && s.is_just_command_output(words[0])) { return }
+    if s.tree.only_literal(words[0]).starts_with("-") { return }
+    for w in words { if !could_be_optimized(s, w) { return } }
+    out.style(id, 2116, "Useless echo? Instead of 'cmd $$(echo foo)', just use 'cmd foo'.")
+}

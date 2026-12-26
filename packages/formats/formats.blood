@@ -1,0 +1,176 @@
+/// Writes findings in the formats of ShellCheck, byte for byte.
+namespace formats
+
+@derive(Copy, Eq, Show)
+pub enum Format {
+    Checkstyle
+    Diff
+    Gcc
+    Json
+    Json1
+    Quiet
+    Tty
+}
+
+/// The formats by name, in the order ShellCheck lists them.
+pub const NAMES: [(str, Format); 7] = [
+    ("checkstyle", .Checkstyle),
+    ("diff", .Diff),
+    ("gcc", .Gcc),
+    ("json", .Json),
+    ("json1", .Json1),
+    ("quiet", .Quiet),
+    ("tty", .Tty),
+]
+
+/// The findings for one script.
+pub struct Checked {
+    pub file: str
+    pub findings: Vec<limulus.Finding>
+    /// Each file with findings or fixes, or why it can't be read any more.
+    pub contents: Map<str, Result<str, str>>
+}
+
+/// What to print, and with `exit` that the program should stop right after.
+@derive(Eq, Show)
+pub struct Output {
+    pub out: str = ""
+    pub err: str = ""
+    pub exit: Option<u8> = .None
+}
+
+/// Call `header`, then `checked` or `failed` for each script, and `footer`.
+pub struct Formatter {
+    pub format: Format
+    pub color: bool = false
+    /// How many links to the wiki to end with, for `Tty`.
+    pub wiki_links: u64 = 3
+    /// What to print at the end, for JSON. Each has the findings of one file, the first file
+    /// last.
+    priv parts: Vec<str> = []
+    priv ranked: Vec<Ranked> = []
+    priv found: bool = false
+    priv fixed: bool = false
+}
+
+/// `wiki_links` is how many links to the wiki to end with, for `Tty`.
+pub fn Formatter.new(format: Format, color: bool, wiki_links: u64) -> Formatter {
+    Formatter { format, color, wiki_links }
+}
+
+pub fn Formatter.header(f: Formatter) -> str {
+    match f.format {
+        .Checkstyle => "<?xml version='1.0' encoding='UTF-8'?>\n<checkstyle version='4.3'>\n"
+        _ => ""
+    }
+}
+
+pub fn Formatter.checked(mut f: Formatter, result: Checked) -> Output {
+    match f.format {
+        .Checkstyle => Output { out: checkstyle(result) }
+        .Diff => f.diff(result)
+        .Gcc => Output { out: gcc(result) }
+        .Json => {
+            // ShellCheck adds all findings again for each file they're in.
+            let all = json_findings(result.findings)
+            for _ in files_of(result.findings) { f.parts.push(all.clone()) }
+            Output {}
+        }
+        .Json1 => {
+            for group in by_file(result) { f.parts.push(json_findings(group.findings)) }
+            Output {}
+        }
+        .Quiet => Output { exit: if result.findings.is_empty() { .None } else { .Some(1) } }
+        .Tty => f.tty(result)
+    }
+}
+
+/// For a script that can't be read.
+pub fn Formatter.failed(f: Formatter, file: str, why: str) -> Output {
+    match f.format {
+        .Checkstyle => Output { out: checkstyle_failure(file, why) }
+        .Diff => Output { err: f.diff_problem("$file: $why") }
+        .Quiet => Output { exit: .Some(1) }
+        .Tty => Output { err: "${f.painted("error", "$file: $why")}\n" }
+        _ => Output { err: "$file: $why\n" }
+    }
+}
+
+pub fn Formatter.footer(f: Formatter) -> Output {
+    match f.format {
+        .Checkstyle => Output { out: "</checkstyle>\n" }
+        .Diff => {
+            if !f.found || f.fixed { return Output {} }
+            Output { err: f.diff_problem(
+                "Issues were detected, but none were auto-fixable. Use another format to see them.",
+            ) }
+        }
+        .Json => Output { out: "[${f.last_first()}]\n" }
+        .Json1 => Output { out: "{\"comments\":[${f.last_first()}]}\n" }
+        .Tty => Output { out: f.wiki() }
+        _ => Output {}
+    }
+}
+
+/// ShellCheck puts the findings of each file before those of the files so far.
+priv fn Formatter.last_first(f: Formatter) -> str {
+    let parts = f.parts.clone()
+    parts.reverse()
+    std.text.join(parts, ",")
+}
+
+/// Findings in one file, and the lines of that file.
+pub struct Group {
+    pub file: str
+    pub findings: Vec<limulus.Finding>
+    pub lines: Vec<str>
+}
+
+priv fn files_of(findings: Vec<limulus.Finding>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in findings {
+        if out.is_empty() || out[out.len() - 1] != x.file { out.push(x.file.clone()) }
+    }
+    out
+}
+
+priv fn text_of(result: Checked, file: str) -> str {
+    if result.contents.get_view(file) is .Some(content) && content is .Ok(text) { text.clone() } else { "" }
+}
+
+/// The findings per file, with tabs counting as one character.
+priv fn by_file(result: Checked) -> Vec<Group> {
+    let out = as_found(result)
+    for group in mut out { group.findings = group.on_characters() }
+    out
+}
+
+priv fn Group.on_characters(g: Group) -> Vec<limulus.Finding> { [x.on_characters(g.lines) for x in g.findings] }
+
+/// The findings per file, with columns as ShellCheck counts them.
+priv fn as_found(result: Checked) -> Vec<Group> {
+    let out: Vec<Group> = []
+    for x in result.findings {
+        if out.is_empty() || out[out.len() - 1].file != x.file {
+            out.push(Group { file: x.file.clone(), findings: [], lines: limulus.lines_of(text_of(result, x.file)) })
+        }
+        let last = out.len() - 1
+        out[last].findings.push(x.clone())
+    }
+    out
+}
+
+pub fn severity_name(severity: shell.Severity) -> str {
+    match severity {
+        .Error => "error"
+        .Warning => "warning"
+        .Info => "info"
+        .Style => "style"
+    }
+}
+
+pub fn character_count(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}

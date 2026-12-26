@@ -1,0 +1,40 @@
+/// Small helpers for text.
+namespace checks
+
+/// Whether a POSIX regular expression matches somewhere. It's compiled on every call,
+/// so checks that see many words look for something simpler first.
+priv fn matches(text: str, pattern: str) -> bool {
+    let .Some(r) = posix_regex.Regex.new(pattern) else { return false }
+    r.matches(text)
+}
+
+priv fn replaced(text: str, pattern: str, with: str) -> str {
+    let .Some(r) = posix_regex.Regex.new(pattern) else { return text.clone() }
+    r.replace(text, with)
+}
+
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_letter(c: u32) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn all_digits(text: str) -> bool {
+    for c: u32 in text.chars() { if !is_digit(c) { return false } }
+    true
+}
+
+priv fn first_char(text: str) -> u32 {
+    for c: u32 in text.chars() { return c }
+    0
+}
+
+/// The text after its leading dashes.
+priv fn without_dashes(text: view str) -> str {
+    let at: u64 = 0
+    while text[at..].starts_with("-") { at += 1 }
+    text[at..].clone()
+}
+
+/// The text after `prefix`, or all of it if it doesn't start with that.
+priv fn without_prefix(text: view str, prefix: str) -> str {
+    if text.starts_with(prefix) { text[prefix.len()..].clone() } else { text.to_owned() }
+}

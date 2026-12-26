@@ -1,0 +1,150 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkStderrRedirect" { check_finds("checkStderrRedirect", "test 2>&1 > cow") }
+
+test "prop_checkStderrRedirect2" { check_finds_nothing("checkStderrRedirect", "test > cow 2>&1") }
+
+test "prop_checkStderrRedirect3" { check_finds_nothing("checkStderrRedirect", "test 2>&1 > file | grep stderr") }
+
+test "prop_checkStderrRedirect4" { check_finds_nothing("checkStderrRedirect", "errors=$$(test 2>&1 > file)") }
+
+test "prop_checkStderrRedirect5" { check_finds_nothing("checkStderrRedirect", "read < <(test 2>&1 > file)") }
+
+test "prop_checkStderrRedirect6" { check_finds("checkStderrRedirect", "foo | bar 2>&1 > /dev/null") }
+
+test "prop_checkStderrRedirect7" { check_finds_nothing("checkStderrRedirect", "{ cmd > file; } 2>&1") }
+
+test "prop_checkTestRedirects1" { check_finds("checkTestRedirects", "test 3 > 1") }
+
+test "prop_checkTestRedirects2" { check_finds_nothing("checkTestRedirects", "test 3 \\> 1") }
+
+test "prop_checkTestRedirects3" { check_finds("checkTestRedirects", "/usr/bin/test $$var > $$foo") }
+
+test "prop_checkTestRedirects4" { check_finds_nothing("checkTestRedirects", "test 1 -eq 2 2> file") }
+
+test "prop_checkSshHereDoc1" { check_finds("checkSshHereDoc", "ssh host << foo\necho $$PATH\nfoo") }
+
+test "prop_checkSshHereDoc2" { check_finds_nothing("checkSshHereDoc", "ssh host << 'foo'\necho $$PATH\nfoo") }
+
+test "prop_checkMultipleAppends1" { check_finds("checkMultipleAppends", "foo >> file; bar >> file; baz >> file;") }
+
+test "prop_checkMultipleAppends2" {
+    check_finds("checkMultipleAppends", "foo >> file; bar | grep f >> file; baz >> file;")
+}
+
+test "prop_checkMultipleAppends3" { check_finds_nothing("checkMultipleAppends", "foo < file; bar < file; baz < file;") }
+
+test "prop_checkRedirectedNowhere1" { check_finds("checkRedirectedNowhere", "> file") }
+
+test "prop_checkRedirectedNowhere2" { check_finds("checkRedirectedNowhere", "> file | grep foo") }
+
+test "prop_checkRedirectedNowhere3" { check_finds("checkRedirectedNowhere", "grep foo | > bar") }
+
+test "prop_checkRedirectedNowhere4" { check_finds_nothing("checkRedirectedNowhere", "grep foo > bar") }
+
+test "prop_checkRedirectedNowhere5" { check_finds_nothing("checkRedirectedNowhere", "foo | grep bar > baz") }
+
+test "prop_checkRedirectedNowhere6" { check_finds_nothing("checkRedirectedNowhere", "var=$$(value) 2> /dev/null") }
+
+test "prop_checkRedirectedNowhere7" { check_finds_nothing("checkRedirectedNowhere", "var=$$(< file)") }
+
+test "prop_checkRedirectedNowhere8" { check_finds_nothing("checkRedirectedNowhere", "var=`< file`") }
+
+test "prop_checkRedirectionToNumber1" { check_finds("checkRedirectionToNumber", "( 1 > 2 )") }
+
+test "prop_checkRedirectionToNumber2" { check_finds("checkRedirectionToNumber", "foo 1>2") }
+
+test "prop_checkRedirectionToNumber3" { check_finds_nothing("checkRedirectionToNumber", "echo foo > '2'") }
+
+test "prop_checkRedirectionToNumber4" { check_finds_nothing("checkRedirectionToNumber", "foo 1>&2") }
+
+test "prop_checkPipeToNowhere1" { check_finds("checkPipeToNowhere", "foo | echo bar") }
+
+test "prop_checkPipeToNowhere2" { check_finds("checkPipeToNowhere", "basename < file.txt") }
+
+test "prop_checkPipeToNowhere3" { check_finds("checkPipeToNowhere", "printf 'Lol' <<< str") }
+
+test "prop_checkPipeToNowhere4" { check_finds("checkPipeToNowhere", "printf 'Lol' << eof\nlol\neof\n") }
+
+test "prop_checkPipeToNowhere5" { check_finds_nothing("checkPipeToNowhere", "echo foo | xargs du") }
+
+test "prop_checkPipeToNowhere6" { check_finds_nothing("checkPipeToNowhere", "ls | echo $$(cat)") }
+
+test "prop_checkPipeToNowhere7" { check_finds_nothing("checkPipeToNowhere", "echo foo | var=$$(cat) ls") }
+
+test "prop_checkPipeToNowhere9" { check_finds_nothing("checkPipeToNowhere", "mv -i f . < /dev/stdin") }
+
+test "prop_checkPipeToNowhere10" { check_finds("checkPipeToNowhere", "ls > file | grep foo") }
+
+test "prop_checkPipeToNowhere11" { check_finds("checkPipeToNowhere", "ls | grep foo < file") }
+
+test "prop_checkPipeToNowhere12" { check_finds("checkPipeToNowhere", "ls > foo > bar") }
+
+test "prop_checkPipeToNowhere13" { check_finds("checkPipeToNowhere", "ls > foo 2> bar > baz") }
+
+test "prop_checkPipeToNowhere14" { check_finds("checkPipeToNowhere", "ls > foo &> bar") }
+
+test "prop_checkPipeToNowhere15" { check_finds_nothing("checkPipeToNowhere", "ls > foo 2> bar |& grep 'No space left'") }
+
+test "prop_checkPipeToNowhere16" {
+    check_finds_nothing("checkPipeToNowhere", "echo World | cat << EOF\nhello $$(cat)\nEOF\n")
+}
+
+test "prop_checkPipeToNowhere17" { check_finds("checkPipeToNowhere", "echo World | cat << 'EOF'\nhello $$(cat)\nEOF\n") }
+
+test "prop_checkPipeToNowhere18" { check_finds_nothing("checkPipeToNowhere", "ls 1>&3 3>&1 3>&- | wc -l") }
+
+test "prop_checkPipeToNowhere19" {
+    check_finds_nothing("checkPipeToNowhere", "find . -print0 | du --files0-from=/dev/stdin")
+}
+
+test "prop_checkPipeToNowhere20" { check_finds_nothing("checkPipeToNowhere", "find . | du --exclude-from=/dev/fd/0") }
+
+test "prop_checkPipeToNowhere21" { check_finds_nothing("checkPipeToNowhere", "yes | cp -ri foo/* bar") }
+
+test "prop_checkPipeToNowhere22" { check_finds_nothing("checkPipeToNowhere", "yes | rm --interactive *") }
+
+test "prop_checkRedirectionToCommand1" { check_finds("checkRedirectionToCommand", "ls > rm") }
+
+test "prop_checkRedirectionToCommand2" { check_finds_nothing("checkRedirectionToCommand", "ls > 'rm'") }
+
+test "prop_checkRedirectionToCommand3" { check_finds_nothing("checkRedirectionToCommand", "ls > myfile") }
+
+test "prop_checkModifiedArithmeticInRedirection1" { check_finds("checkModifiedArithmeticInRedirection", "ls > $$((i++))") }
+
+test "prop_checkModifiedArithmeticInRedirection2" { check_finds("checkModifiedArithmeticInRedirection", "cat < \"foo$$((i++)).txt\"") }
+
+test "prop_checkModifiedArithmeticInRedirection3" {
+    check_finds_nothing("checkModifiedArithmeticInRedirection", "while true; do true; done > $$((i++))")
+}
+
+test "prop_checkModifiedArithmeticInRedirection4" { check_finds("checkModifiedArithmeticInRedirection", "cat <<< $$((i++))") }
+
+test "prop_checkModifiedArithmeticInRedirection5" { check_finds("checkModifiedArithmeticInRedirection", "cat << foo\n$$((i++))\nfoo\n") }
+
+test "prop_checkModifiedArithmeticInRedirection6" {
+    check_finds_nothing("checkModifiedArithmeticInRedirection", "#!/bin/dash\nls > $$((i=i+1))")
+}
+
+test "prop_checkModifiedArithmeticInRedirection7" {
+    check_finds_nothing("checkModifiedArithmeticInRedirection", "#!/bin/busybox sh\ncat << foo\n$$((i++))\nfoo\n")
+}
+
+test "prop_checkExpansionWithRedirection1" { check_finds("checkExpansionWithRedirection", "var=$$(foo > bar)") }
+
+test "prop_checkExpansionWithRedirection2" { check_finds("checkExpansionWithRedirection", "var=`foo 1> bar`") }
+
+test "prop_checkExpansionWithRedirection3" { check_finds("checkExpansionWithRedirection", "var=$${ foo >> bar; }") }
+
+test "prop_checkExpansionWithRedirection4" { check_finds("checkExpansionWithRedirection", "var=$$(foo | bar > baz)") }
+
+test "prop_checkExpansionWithRedirection5" {
+    check_finds_nothing("checkExpansionWithRedirection", "stderr=$$(foo 2>&1 > /dev/null)")
+}
+
+test "prop_checkExpansionWithRedirection6" { check_finds_nothing("checkExpansionWithRedirection", "var=$$(foo; bar > baz)") }
+
+test "prop_checkExpansionWithRedirection7" { check_finds_nothing("checkExpansionWithRedirection", "var=$$(foo > bar; baz)") }
+
+test "prop_checkExpansionWithRedirection8" { check_finds_nothing("checkExpansionWithRedirection", "var=$$(cat <&3)") }

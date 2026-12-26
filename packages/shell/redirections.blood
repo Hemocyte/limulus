@@ -1,0 +1,316 @@
+/// Redirections and here documents.
+namespace shell
+
+pub fn starts_redirection(c: u32) -> bool { c == '<' || c == '>' || c == '&' || c == '{' || digit(c) }
+
+pub fn redirection(mut p: Parser) -> Option<NodeId> {
+    if !starts_redirection(p.peek()) { return p.refuse<NodeId>() }
+    let start = p.here()
+    let fd = p.attempt(descriptor)?
+    let target = p.choice(4) { p, i =>
+        match i {
+            0 => here_string(mut p)
+            1 => here_doc(mut p)
+            2 => p.attempt(descriptor_redirect)
+            _ => file_redirect(mut p)
+        }
+    }?
+    let id = p.node(start, .Redirection { fd, target })
+    misplaced_directive(mut p)?
+    let _ = spacing(mut p)
+    .Some(id)
+}
+
+/// What stands before the operator, if an operator follows.
+priv fn descriptor(mut p: Parser) -> Option<str> {
+    let fd = p.choice(3) { p, i =>
+        match i {
+            0 => {
+                p.string("&")?
+                .Some("&")
+            }
+            1 => p.attempt(descriptor_variable)
+            _ => .Some(p.take_while(digit))
+        }
+    }?
+    p.ahead { p =>
+        p.choice(2) { p, i =>
+            if i == 1 { return p.string("<<") }
+            redirect_operator(mut p)?
+            .Some(())
+        }
+    }?
+    .Some(fd)
+}
+
+/// `{name}`
+priv fn descriptor_variable(mut p: Parser) -> Option<str> {
+    p.attempt { p =>
+        p.char('{')?
+        let name = variable_name(mut p)?
+        p.char('}')?
+        .Some("{$name}")
+    }
+}
+
+/// The operator as a node.
+priv fn redirect_operator(mut p: Parser) -> Option<NodeId> {
+    let c = p.peek()
+    if c != '<' && c != '>' { return p.refuse<NodeId>() }
+    let operators = [">>", "<>", ">&", "<&", ">|"]
+    p.choice(6) { p, i =>
+        if i < 5 { return operator_node(mut p, operators[i]) }
+        p.attempt { p =>
+            let start = p.here()
+            p.advance()
+            let id = p.node(start, .Operator(std.text.from_scalar(c)))
+            p.not_followed_by { p => p.char('(') }?
+            .Some(id)
+        }
+    }
+}
+
+priv fn operator_node(mut p: Parser, text: str) -> Option<NodeId> {
+    let start = p.here()
+    p.token(text)?
+    let id = p.node(start, .Operator(text.clone()))
+    let _ = spacing(mut p)
+    .Some(id)
+}
+
+priv fn operator_text(p: Parser, id: NodeId) -> str { if p.kind(id) is .Operator(text) { text.clone() } else { "" } }
+
+priv fn descriptor_redirect(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    let sign = p.choice(2) { p, i => operator_node(mut p, if i == 0 { ">&" } else { "<&" }) }?
+    let target = p.choice(2) { p, i =>
+        if i == 0 { return descriptor_variable(mut p) }
+        // Digits with an optional dash, or just a dash.
+        let number = p.take_while(digit)
+        if p.peek() == '-' {
+            p.advance()
+            number.push("-")
+        } else if number.is_empty() {
+            return p.refuse<str>()
+        }
+        .Some(number)
+    }?
+    .Some(p.node(start, .DescriptorRedirect { op: operator_text(p, sign), sign, target }))
+}
+
+priv fn file_redirect(mut p: Parser) -> Option<NodeId> {
+    p.called("redirection") { p =>
+        let start = p.here()
+        let sign = redirect_operator(mut p)?
+        let _ = spacing(mut p)
+        let file = word(mut p)?
+        .Some(p.node(start, .FileRedirect { op: operator_text(p, sign), sign, file }))
+    }
+}
+
+priv fn here_string(mut p: Parser) -> Option<NodeId> {
+    p.called("here string") { p =>
+        let start = p.here()
+        p.token("<<<")?
+        let id = p.reserve(start)
+        let _ = spacing(mut p)
+        let content = word(mut p)?
+        .Some(p.fill(id, .HereString(content)))
+    }
+}
+
+/// `<<` and the end token. The body is read at the next line end.
+priv fn here_doc(mut p: Parser) -> Option<NodeId> {
+    p.called("here document") { p =>
+        let at = p.at
+        p.token("<<")?
+        let dashed = p.optional { p => p.char('-') }? is .Some(_)
+        let space = spacing_text(mut p)
+        if p.peek() == '(' {
+            p.problem_at(at, .Error, 1038, "Shells are space sensitive. Use '< <(cmd)', not '<<$space(cmd)'.")
+        }
+        let start = p.here()
+        let window = p.raw(word)?
+        let written = p.window_text(window)
+        if p.peek() == '\r' {
+            carriage_return(mut p)?
+            written.push("\r")
+        }
+        let (quoted, token) = unquote(written)
+        let id = p.node(start, .HereDoc { dashed, quoted, token: token.clone(), parts: [] })
+        let context = p.pin_context()
+        p.docs.push(PendingDoc { id, dashed, quoted, context })
+        .Some(id)
+    }
+}
+
+/// Whether an end token is quoted, and the token without its quotes.
+priv fn unquote(written: str) -> (bool, str) {
+    let n = written.len()
+    let count: u64 = 0
+    for _ in written.chars() { count += 1 }
+    if count > 1 {
+        if written.starts_with("\"") && written.ends_with("\"") || written.starts_with("'") && written.ends_with("'") {
+            return (true, written[1..n - 1].clone())
+        }
+        if written.contains("\\") { return (true, written.replace("\\", "")) }
+    }
+    (false, written.clone())
+}
+
+/// Reads the bodies of the here documents that are due.
+pub fn read_here_docs(mut p: Parser) -> Option<()> {
+    if p.first_pending == p.docs.len() { return .Some(()) }
+    let due: Vec<PendingDoc> = p.docs.slice(p.first_pending, p.docs.len())
+    p.first_pending = p.docs.len()
+    for doc in due {
+        // A document is read in the contexts of the place that announced it.
+        let context = p.context
+        let used = p.used
+        let start = p.at
+        p.context = doc.context
+        let done = read_here_doc(mut p, doc)
+        if done is .None {
+            if p.used == used {
+                p.context = context
+                p.error = p.merged(p.error, Failure { at: start, known: true })
+            }
+            return .None
+        }
+        p.context = context
+    }
+    .Some(())
+}
+
+/// What a line in a here document turns out to be.
+@derive(Copy)
+priv struct DocLine {
+    last: bool = false
+    warned: bool = false
+}
+
+priv fn read_here_doc(mut p: Parser, doc: PendingDoc) -> Option<()> {
+    let token = if p.kind(doc.id) is .HereDoc { token, .. } { token.clone() } else { "" }
+    let start = p.here()
+    let from = p.index
+    let to = p.index
+    let warned = false
+    while true {
+        let line = Window { from: p.index, to: p.index, at: p.at }
+        p.skip_while { c => c != '\n' }
+        line.to = p.index
+        let ended = p.at_end()
+        if !ended { p.char('\n')? }
+        // The input may end right after the line end.
+        ended = p.at_end()
+        let found = p.within(line) { p => here_doc_end(mut p, token, doc.dashed) }?
+        if found.warned { warned = true }
+        if found.last { break }
+        to = p.index
+        if ended {
+            let whole = p.text(from, p.index)
+            if !whole.ends_with("\n") { whole.push("\n") }
+            if !warned { explain_missing_end(mut p, doc.id, token, whole) }
+            return p.fail<()>("Here document was not correctly terminated")
+        }
+    }
+    let end = p.here()
+    let parts: Vec<NodeId> = []
+    if doc.quoted {
+        parts.push(p.node_between(start, end, .Literal(p.text(from, to))))
+    } else {
+        parts = p.within(Window { from, to, at: start.at }) { p => p.many(here_doc_part) }?
+    }
+    p.doc_parts.push(DocParts { doc: doc.id, parts })
+    .Some(())
+}
+
+priv fn here_doc_part(mut p: Parser) -> Option<NodeId> {
+    p.choice(2) { p, i =>
+        if i == 0 { return double_quoted_part(mut p) }
+        let start = p.here()
+        let text = p.take_while1 { c => c != '`' && c != '$' && c != '\\' }?
+        .Some(p.node(start, .Literal(text)))
+    }
+}
+
+/// Whether a line is the end token, or looks as if it was meant to be.
+priv fn here_doc_end(mut p: Parser, token: str, dashed: bool) -> Option<DocLine> {
+    let found = p.optional { p =>
+        p.attempt { p =>
+            let space_at = p.at
+            let from = p.index
+            let _ = p.until(line_whitespace, { p => p.string(token) })?
+            let indented = p.index > from
+            let tabs = true
+            for i in from..p.index {
+                if p.chars[i] != '\t' { tabs = false }
+            }
+            p.string(token)?
+            let after_token = p.at
+            let trailing = line_whitespaces(mut p)
+            let rest_at = p.at
+            let next = p.peek()
+            p.advance_to(p.end)
+            let rest = next != END
+            let good_start = !indented || (dashed && tabs)
+            if good_start && !trailing && !rest { return .Some(DocLine { last: true }) }
+            let warned = DocLine { warned: true }
+            if next == ')' {
+                p.problem_at(rest_at, .Error, 1119, "Add a linefeed between end token and terminating ')'.")
+                return .Some(warned)
+            }
+            if next == '#' {
+                p.problem_at(rest_at, .Error, 1120,
+                    "No comments allowed after here-doc token. Comment the next line instead.")
+                return .Some(warned)
+            }
+            if next == ';' || next == '>' || next == '|' || next == '&' {
+                p.problem_at(rest_at, .Error, 1121,
+                    "Add ;/& terminators (and other syntax) on the line with the <<, not here.")
+                return .Some(warned)
+            }
+            if trailing && rest {
+                p.problem_at(rest_at, .Error, 1122,
+                    "Nothing allowed after end token. To continue a command, put it on the line with the <<.")
+                return .Some(warned)
+            }
+            if good_start && trailing {
+                p.problem_at(after_token, .Error, 1118, "Delete whitespace after the here-doc end token.")
+                return .Some(DocLine { last: true, warned: true })
+            }
+            // The token is only the start of the line.
+            if rest { return .Some(DocLine {}) }
+            if !dashed && indented {
+                p.problem_at(space_at, .Error, 1039,
+                    "Remove indentation before end token (or use <<- and indent with tabs).")
+                return .Some(warned)
+            }
+            if dashed && !tabs {
+                p.problem_at(space_at, .Error, 1040, "When using <<-, you can only indent with tabs.")
+                return .Some(warned)
+            }
+            .Some(DocLine {})
+        }
+    }?
+    .Some(found ?? DocLine {})
+}
+
+/// Says what may be wrong with a here document that has no end.
+priv fn explain_missing_end(mut p: Parser, id: NodeId, token: str, text: str) {
+    let name = escape_for_message(token)
+    if text.contains(token) {
+        p.problem_on(id, .Error, 1041, "Found '$name' further down, but not on a separate line.")
+        let lines = text[..text.len() - 1].clone()
+        for line in lines.split("\n") {
+            if line.contains(token) {
+                p.problem_on(id, .Error, 1042,
+                    "Close matches include '${escape_for_message(line)}' (!= '$name').")
+            }
+        }
+    } else if std.text.lower(text).contains(std.text.lower(token)) {
+        p.problem_on(id, .Error, 1043, "Found $name further down, but with wrong casing.")
+    } else {
+        p.problem_on(id, .Error, 1044, "Couldn't find end token `$name' in the here document.")
+    }
+}

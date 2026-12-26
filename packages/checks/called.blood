@@ -1,0 +1,33 @@
+/// Commands by name.
+namespace checks
+
+/// A command as its checks see it. In `builtin foo bar`, that's `foo bar`.
+pub struct Called {
+    pub id: shell.NodeId
+    /// Without a path.
+    pub name: str
+    /// The name and the arguments.
+    pub words: [shell.NodeId]
+    /// Whether there was a path in front.
+    pub has_path: bool = false
+    pub after_builtin: bool = false
+}
+
+pub fn Called.arguments(c: Called) -> [shell.NodeId] from { c } { c.words[1..] }
+
+pub fn Called.flags(c: Called, s: analysis.Script) -> Vec<shell.Flag> { s.tree.flags_of(c.words) }
+
+/// Where to report something about the name.
+pub fn Called.place(c: Called, s: analysis.Script) -> shell.NodeId { s.tree.command_word_or_this(c.id) }
+
+/// How the checks see a node, if it's a simple command with a name.
+pub fn called(s: analysis.Script, id: shell.NodeId) -> Option<Called> from { s } {
+    let .SimpleCommand { words, .. } = s.kind(id) else { return .None }
+    if words.is_empty() { return .None }
+    let name = s.tree.literal(words[0])?
+    if name.contains("/") { return .Some(Called { id, name: shell.basename(name), words, has_path: true }) }
+    if name == "builtin" && words.len() > 1 {
+        return .Some(Called { id, name: s.tree.only_literal(words[1]), words: words[1..], after_builtin: true })
+    }
+    .Some(Called { id, name, words })
+}

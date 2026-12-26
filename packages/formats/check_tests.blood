@@ -1,0 +1,58 @@
+/// For the ported tests of fixes and diffs.
+namespace formats
+
+priv fn replacement(start: u32, end: u32, text: str, precedence: u32, before: bool) -> limulus.Replacement {
+    limulus.Replacement {
+        file: "",
+        start: limulus.Place { line: 1, column: start },
+        end: limulus.Place { line: 1, column: end },
+        text: text.clone(),
+        precedence,
+        before,
+    }
+}
+
+/// ShellCheck's `tFromStart`.
+priv fn at_start(start: u32, end: u32, text: str, precedence: u32) -> limulus.Replacement {
+    replacement(start, end, text, precedence, false)
+}
+
+/// ShellCheck's `tFromEnd`.
+priv fn at_end(start: u32, end: u32, text: str, precedence: u32) -> limulus.Replacement {
+    replacement(start, end, text, precedence, true)
+}
+
+priv fn check_applied(text: str, replacements: Vec<limulus.Replacement>, expected: str) needs { std.test.Asserts } {
+    assert apply(limulus.Fix { replacements: replacements.clone() }, [text.clone()]) == [expected.clone()]
+}
+
+priv fn check_overlap(a: limulus.Replacement, b: limulus.Replacement, expected: bool) needs { std.test.Asserts } {
+    assert overlap(a, b) == expected
+    assert overlap(b, a) == expected
+}
+
+/// Columns from 1.
+priv fn replaced_in(start: i64, end: i64, text: str, new: str) -> str {
+    let out = ""
+    for c in replaced(characters(text), start, end, characters(new)) { std.text.push_scalar(mut out, c) }
+    out
+}
+
+/// Applies the fixes of one optional check to a script.
+priv fn check_fixed(check: str, script: str, expected: str) needs { std.test.Asserts } {
+    let options = limulus.Options { optional_checks: [check.clone()] }
+    let found = provide { limulus.ScriptFiles.Absent } { limulus.check(script, options) }
+    let code = 0
+    for c in limulus.optional_checks() { if c.name == check { code = c.codes[0] } }
+    let fixes = [f.fix.clone() ?? limulus.Fix { replacements: [] } for f in found if f.code == code]
+    assert !fixes.is_empty()
+    assert apply(merged(fixes), limulus.lines_of(script)) == limulus.lines_of(expected)
+}
+
+priv fn both(line: u64) -> Change { Change { side: .Both, text: "$line" } }
+
+priv fn old(line: u64) -> Change { Change { side: .Old, text: "$line" } }
+
+priv fn new(line: u64) -> Change { Change { side: .New, text: "$line" } }
+
+priv fn groups_of(changes: Vec<Change>) -> Vec<(bool, Vec<Change>)> { [(h.changed, h.changes.clone()) for h in grouped(changes)] }

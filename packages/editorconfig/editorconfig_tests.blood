@@ -1,0 +1,136 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace editorconfig
+
+test "prop_globStar" { assert matches("*.ebuild", "foo.ebuild") }
+
+test "prop_globBraceExt" { assert matches("*.{ebuild,eclass}", "foo.eclass") }
+
+test "prop_globBraceExt2" { assert matches("*.{ebuild,eclass}", "foo.ebuild") }
+
+test "prop_globBraceName" { assert matches("{PKGBUILD,APKBUILD}", "PKGBUILD") }
+
+test "prop_globBraceName2" { assert matches("{PKGBUILD,APKBUILD}", "APKBUILD") }
+
+test "prop_globNoMatch" { assert !matches("*.ebuild", "foo.txt") }
+
+test "prop_globQuestion" { assert matches("foo?.sh", "food.sh") }
+
+test "prop_globClass" { assert matches("foo[0-9].sh", "foo1.sh") }
+
+test "prop_globClassNeg" { assert !matches("foo[!0-9].sh", "foo1.sh") }
+
+test "prop_globAnyDepth" { assert matches("*.sh", "sub/dir/foo.sh") }
+
+test "prop_globAnyDepthPlain" { assert matches("foo", "sub/foo") }
+
+test "prop_globWithSlashNoMatch" { assert !matches("sub/*.sh", "other/foo.sh") }
+
+test "prop_globWithSlashMatch" { assert matches("sub/*.sh", "sub/foo.sh") }
+
+test "prop_globRange" { assert matches("file{1..3}.sh", "file2.sh") }
+
+test "prop_globRangeStart" { assert matches("file{1..3}.sh", "file1.sh") }
+
+test "prop_globRangeEnd" { assert matches("file{1..3}.sh", "file3.sh") }
+
+test "prop_globRangeNoMatch" { assert !matches("file{1..3}.sh", "file4.sh") }
+
+test "prop_globRangeNegative" { assert matches("file{-2..0}.sh", "file-1.sh") }
+
+test "prop_globRangeDescending" { assert !matches("file{3..1}.sh", "file2.sh") }
+
+test "prop_globLiteralDots" { assert !matches("file{1..3}.sh", "file1..3.sh") }
+
+test "prop_globBraceEmptyAlt" { assert matches("foo{,bar}", "foo") }
+
+test "prop_globBraceEmptyAlt2" { assert matches("foo{,bar}", "foobar") }
+
+test "prop_globBraceEmptyAltNoMatch" { assert !matches("foo{,bar}", "foobaz") }
+
+test "prop_globBraceNested1" { assert matches("{foo,ba{r,z}}", "foo") }
+
+test "prop_globBraceNested2" { assert matches("{foo,ba{r,z}}", "bar") }
+
+test "prop_globBraceNested3" { assert matches("{foo,ba{r,z}}", "baz") }
+
+test "prop_globBraceNestedNoMatch" { assert !matches("{foo,ba{r,z}}", "baq") }
+
+test "prop_parseEditorConfig1" {
+    assert settings_text("[*.{ebuild,eclass}]\nshellcheck.shell=bash\nshellcheck.disable=SC2034\n", "foo.ebuild") == "\nshell=bash\ndisable=SC2034\n"
+}
+
+test "prop_parseEditorConfig2" { assert settings_text("[*.{ebuild,eclass}]\nshellcheck.shell=bash\n", "foo.txt") == "" }
+
+test "prop_parseEditorConfig3" {
+    assert settings_text("[{PKGBUILD,APKBUILD}]\nshellcheck.disable=SC2034\n", "PKGBUILD") == "\ndisable=SC2034\n"
+}
+
+test "prop_parseEditorConfig4" {
+    assert settings_text("root = true\n[*.sh]\nindent_style = space\nshellcheck.shell=bash\n", "foo.sh") == "\n\n\nshell=bash\n"
+}
+
+test "prop_parseEditorConfig5" {
+    assert settings_text("[*]\nshellcheck.shell=sh\n\n[foo]\nshellcheck.shell=bash\n", "foo") == "\n\n\n\nshell=bash\n"
+}
+
+test "prop_parseEditorConfig6" {
+    assert settings_text("[*]\nshellcheck.shell=sh\n\n[foo]\nshellcheck.disable=SC2034\n", "foo") == "\nshell=sh\n\n\ndisable=SC2034\n"
+}
+
+test "prop_parseEditorConfigUnknownShell" { assert settings_text("[*]\nshellcheck.shell=zsh\n", "foo") == "" }
+
+test "prop_parseEditorConfigEmptyShell" { assert settings_text("[*]\nshellcheck.shell=\n", "foo") == "\nshell=\n" }
+
+test "prop_parseEditorConfigEmptyDisable" { assert settings_text("[*]\nshellcheck.disable=\n", "foo") == "" }
+
+test "prop_parseEditorConfigEmbeddedComment" { assert settings_text("[*]\nshellcheck.disable=SC2148 #abc\n", "foo") == "" }
+
+test "prop_parseEditorConfigInlineComment" { assert settings_text("[*]\nshellcheck.shell=bash # inline\n", "foo") == "" }
+
+test "prop_parseEditorConfigLineComment" { assert settings_text("[*]\n# shellcheck.shell=bash\n", "foo") == "" }
+
+test "prop_parseEditorConfigSemicolonComment" { assert settings_text("[*]\n; shellcheck.shell=bash\n", "foo") == "" }
+
+test "prop_parseEditorConfigBraceEmpty" { assert settings_text("[foo{,bar}]\nshellcheck.shell=sh\n", "foo") == "\nshell=sh\n" }
+
+test "prop_parseEditorConfigBraceNested" {
+    assert settings_text("[{foo,ba{r,z}}]\nshellcheck.shell=sh\n", "baz") == "\nshell=sh\n"
+}
+
+test "prop_isEditorConfigRootEmpty" { assert !is_root("root =\n") }
+
+test "prop_isEditorConfigRootFalse" { assert !is_root("root = false\n") }
+
+test "prop_isEditorConfigRootTrue" { assert is_root("root = TRUE\n") }
+
+test "prop_invalidRootLinesEmpty" { assert invalid_root("root =\n") == .Some(1) }
+
+test "prop_invalidRootLinesTrue" { assert invalid_root("root = true\n") == .None }
+
+test "prop_invalidRootLinesFalse" { assert invalid_root("root = false\n") == .None }
+
+test "prop_invalidRootLinesInSection" { assert invalid_root("[*]\nroot = true\n") == .None }
+
+test "prop_invalidDirectiveLinesUnknownShell" { assert invalid_lines("[*]\nshellcheck.shell=zsh\n", "foo") == [2] }
+
+test "prop_invalidDirectiveLinesEmptyShell" { assert invalid_lines("[*]\nshellcheck.shell=\n", "foo") == [] }
+
+test "prop_invalidDirectiveLinesKnownShell" { assert invalid_lines("[*]\nshellcheck.shell=bash\n", "foo") == [] }
+
+test "prop_invalidDirectiveLinesHashValue" { assert invalid_lines("[foo]\nshellcheck.disable = #abc\n", "foo") == [2] }
+
+test "prop_invalidDirectiveLinesSemicolonValue" { assert invalid_lines("[foo]\nshellcheck.disable = ;abc\n", "foo") == [2] }
+
+test "prop_invalidDirectiveLinesEmbeddedHashValue" { assert invalid_lines("[foo]\nshellcheck.disable = SC2148 #abc\n", "foo") == [2] }
+
+test "prop_invalidDirectiveLinesEmbeddedSemicolonValue" { assert invalid_lines("[foo]\nshellcheck.disable = SC2148 ;abc\n", "foo") == [2] }
+
+test "prop_invalidDirectiveLinesEmptyValueNotInvalid" { assert invalid_lines("[foo]\nshellcheck.disable =\n", "foo") == [] }
+
+test "prop_invalidDirectiveLinesPlainValue" { assert invalid_lines("[foo]\nshellcheck.disable = abc\n", "foo") == [] }
+
+test "prop_invalidDirectiveLinesNoMatch" { assert invalid_lines("[*.txt]\nshellcheck.shell=zsh\n", "foo") == [] }
+
+test "prop_invalidDirectiveLinesMatchingSection" {
+    assert invalid_lines("[*.txt]\nshellcheck.shell=zsh\n[foo]\nshellcheck.shell=bash\n", "foo") == []
+}

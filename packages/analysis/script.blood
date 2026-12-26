@@ -1,0 +1,410 @@
+/// What the checks know about a script, a port of ShellCheck's `AnalyzerLib.hs`.
+namespace analysis
+
+/// Settings that `set`, `shopt` or the shebang turn on somewhere, or that the dialect
+/// always has. Where exactly doesn't count.
+@derive(Copy)
+pub struct Settings {
+    pub allexport: bool = false
+    pub errexit: bool = false
+    pub noglob: bool = false
+    pub pipefail: bool = false
+    pub lastpipe: bool = false
+    pub execfail: bool = false
+    pub inherit_errexit: bool = false
+}
+
+pub struct Script {
+    pub tree: shell.Tree
+    /// The parent of each node, by its index.
+    pub parents: Vec<Option<shell.NodeId>>
+    /// Every node, each before its children. So everything in a node comes right after it.
+    pub nodes: Vec<shell.NodeId>
+    /// Where each node is in `nodes`, and where what's in it ends.
+    spans: Vec<Stretch>
+    pub dialect: shell.Shell
+    /// Whether the dialect comes from a flag or the file name.
+    pub dialect_given: bool
+    pub settings: Settings
+    /// The uses of variables, in order.
+    pub events: Vec<Event>
+    /// Where the events of each node are in `events`.
+    event_spans: Vec<Stretch>
+    pub flow: Option<Flow>
+}
+
+/// Part of a list.
+@derive(Copy)
+pub struct Stretch {
+    pub from: u32 = 0
+    pub to: u32 = 0
+}
+
+/// How far data flow is followed.
+@derive(Copy, Eq, Show)
+pub enum Depth {
+    /// Not at all.
+    Off
+    /// Up to sourced files.
+    Local
+    /// Into sourced files.
+    Full
+}
+
+@derive(Copy)
+pub struct Setup {
+    /// The dialect, whatever the script says.
+    pub dialect: Option<shell.Shell> = .None
+    /// The dialect if the script doesn't say.
+    pub fallback: Option<shell.Shell> = .None
+    /// Before any directive in the script.
+    pub depth: Option<Depth> = .None
+}
+
+pub fn Script.new(move tree: shell.Tree, setup: Setup) -> Script {
+    let parents: Vec<Option<shell.NodeId>> = Vec.filled(tree.nodes.len(), .None)
+    let nodes: Vec<shell.NodeId> = Vec.with_capacity(tree.nodes.len())
+    let spans: Vec<Stretch> = Vec.filled(tree.nodes.len(), Stretch {})
+    let next: Vec<shell.NodeId> = [tree.root]
+    while next.try_pop() is .Some(id) {
+        spans[id.index].from = nodes.len().to_u32()
+        nodes.push(id)
+        let from = next.len()
+        tree.push_reversed(id, mut next)
+        for i in from..next.len() { parents[next[i].index] = .Some(id) }
+    }
+    // A node ends where the last one in it does.
+    for i in 0..nodes.len() {
+        let id = nodes[nodes.len() - 1 - i]
+        let end = std.num.max(spans[id.index].to, spans[id.index].from + 1)
+        spans[id.index].to = end
+        if parents[id.index] is .Some(p) { spans[p.index].to = std.num.max(spans[p.index].to, end) }
+    }
+    let dialect = setup.dialect ?? dialect_of(tree, setup.fallback)
+    let settings = settings_of(tree, nodes, dialect)
+    let depth = setup.depth ?? directive_depth(tree) ?? .Full
+    let flow: Option<Flow> = if depth is .Off { .None } else {
+        .Some(Flow.analyze(tree, Rules { lastpipe: settings.lastpipe, skip_sourced: depth is .Local }))
+    }
+    let s = Script {
+        tree,
+        parents,
+        nodes,
+        spans,
+        dialect,
+        dialect_given: setup.dialect is .Some(_) || setup.fallback is .Some(_),
+        settings,
+        events: [],
+        event_spans: [],
+        flow,
+    }
+    let found: Vec<Event> = []
+    let event_spans: Vec<Stretch> = Vec.filled(s.nodes.len(), Stretch {})
+    s.push_events(s.tree.root, mut found, mut event_spans)
+    s.events = found
+    s.event_spans = event_spans
+    s
+}
+
+/// The directives around the script, and its shebang.
+priv fn dialect_of(t: shell.Tree, fallback: Option<shell.Shell>) -> shell.Shell {
+    let script = t.root
+    if t.kind(t.root) is .Annotated { directives, command } {
+        for d in directives {
+            if d is .Shell { name } { return shell.shell_for_executable(name) ?? fallback ?? .Bash }
+        }
+        script = command
+    }
+    if t.kind(script) is .Script { shebang, .. } {
+        let program = shell.executable_from_shebang(t.only_literal(shebang))
+        return shell.shell_for_executable(program) ?? fallback ?? .Bash
+    }
+    fallback ?? .Bash
+}
+
+priv fn directive_depth(t: shell.Tree) -> Option<Depth> {
+    let .Annotated { directives, .. } = t.kind(t.root) else { return .None }
+    for d in directives {
+        if d is .ExtendedAnalysis { mode } {
+            return .Some(match mode {
+                "true" | "full" => .Full
+                "local" => .Local
+                _ => .Off
+            })
+        }
+    }
+    .None
+}
+
+priv fn settings_of(t: shell.Tree, nodes: Vec<shell.NodeId>, dialect: shell.Shell) -> Settings {
+    let out = Settings {}
+    let posix = false
+    for id in nodes {
+        match t.kind(id) {
+            .Script { shebang, .. } => {
+                let line = t.only_literal(shebang)
+                if shebang_has(line, 'e') { out.errexit = true }
+                if shebang_has(line, 'a') { out.allexport = true }
+                if shebang_has(line, 'f') { out.noglob = true }
+            }
+            .SimpleCommand { .. } => {
+                let name = t.command_name(id) ?? ""
+                if name != "set" && name != "shopt" { continue }
+                let text = t.oversimplify(id)
+                let flags = t.all_flags(id)
+                let is_set = name == "set"
+                let long = shell.has(flags, if is_set { "o" } else { "s" })
+                if (long && shell.one_of("errexit", text)) || (is_set && shell.has(flags, "e")) { out.errexit = true }
+                if (long && shell.one_of("allexport", text)) || (is_set && shell.has(flags, "a")) { out.allexport = true }
+                if (long && shell.one_of("noglob", text)) || (is_set && shell.has(flags, "f")) { out.noglob = true }
+                if (long && shell.one_of("pipefail", text)) { out.pipefail = true }
+                if (long && shell.one_of("lastpipe", text)) { out.lastpipe = true }
+                if (long && shell.one_of("execfail", text)) { out.execfail = true }
+                if (long && shell.one_of("inherit_errexit", text)) { out.inherit_errexit = true }
+                if (long && shell.one_of("posix", text)) { posix = true }
+            }
+            _ => ()
+        }
+    }
+    match dialect {
+        .Bash => if posix { out.inherit_errexit = true }
+        .Ksh => {
+            out.lastpipe = true
+            out.inherit_errexit = false
+        }
+        _ => {
+            out.lastpipe = false
+            out.inherit_errexit = true
+        }
+    }
+    if !(dialect is .Bash) { out.execfail = false }
+    out
+}
+
+/// Whether a shebang has a flag, as in `#!/bin/sh -e`.
+priv fn shebang_has(line: str, flag: u32) -> bool {
+    // After a space and a dash, and before the next dash.
+    let inside = false
+    let last: u32 = 0
+    for c: u32 in line.chars() {
+        if inside && c == flag { return true }
+        if c == '-' { inside = shell.is_space(last) }
+        last = c
+    }
+    false
+}
+
+// Around a node
+
+pub fn Script.kind(s: Script, id: shell.NodeId) -> view shell.Kind from { s } { s.tree.kind(id) }
+
+pub fn Script.parent(s: Script, id: shell.NodeId) -> Option<shell.NodeId> { s.parents[id.index] }
+
+/// A node and everything in it, each before its children.
+pub fn Script.inside(s: Script, id: shell.NodeId) -> [shell.NodeId] from { s } {
+    let at = s.spans[id.index]
+    s.nodes[at.from.to_u64()..at.to.to_u64()]
+}
+
+/// A node, its parent and so on up to the root.
+pub fn Script.path(s: Script, id: shell.NodeId) -> Vec<shell.NodeId> {
+    let out: Vec<shell.NodeId> = [id]
+    let at = id
+    while s.parents[at.index] is .Some(p) {
+        out.push(p)
+        at = p
+    }
+    out
+}
+
+/// Whether variables in a node aren't split, nor their value taken as a pattern:
+/// because of quotes, or because it's in an assignment, `[[ ]]` or the like.
+pub fn Script.is_strictly_quote_free(s: Script, id: shell.NodeId) -> bool { s.quote_free(id, true) }
+
+/// Also where splitting is probably meant, as in the list of a `for` loop.
+pub fn Script.is_quote_free(s: Script, id: shell.NodeId) -> bool { s.quote_free(id, false) }
+
+priv fn Script.quote_free(s: Script, id: shell.NodeId, strict: bool) -> bool {
+    match s.kind(id) {
+        .Assignment { .. } => if s.assignment_quotes(id) { return true }
+        .Redirection { .. } => return true
+        _ => ()
+    }
+    let at = id
+    while s.parents[at.index] is .Some(p) {
+        match s.kind(p) {
+            .TestWord { double, .. } | .TestUnary { double, .. } | .TestBinary { double, .. } if double => return true
+            .ArithSequence(_) | .ArithCommand(_) | .DoubleQuoted(_) | .DollarDoubleQuoted(_) | .Case { .. }
+                | .HereDoc { .. } | .Parameter { .. } => return true
+            .Assignment { .. } => return s.assignment_quotes(p)
+            .Redirected { .. } => return false
+            .For { .. } | .Select { .. } => return !strict
+            _ => ()
+        }
+        at = p
+    }
+    false
+}
+
+/// In `sh`, an assignment after `export` and the like is split.
+priv fn Script.assignment_quotes(s: Script, id: shell.NodeId) -> bool {
+    if s.dialect != shell.Shell.Sh { return true }
+    let .Some(p) = s.parent(id) else { return true }
+    let .SimpleCommand { words, .. } = s.kind(p) else { return true }
+    for i in 1..words.len() { if words[i] == id { return false } }
+    true
+}
+
+/// Whether a node is an argument of a command called `name`.
+pub fn Script.is_param_to(s: Script, name: str, id: shell.NodeId) -> bool {
+    let at = id
+    while s.parents[at.index] is .Some(p) {
+        match s.kind(p) {
+            .SingleQuoted(_) | .DoubleQuoted(_) | .Word(_) => at = p
+            .SimpleCommand { .. } | .Redirected { .. } => return s.is_command(p, name)
+            _ => return false
+        }
+    }
+    false
+}
+
+/// The nearest command around a node, as a `Redirected`.
+pub fn Script.closest_command(s: Script, id: shell.NodeId) -> Option<shell.NodeId> {
+    for p in s.path(id) {
+        match s.kind(p) {
+            .Redirected { .. } => return .Some(p)
+            .Script { .. } => return .None
+            _ => ()
+        }
+    }
+    .None
+}
+
+/// Whether a node is the name of a command.
+pub fn Script.is_command_name(s: Script, id: shell.NodeId) -> bool {
+    let at = id
+    while s.parents[at.index] is .Some(p) {
+        match s.kind(p) {
+            .Word(parts) | .DoubleQuoted(parts) => {
+                if parts.len() != 1 || parts[0] != at { return false }
+                at = p
+            }
+            .SimpleCommand { words, .. } => {
+                return !words.is_empty() && (words[0] == at || s.tree.command_word_or_this(p) == at)
+            }
+            _ => return false
+        }
+    }
+    false
+}
+
+pub fn Script.is_parent_of(s: Script, parent: shell.NodeId, child: shell.NodeId) -> bool {
+    s.path(child).contains(parent)
+}
+
+/// Whether a word is the output of one command and nothing else.
+pub fn Script.is_just_command_output(s: Script, id: shell.NodeId) -> bool {
+    let .Word(parts) = s.kind(id) else { return false }
+    if parts.len() != 1 { return false }
+    let inner = parts[0]
+    if s.kind(inner) is .DoubleQuoted(quoted) {
+        if quoted.len() != 1 { return false }
+        inner = quoted[0]
+    }
+    match s.kind(inner) {
+        .CommandSubstitution(commands) | .Backticks(commands) => {
+            commands.len() == 1 && !s.tree.is_only_redirection(commands[0])
+        }
+        _ => false
+    }
+}
+
+/// Whether a command is called `name`, with or without a path.
+pub fn Script.is_command(s: Script, id: shell.NodeId, name: str) -> bool {
+    s.tree.command_name(id) is .Some(n) && (n == name || (n.ends_with(name) && n.ends_with("/$name")))
+}
+
+pub fn Script.is_unqualified_command(s: Script, id: shell.NodeId, name: str) -> bool {
+    s.tree.command_name(id) is .Some(n) && n == name
+}
+
+/// Whether a regular expression looks like a glob.
+pub fn is_confused_glob_regex(text: str) -> bool {
+    if text.starts_with("*") { return true }
+    let count: u64 = 0
+    let first: u32 = 0
+    for c: u32 in text.chars() {
+        if count == 0 { first = c }
+        count += 1
+    }
+    count == 2 && text.ends_with("*") && first != '\\' && first != '.'
+}
+
+/// Whether the findings for a code are turned off at a node.
+pub fn Script.disables(s: Script, id: shell.NodeId, code: u32) -> bool {
+    let at = id
+    while true {
+        if s.tree.disables(at, code) { return true }
+        let .Some(p) = s.parents[at.index] else { return false }
+        at = p
+    }
+    false
+}
+
+/// Whether a parameter is `${#..}`.
+pub fn Script.is_counting(s: Script, id: shell.NodeId) -> bool {
+    s.kind(id) is .Parameter { content, .. } && s.tree.simplified(content).starts_with("#")
+}
+
+/// Whether a parameter is like `${a:+"b"}`, where quotes go inside.
+pub fn Script.is_quoted_alternative(s: Script, id: shell.NodeId) -> bool {
+    let .Parameter { content, .. } = s.kind(id) else { return false }
+    let modifier = shell.braced_modifier(s.tree.simplified(content))
+    // (^|\]):?\+ at the start of any line
+    let ready = true
+    let colon = false
+    for c: u32 in modifier.chars() {
+        if ready && c == '+' { return true }
+        if ready && !colon && c == ':' {
+            colon = true
+        } else {
+            colon = false
+            ready = c == ']' || c == '\n'
+        }
+    }
+    false
+}
+
+pub fn supports_arrays(dialect: shell.Shell) -> bool { dialect is .Bash | .Ksh }
+
+pub fn Script.is_test_command(s: Script, id: shell.NodeId) -> bool {
+    match s.kind(id) {
+        .Condition { .. } => true
+        .SimpleCommand { .. } => s.is_command(id, "test")
+        .Redirected { command, .. } => s.is_test_command(command)
+        .Annotated { command, .. } => s.is_test_command(command)
+        .Pipeline { commands, .. } => commands.len() == 1 && s.is_test_command(commands[0])
+        _ => false
+    }
+}
+
+/// Whether a node decides an `if`, a loop, `&&` or the like, or is in a bats test.
+pub fn Script.is_condition(s: Script, id: shell.NodeId) -> bool {
+    let at = id
+    while s.parents[at.index] is .Some(p) {
+        let decides = match s.kind(p) {
+            .BatsTest { .. } => true
+            .AndIf { left, .. } | .OrIf { left, .. } => left == at
+            .If { branches, .. } => branches.any { b => ends_with_node(b.condition, at) }
+            .While { condition, .. } | .Until { condition, .. } => ends_with_node(condition, at)
+            _ => false
+        }
+        if decides { return true }
+        at = p
+    }
+    false
+}
+
+priv fn ends_with_node(ids: Vec<shell.NodeId>, id: shell.NodeId) -> bool {
+    !ids.is_empty() && ids[ids.len() - 1] == id
+}

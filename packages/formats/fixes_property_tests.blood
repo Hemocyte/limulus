@@ -1,0 +1,60 @@
+/// The quick ways to apply and merge fixes against the plain ones, with random fixes.
+namespace formats
+
+test "edits made in groups give the same as made in turn" {
+    verify.property(seed: 3, trials: 4000) { mut t =>
+        let text = [x for x in 'a'..'a' + t.pick(30).to_u32()]
+        let edits: Vec<Edit> = []
+        for _ in 0..t.pick(7) {
+            // Sometimes backwards or past the end.
+            let start = t.pick(text.len() + 2).to_i64() + if t.pick(20) == 0 { 0 } else { 1 }
+            edits.push(Edit {
+                start,
+                end: start + t.pick(4).to_i64() - if t.pick(20) == 0 { 1 } else { 0 },
+                text: characters(["", "\"", "XY", "1234"][t.pick(4)]),
+                before: t.pick(2) == 0,
+            })
+        }
+        let found = in_groups(text, edits)
+        found is .None || found == .Some(in_turn(text, edits))
+    }
+}
+
+test "edits that don't touch each other are made in groups" {
+    let edits: Vec<Edit> = [
+        Edit { start: 4, end: 4, text: ['"'], before: false },
+        Edit { start: 1, end: 3, text: [], before: true },
+        Edit { start: 4, end: 4, text: ['x'], before: true },
+    ]
+    assert in_groups(characters("abcde"), edits) == .Some(characters("cx\"de"))
+}
+
+priv fn place_at(line: u64, column: u64) -> limulus.Place {
+    limulus.Place { line: line.to_u32() + 1, column: column.to_u32() + 1 }
+}
+
+test "merging leaves out the same fixes as comparing all pairs" {
+    verify.property(seed: 5, trials: 3000) { mut t =>
+        let fixes: Vec<limulus.Fix> = []
+        for _ in 0..t.pick(8) {
+            let list: Vec<limulus.Replacement> = []
+            for _ in 0..t.pick(3) {
+                list.push(limulus.Replacement {
+                    file: if t.pick(2) == 0 { "a" } else { "b" },
+                    start: place_at(t.pick(4), t.pick(5)),
+                    end: place_at(t.pick(4), t.pick(5)),
+                    text: "",
+                    precedence: 1,
+                    before: true,
+                })
+            }
+            fixes.push(limulus.Fix { replacements: list })
+        }
+        let kept: Vec<limulus.Replacement> = []
+        for fix in fixes {
+            let overlaps = fix.replacements.any { b => kept.any { a => overlap(a, b) } }
+            if !overlaps { kept.append_cloned(fix.replacements) }
+        }
+        merged(fixes).replacements == kept
+    }
+}

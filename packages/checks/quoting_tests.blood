@@ -1,0 +1,278 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkUnquotedExpansions1" { check_finds("checkUnquotedExpansions", "rm $$(ls)") }
+
+test "prop_checkUnquotedExpansions1a" { check_finds("checkUnquotedExpansions", "rm `ls`") }
+
+test "prop_checkUnquotedExpansions2" { check_finds("checkUnquotedExpansions", "rm foo$$(date)") }
+
+test "prop_checkUnquotedExpansions3" { check_finds("checkUnquotedExpansions", "[ $$(foo) == cow ]") }
+
+test "prop_checkUnquotedExpansions3a" { check_finds("checkUnquotedExpansions", "[ ! $$(foo) ]") }
+
+test "prop_checkUnquotedExpansions4" { check_finds_nothing("checkUnquotedExpansions", "[[ $$(foo) == cow ]]") }
+
+test "prop_checkUnquotedExpansions5" { check_finds_nothing("checkUnquotedExpansions", "for f in $$(cmd); do echo $$f; done") }
+
+test "prop_checkUnquotedExpansions6" { check_finds_nothing("checkUnquotedExpansions", "$$(cmd)") }
+
+test "prop_checkUnquotedExpansions7" { check_finds_nothing("checkUnquotedExpansions", "cat << foo\n$$(ls)\nfoo") }
+
+test "prop_checkUnquotedExpansions8" { check_finds_nothing("checkUnquotedExpansions", "set -- $$(seq 1 4)") }
+
+test "prop_checkUnquotedExpansions9" { check_finds_nothing("checkUnquotedExpansions", "echo foo `# inline comment`") }
+
+test "prop_checkUnquotedExpansions10" { check_finds("checkUnquotedExpansions", "#!/bin/sh\nexport var=$$(val)") }
+
+test "prop_checkUnquotedExpansions11" { check_finds_nothing("checkUnquotedExpansions", "ps -p $$(pgrep foo)") }
+
+test "prop_checkDollarStar" { check_finds("checkDollarStar", "for f in $$*; do ..; done") }
+
+test "prop_checkDollarStar2" { check_finds_nothing("checkDollarStar", "a=$$*") }
+
+test "prop_checkDollarStar3" { check_finds_nothing("checkDollarStar", "[[ $$* = 'a b' ]]") }
+
+test "prop_checkDollarStar4" { check_finds("checkDollarStar", "for f in $${var[*]}; do ..; done") }
+
+test "prop_checkDollarStar5" { check_finds("checkDollarStar", "ls $${*//foo/bar}") }
+
+test "prop_checkDollarStar6" { check_finds("checkDollarStar", "ls $${var[*]%%.*}") }
+
+test "prop_checkDollarStar7" { check_finds("checkDollarStar", "ls $${*}") }
+
+test "prop_checkDollarStar8" { check_finds_nothing("checkDollarStar", "ls $${#*}") }
+
+test "prop_checkDollarStar9" { check_finds("checkDollarStar", "ls $${arr[*]}") }
+
+test "prop_checkDollarStar10" { check_finds_nothing("checkDollarStar", "ls $${#arr[*]}") }
+
+test "prop_checkUnquotedDollarAt" { check_finds("checkUnquotedDollarAt", "ls $$@") }
+
+test "prop_checkUnquotedDollarAt1" { check_finds_nothing("checkUnquotedDollarAt", "ls $${#@}") }
+
+test "prop_checkUnquotedDollarAt2" { check_finds("checkUnquotedDollarAt", "ls $${foo[@]}") }
+
+test "prop_checkUnquotedDollarAt3" { check_finds_nothing("checkUnquotedDollarAt", "ls $${#foo[@]}") }
+
+test "prop_checkUnquotedDollarAt4" { check_finds_nothing("checkUnquotedDollarAt", "ls \"$$@\"") }
+
+test "prop_checkUnquotedDollarAt5" { check_finds_nothing("checkUnquotedDollarAt", "ls $${foo/@/ at }") }
+
+test "prop_checkUnquotedDollarAt6" { check_finds_nothing("checkUnquotedDollarAt", "a=$$@") }
+
+test "prop_checkUnquotedDollarAt7" { check_finds("checkUnquotedDollarAt", "for f in $${var[@]}; do true; done") }
+
+test "prop_checkUnquotedDollarAt8" { check_finds_nothing("checkUnquotedDollarAt", "echo \"$${args[@]:+$${args[@]}}\"") }
+
+test "prop_checkUnquotedDollarAt9" { check_finds_nothing("checkUnquotedDollarAt", "echo $${args[@]:+\"$${args[@]}\"}") }
+
+test "prop_checkUnquotedDollarAt10" { check_finds_nothing("checkUnquotedDollarAt", "echo $${@+\"$$@\"}") }
+
+test "prop_checkConcatenatedDollarAt1" { check_finds("checkConcatenatedDollarAt", "echo \"foo$$@\"") }
+
+test "prop_checkConcatenatedDollarAt2" { check_finds("checkConcatenatedDollarAt", "echo $${arr[@]}lol") }
+
+test "prop_checkConcatenatedDollarAt3" { check_finds("checkConcatenatedDollarAt", "echo $$a$$@") }
+
+test "prop_checkConcatenatedDollarAt4" { check_finds_nothing("checkConcatenatedDollarAt", "echo $$@") }
+
+test "prop_checkConcatenatedDollarAt5" { check_finds_nothing("checkConcatenatedDollarAt", "echo \"$${arr[@]}\"") }
+
+test "prop_checkConcatenatedDollarAt6" { check_finds_nothing("checkConcatenatedDollarAt", "echo \"$${@}\"\\\n    | cat\n") }
+
+test "prop_checkConcatenatedDollarAt7" {
+    check_finds_nothing("checkConcatenatedDollarAt", "echo \"$${arr[@]}\"\\\n    other\n")
+}
+
+test "prop_checkConcatenatedDollarAt8" { check_finds("checkConcatenatedDollarAt", "echo \"$$@\"''") }
+
+test "prop_checkSingleQuotedVariables" { check_finds("checkSingleQuotedVariables", "echo '$$foo'") }
+
+test "prop_checkSingleQuotedVariables2" { check_finds("checkSingleQuotedVariables", "echo 'lol$$1.jpg'") }
+
+test "prop_checkSingleQuotedVariables3" { check_finds_nothing("checkSingleQuotedVariables", "sed 's/foo$$/bar/'") }
+
+test "prop_checkSingleQuotedVariables3a" { check_finds("checkSingleQuotedVariables", "sed 's/$${foo}/bar/'") }
+
+test "prop_checkSingleQuotedVariables3b" { check_finds("checkSingleQuotedVariables", "sed 's/$$(echo cow)/bar/'") }
+
+test "prop_checkSingleQuotedVariables3c" { check_finds("checkSingleQuotedVariables", "sed 's/$$((1+foo))/bar/'") }
+
+test "prop_checkSingleQuotedVariables4" { check_finds_nothing("checkSingleQuotedVariables", "awk '{print $$1}'") }
+
+test "prop_checkSingleQuotedVariables5" { check_finds_nothing("checkSingleQuotedVariables", "trap 'echo $$SECONDS' EXIT") }
+
+test "prop_checkSingleQuotedVariables6" { check_finds_nothing("checkSingleQuotedVariables", "sed -n '$$p'") }
+
+test "prop_checkSingleQuotedVariables6a" { check_finds("checkSingleQuotedVariables", "sed -n '$$pattern'") }
+
+test "prop_checkSingleQuotedVariables6b" { check_finds_nothing("checkSingleQuotedVariables", "sed -n -e '/foo/h; $${ g; }'") }
+
+test "prop_checkSingleQuotedVariables6c" { check_finds_nothing("checkSingleQuotedVariables", "sed -e '$${a\\\nEOF' -e '}'") }
+
+test "prop_checkSingleQuotedVariables6d" {
+    check_finds_nothing("checkSingleQuotedVariables", "sed -n -e '/0$$/h; 42,$${' -e G -e '}'")
+}
+
+test "prop_checkSingleQuotedVariables7" { check_finds_nothing("checkSingleQuotedVariables", "PS1='$$PWD \\$$ '") }
+
+test "prop_checkSingleQuotedVariables8" { check_finds("checkSingleQuotedVariables", "find . -exec echo '$$1' {} +") }
+
+test "prop_checkSingleQuotedVariables9" {
+    check_finds_nothing("checkSingleQuotedVariables", "find . -exec awk '{print $$1}' {} \\;")
+}
+
+test "prop_checkSingleQuotedVariables10" { check_finds("checkSingleQuotedVariables", "echo '`pwd`'") }
+
+test "prop_checkSingleQuotedVariables11" { check_finds_nothing("checkSingleQuotedVariables", "sed '$${/lol/d}'") }
+
+test "prop_checkSingleQuotedVariables12" { check_finds_nothing("checkSingleQuotedVariables", "eval 'echo $$1'") }
+
+test "prop_checkSingleQuotedVariables13" { check_finds_nothing("checkSingleQuotedVariables", "busybox awk '{print $$1}'") }
+
+test "prop_checkSingleQuotedVariables14" { check_finds_nothing("checkSingleQuotedVariables", "[ -v 'bar[$$foo]' ]") }
+
+test "prop_checkSingleQuotedVariables15" {
+    check_finds_nothing("checkSingleQuotedVariables", "git filter-branch 'test $$GIT_COMMIT'")
+}
+
+test "prop_checkSingleQuotedVariables16" { check_finds("checkSingleQuotedVariables", "git '$$a'") }
+
+test "prop_checkSingleQuotedVariables17" { check_finds_nothing("checkSingleQuotedVariables", "rename 's/(.)a/$$1/g' *") }
+
+test "prop_checkSingleQuotedVariables18" { check_finds_nothing("checkSingleQuotedVariables", "echo '``'") }
+
+test "prop_checkSingleQuotedVariables19" { check_finds_nothing("checkSingleQuotedVariables", "echo '```'") }
+
+test "prop_checkSingleQuotedVariables20" {
+    check_finds_nothing("checkSingleQuotedVariables", "mumps -run %XCMD 'W $$O(^GLOBAL(5))'")
+}
+
+test "prop_checkSingleQuotedVariables21" {
+    check_finds_nothing("checkSingleQuotedVariables", "mumps -run LOOP%XCMD --xec 'W $$O(^GLOBAL(6))'")
+}
+
+test "prop_checkSingleQuotedVariables22" { check_finds_nothing("checkSingleQuotedVariables", "jq '$$__loc__'") }
+
+test "prop_checkSingleQuotedVariables23" { check_finds_nothing("checkSingleQuotedVariables", "command jq '$$__loc__'") }
+
+test "prop_checkSingleQuotedVariables24" { check_finds_nothing("checkSingleQuotedVariables", "exec jq '$$__loc__'") }
+
+test "prop_checkSingleQuotedVariables25" { check_finds_nothing("checkSingleQuotedVariables", "exec -c -a foo jq '$$__loc__'") }
+
+test "prop_checkSingleQuotedVariables26" {
+    check_finds_nothing("checkSingleQuotedVariables", "runc exec ctr sh -c 'echo $$HOME'")
+}
+
+test "prop_checkSingleQuotedVariables27" {
+    check_finds_nothing("checkSingleQuotedVariables", "run -0 nsenter -t 1 -m /bin/bash -eu -o pipefail -c 'echo $$HOME'")
+}
+
+test "prop_checkSingleQuotedVariables28" {
+    check_finds_nothing("checkSingleQuotedVariables", "kubectl exec pod -- sh -euc 'echo $$HOME'")
+}
+
+test "prop_checkSingleQuotedVariables29" {
+    check_finds("checkSingleQuotedVariables", "runc exec ctr sh -c 'echo $$HOME' 'echo $$HOME'")
+}
+
+test "prop_checkSingleQuotedVariables30" { check_finds("checkSingleQuotedVariables", "runc exec ctr sh -x 'echo $$HOME'") }
+
+test "prop_checkSingleQuotedVariables31" { check_finds("checkSingleQuotedVariables", "runc exec ctr sh script -c 'echo $$HOME'") }
+
+test "prop_checkSingleQuotedVariables32" { check_finds("checkSingleQuotedVariables", "echo sh --rcfile 'echo $$HOME'") }
+
+test "prop_checkSingleQuotedVariables33" {
+    check_finds_nothing("checkSingleQuotedVariables", "chroot /mnt /bin/ksh93 -c 'echo $$HOME'")
+}
+
+test "prop_checkSingleQuotedVariables34" { check_finds_nothing("checkSingleQuotedVariables", "yq '.a as $$x | $$x'") }
+
+test "prop_checkInexplicablyUnquoted1" { check_finds("checkInexplicablyUnquoted", "echo 'var='value';'") }
+
+test "prop_checkInexplicablyUnquoted2" { check_finds_nothing("checkInexplicablyUnquoted", "'foo'*") }
+
+test "prop_checkInexplicablyUnquoted3" { check_finds_nothing("checkInexplicablyUnquoted", "wget --user-agent='something'") }
+
+test "prop_checkInexplicablyUnquoted4" { check_finds("checkInexplicablyUnquoted", "echo \"VALUES (\"id\")\"") }
+
+test "prop_checkInexplicablyUnquoted5" { check_finds_nothing("checkInexplicablyUnquoted", "\"$$dir\"/\"$$file\"") }
+
+test "prop_checkInexplicablyUnquoted6" { check_finds_nothing("checkInexplicablyUnquoted", "\"$$dir\"some_stuff\"$$file\"") }
+
+test "prop_checkInexplicablyUnquoted7" { check_finds_nothing("checkInexplicablyUnquoted", "$${dir/\"foo\"/\"bar\"}") }
+
+test "prop_checkInexplicablyUnquoted8" { check_finds_nothing("checkInexplicablyUnquoted", "  'foo'\\\n  'bar'") }
+
+test "prop_checkInexplicablyUnquoted9" {
+    check_finds_nothing("checkInexplicablyUnquoted", "[[ $$x =~ \"foo\"(\"bar\"|\"baz\") ]]")
+}
+
+test "prop_checkInexplicablyUnquoted10" {
+    check_finds_nothing("checkInexplicablyUnquoted", "cmd $${x+--name=\"$$x\" --output=\"$$x.out\"}")
+}
+
+test "prop_checkInexplicablyUnquoted11" { check_finds_nothing("checkInexplicablyUnquoted", "echo \"foo\"/\"bar\"") }
+
+test "prop_checkInexplicablyUnquoted12" { check_finds_nothing("checkInexplicablyUnquoted", "declare \"foo\"=\"bar\"") }
+
+test "prop_checkTildeInQuotes1" { check_finds("checkTildeInQuotes", "var=\"~/out.txt\"") }
+
+test "prop_checkTildeInQuotes2" { check_finds("checkTildeInQuotes", "foo > '~/dir'") }
+
+test "prop_checkTildeInQuotes4" { check_finds_nothing("checkTildeInQuotes", "~/file") }
+
+test "prop_checkTildeInQuotes5" { check_finds_nothing("checkTildeInQuotes", "echo '/~foo/cow'") }
+
+test "prop_checkTildeInQuotes6" { check_finds_nothing("checkTildeInQuotes", "awk '$$0 ~ /foo/'") }
+
+test "prop_checkCharRangeGlob1" { check_finds("checkCharRangeGlob", "ls *[:digit:].jpg") }
+
+test "prop_checkCharRangeGlob2" { check_finds_nothing("checkCharRangeGlob", "ls *[[:digit:]].jpg") }
+
+test "prop_checkCharRangeGlob3" { check_finds("checkCharRangeGlob", "ls [10-15]") }
+
+test "prop_checkCharRangeGlob4" { check_finds_nothing("checkCharRangeGlob", "ls [a-zA-Z]") }
+
+test "prop_checkCharRangeGlob5" { check_finds_nothing("checkCharRangeGlob", "tr -d [aa]") }
+
+test "prop_checkCharRangeGlob6" { check_finds_nothing("checkCharRangeGlob", "[[ $$x == [!!]* ]]") }
+
+test "prop_checkCharRangeGlob7" { check_finds_nothing("checkCharRangeGlob", "[[ -v arr[keykey] ]]") }
+
+test "prop_checkCharRangeGlob8" { check_finds_nothing("checkCharRangeGlob", "[[ arr[keykey] -gt 1 ]]") }
+
+test "prop_checkCharRangeGlob9" { check_finds_nothing("checkCharRangeGlob", "read arr[keykey]") }
+
+test "prop_checkDollarQuoteParen1" { check_finds("checkDollarQuoteParen", "$$\"(foo)\"") }
+
+test "prop_checkDollarQuoteParen2" { check_finds("checkDollarQuoteParen", "$$\"{foo}\"") }
+
+test "prop_checkDollarQuoteParen3" { check_finds_nothing("checkDollarQuoteParen", "\"$$(foo)\"") }
+
+test "prop_checkDollarQuoteParen4" { check_finds_nothing("checkDollarQuoteParen", "$$\"..\"") }
+
+test "prop_checkTranslatedStringVariable1" { check_finds("checkTranslatedStringVariable", "foo_bar2=val; $$\"foo_bar2\"") }
+
+test "prop_checkTranslatedStringVariable2" { check_finds_nothing("checkTranslatedStringVariable", "$$\"foo_bar2\"") }
+
+test "prop_checkTranslatedStringVariable3" { check_finds_nothing("checkTranslatedStringVariable", "$$\"..\"") }
+
+test "prop_checkTranslatedStringVariable4" { check_finds_nothing("checkTranslatedStringVariable", "var=val; $$\"$$var\"") }
+
+test "prop_checkTranslatedStringVariable5" {
+    check_finds_nothing("checkTranslatedStringVariable", "foo=var; bar=val2; $$\"foo bar\"")
+}
+
+test "prop_checkUnquotedParameterExpansionPattern1" { check_finds("checkUnquotedParameterExpansionPattern", "echo \"$${var#$$x}\"") }
+
+test "prop_checkUnquotedParameterExpansionPattern2" { check_finds("checkUnquotedParameterExpansionPattern", "echo \"$${var%%$$(x)}\"") }
+
+test "prop_checkUnquotedParameterExpansionPattern3" {
+    check_finds_nothing("checkUnquotedParameterExpansionPattern", "echo \"$${var[#$$x]}\"")
+}
+
+test "prop_checkUnquotedParameterExpansionPattern4" {
+    check_finds_nothing("checkUnquotedParameterExpansionPattern", "echo \"$${var%\"$$x\"}\"")
+}

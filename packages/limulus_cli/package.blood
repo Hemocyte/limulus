@@ -1,0 +1,12 @@
+Package {
+    name: "limulus_cli"
+    version: "0.1.0" // x-release-please-version
+    entry: "limulus_cli.main"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "editorconfig", source: .Workspace }
+        Dep { name: "formats", source: .Workspace }
+        Dep { name: "limulus", source: .Workspace }
+        Dep { name: "shell", source: .Workspace }
+    ]
+}

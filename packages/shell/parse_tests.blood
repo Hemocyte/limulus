@@ -1,0 +1,126 @@
+namespace shell
+
+priv fn check_tree(script: str) -> Tree {
+    let parsed = parse(script)
+    if parsed is .Script(tree) { return tree.clone() }
+    assert "no tree for $script" == ""
+    Tree {}
+}
+
+/// The source text under each node of a kind, in the order of the script.
+priv fn found(script: str, wanted: Kind -> bool from { wanted }) -> Vec<str> {
+    let tree = check_tree(script)
+    let chars: Vec<u32> = []
+    for c: u32 in script.chars() { chars.push(c) }
+    let out: Vec<str> = []
+    for id in tree.walk() {
+        if !wanted(tree.kind(id)) { continue }
+        let span = tree.span(id)
+        let text = ""
+        for i in span.start..span.end { std.text.push_scalar(mut text, chars[i.to_u64()]) }
+        out.push(text)
+    }
+    out
+}
+
+priv fn commands_in(script: str) -> Vec<str> { found(script, { k => k is .SimpleCommand { .. } }) }
+
+test "a word has as many parts as it says" {
+    let tree = check_tree("echo a \"\" \"x$$y\" \"a\"'b'\"c$$d\" $$((1 + $$x)) {a,b}c\n")
+    let seen: Vec<u64> = []
+    for id in tree.walk() {
+        let count = tree.count_word_parts(id)
+        assert count == tree.word_parts(id).len()
+        if !seen.contains(count) { seen.push(count) }
+    }
+    assert seen.contains(0) && seen.contains(1) && seen.contains(2) && seen.contains(4)
+}
+
+test "simple commands keep their exact source" {
+    assert commands_in("foo -a 'b c' && bar | baz; qux \"$$x\"\n") == ["foo -a 'b c'", "bar", "baz", "qux \"$$x\""]
+}
+
+test "positions count characters, not bytes" {
+    assert commands_in("écho ü | b") == ["écho ü", "b"]
+}
+
+test "commands inside substitutions are part of the tree" {
+    let got = commands_in("a $$(b `c`) <(d) \"$$(e)\" $${f:-$$(g)}")
+    assert got.len() == 6
+    assert got[1] == "b `c`"
+    assert got[2] == "c"
+    assert got[5] == "g"
+}
+
+test "code between backticks keeps offsets in the script" {
+    assert commands_in("a `b \\`c d\\``")[2] == "c d"
+}
+
+test "compound commands" {
+    assert commands_in("if a; then b; elif c; then d; else e; fi").len() == 5
+    assert found("for x in 1 2; do a; done", { k => k is .For { .. } }).len() == 1
+    assert found("while a; do b; done; until c; do d; done", { k => k is .While { .. } }).len() == 1
+    assert found("case $$x in a|b) c ;; *) d ;; esac", { k => k is .Case { .. } }).len() == 1
+    assert found("f() { a; }; (b); { c; }", { k => k is .Subshell(_) }).len() == 1
+    assert found("[[ a == b && -f c ]]", { k => k is .Condition { .. } }).len() == 1
+    assert found("(( a++ ))", { k => k is .ArithCommand(_) }).len() == 1
+}
+
+test "commands in a here document belong to the command it feeds" {
+    // Redirections come before their command, as in ShellCheck's tree.
+    assert commands_in("cat <<EOF && b\nx $$(y)\nEOF\nc") == ["y", "cat <<EOF", "b", "c"]
+}
+
+test "a script ShellCheck refuses is invalid" {
+    assert parse("foo 'bar") is .Invalid(_)
+    assert parse("if a; then b") is .Invalid(_)
+    assert parse("a &&") is .Invalid(_)
+}
+
+test "a script that parses only in part says where it stopped" {
+    assert check_tree("a; fi").stopped_at == Option<u32>.Some(3)
+    assert check_tree("a; b").stopped_at == Option<u32>.None
+}
+
+test "syntax beyond the limits is reported as unsupported" {
+    let deep = parse_script(std.text.repeat("$$(", 5000), ParseOptions { max_depth: 100 })
+    assert deep.limit == .Some(.Depth)
+    // Only that, as nothing else about the script is known.
+    assert [n.message.clone() for n in deep.notes] == [Limit.Depth.message()]
+    let long = parse_script("a${std.text.repeat(" && a", 200)}", ParseOptions { max_height: 100 })
+    assert long.limit == .Some(.Depth)
+    let ambiguous = "${std.text.repeat("$$((", 40)}a${std.text.repeat(") )", 40)}"
+    assert parse_script(ambiguous, ParseOptions { max_steps: 100_000 }).limit == .Some(.Steps)
+}
+
+test "parse has enough stack for the deepest script that it takes" {
+    assert parse(nested(240)) is .Script(_)
+    assert parse(nested(3000)) is .Unsupported(.Depth)
+}
+
+priv fn nested(levels: u64) -> str {
+    "${std.text.repeat("$$(", levels)}a${std.text.repeat(")", levels)}"
+}
+
+test "any text gives an answer with positions inside the script" {
+    verify.property(seed: 7, trials: 3000) { mut t =>
+        let pieces = ["a", " ", "\n", "'", "\"", "`", "$$", "(", ")", "{", "}", "[", "]", "<<E", "E", "&&", "|", ";",
+            ";;", "if ", "then ", "fi", "do ", "done", "for ", "case ", "in ", "esac", "\\", "=", "#", "$$((", "é", "<", ">"]
+        let script = ""
+        for _ in 0..t.pick(24) { script.push(pieces[t.pick(pieces.len())]) }
+        let size: u32 = 0
+        for _ in script.chars() { size += 1 }
+        let fine = true
+        if parse(script) is .Script(tree) {
+            for id in tree.walk() {
+                let span = tree.span(id)
+                if span.start > span.end || span.end > size { fine = false }
+                // Callers such as Hemolint count on this order.
+                if tree.kind(id) is .SimpleCommand { words, .. } {
+                    for i in 1..words.len() { if words[i - 1].index >= words[i].index { fine = false } }
+                }
+            }
+        }
+        fine
+    }
+}

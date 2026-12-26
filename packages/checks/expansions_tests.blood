@@ -1,0 +1,62 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkBackticks1" { check_finds("checkBackticks", "echo `foo`") }
+
+test "prop_checkBackticks2" { check_finds_nothing("checkBackticks", "echo $$(foo)") }
+
+test "prop_checkBackticks3" { check_finds_nothing("checkBackticks", "echo `#inlined comment` foo") }
+
+test "prop_checkBadParameterSubstitution1" { check_finds("checkBadParameterSubstitution", "$${foo$$n}") }
+
+test "prop_checkBadParameterSubstitution2" { check_finds_nothing("checkBadParameterSubstitution", "$${foo//$$n/lol}") }
+
+test "prop_checkBadParameterSubstitution3" { check_finds("checkBadParameterSubstitution", "$${$$#}") }
+
+test "prop_checkBadParameterSubstitution4" { check_finds("checkBadParameterSubstitution", "$${var$${n}_$$((i%2))}") }
+
+test "prop_checkBadParameterSubstitution5" { check_finds_nothing("checkBadParameterSubstitution", "$${bar}") }
+
+test "prop_checkBadParameterSubstitution6" { check_finds("checkBadParameterSubstitution", "$${\"bar\"}") }
+
+test "prop_checkBadParameterSubstitution7" { check_finds("checkBadParameterSubstitution", "$${{var}") }
+
+test "prop_checkBadParameterSubstitution8" { check_finds("checkBadParameterSubstitution", "$${$$(x)//x/y}") }
+
+test "prop_checkBadParameterSubstitution9" {
+    check_finds_nothing("checkBadParameterSubstitution", "$$# $${#} $$! $${!} $${!#} $${#!}")
+}
+
+test "prop_checkBadParameterSubstitution10" { check_finds("checkBadParameterSubstitution", "$${'foo'}") }
+
+test "prop_checkBadParameterSubstitution11" { check_finds("checkBadParameterSubstitution", "$${$${x%.*}##*/}") }
+
+test "prop_checkSpuriousExpansion1" { check_finds("checkSpuriousExpansion", "if $$(true); then true; fi") }
+
+test "prop_checkSpuriousExpansion3" { check_finds_nothing("checkSpuriousExpansion", "$$(cmd) --flag1 --flag2") }
+
+test "prop_checkSpuriousExpansion4" { check_finds("checkSpuriousExpansion", "$$((i++))") }
+
+test "prop_checkDollarBrackets1" { check_finds("checkDollarBrackets", "echo $$[1+2]") }
+
+test "prop_checkDollarBrackets2" { check_finds_nothing("checkDollarBrackets", "echo $$((1+2))") }
+
+test "prop_CheckVariableBraces1" { check_finds("require-variable-braces", "a='123'; echo $$a") }
+
+test "prop_CheckVariableBraces2" { check_finds_nothing("require-variable-braces", "a='123'; echo $${a}") }
+
+test "prop_CheckVariableBraces3" {
+    check_finds_nothing("require-variable-braces", "#shellcheck disable=SC2016\necho '$$a'")
+}
+
+test "prop_CheckVariableBraces4" { check_finds_nothing("require-variable-braces", "echo $$* $$1") }
+
+test "prop_CheckVariableBraces5" { check_finds_nothing("require-variable-braces", "$$foo=42") }
+
+test "prop_checkUnsupported3" { check_finds("checkUnsupported", "#!/bin/sh\ncase foo in bar) baz ;& esac") }
+
+test "prop_checkUnsupported4" { check_finds("checkUnsupported", "#!/bin/ksh\ncase foo in bar) baz ;;& esac") }
+
+test "prop_checkUnsupported5" { check_finds_nothing("checkUnsupported", "#!/bin/bash\necho \"$${ ls; }\"") }
+
+test "prop_checkUnsupported6" { check_finds("checkUnsupported", "#!/bin/ash\necho \"$${ ls; }\"") }

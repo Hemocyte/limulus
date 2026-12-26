@@ -1,0 +1,33 @@
+/// The `json` and `json1` formats, written the way Haskell's aeson does.
+namespace formats
+
+priv fn json_findings(findings: Vec<limulus.Finding>) -> str {
+    std.text.join([json_finding(x) for x in findings], ",")
+}
+
+priv fn json_finding(f: limulus.Finding) -> str {
+    let fix = "null"
+    if f.fix is .Some(x) { fix = "{\"replacements\":[${std.text.join([json_replacement(r) for r in x.replacements], ",")}]}" }
+    "{\"file\":${quoted(f.file)},\"line\":${f.start.line},\"endLine\":${f.end.line},\"column\":${f.start.column},\"endColumn\":${f.end.column},\"level\":\"${severity_name(f.severity)}\",\"code\":${f.code},\"message\":${quoted(f.message)},\"fix\":$fix}"
+}
+
+priv fn json_replacement(r: limulus.Replacement) -> str {
+    let point = if r.before { "beforeStart" } else { "afterEnd" }
+    "{\"column\":${r.start.column},\"endColumn\":${r.end.column},\"endLine\":${r.end.line},\"insertionPoint\":\"$point\",\"line\":${r.start.line},\"precedence\":${r.precedence},\"replacement\":${quoted(r.text)}}"
+}
+
+pub fn quoted(text: str) -> str {
+    let out = "\""
+    for c: u32 in text.chars() {
+        match c {
+            '"' => out.push("\\\"")
+            '\\' => out.push("\\\\")
+            '\n' => out.push("\\n")
+            '\r' => out.push("\\r")
+            '\t' => out.push("\\t")
+            _ => if c < 32 { out.push("\\u00${std.text.to_hex([c.to_u8()])}") } else { std.text.push_scalar(mut out, c) }
+        }
+    }
+    out.push("\"")
+    out
+}

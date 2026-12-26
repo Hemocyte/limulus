@@ -1,0 +1,76 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkDivBeforeMult" { check_finds("checkDivBeforeMult", "echo $$((c/n*100))") }
+
+test "prop_checkDivBeforeMult2" { check_finds_nothing("checkDivBeforeMult", "echo $$((c*100/n))") }
+
+test "prop_checkDivBeforeMult3" { check_finds_nothing("checkDivBeforeMult", "echo $$((c/10*10))") }
+
+test "prop_checkArithmeticDeref" { check_finds("checkArithmeticDeref", "echo $$((3+$$foo))") }
+
+test "prop_checkArithmeticDeref2" { check_finds("checkArithmeticDeref", "cow=14; (( s+= $$cow ))") }
+
+test "prop_checkArithmeticDeref3" { check_finds_nothing("checkArithmeticDeref", "cow=1/40; (( s+= $${cow%%/*} ))") }
+
+test "prop_checkArithmeticDeref4" { check_finds_nothing("checkArithmeticDeref", "(( ! $$? ))") }
+
+test "prop_checkArithmeticDeref5" { check_finds_nothing("checkArithmeticDeref", "(($$1))") }
+
+test "prop_checkArithmeticDeref6" { check_finds("checkArithmeticDeref", "(( a[$$i] ))") }
+
+test "prop_checkArithmeticDeref7" { check_finds_nothing("checkArithmeticDeref", "(( 10#$$n ))") }
+
+test "prop_checkArithmeticDeref8" { check_finds_nothing("checkArithmeticDeref", "let i=$$i+1") }
+
+test "prop_checkArithmeticDeref9" { check_finds_nothing("checkArithmeticDeref", "(( a[foo] ))") }
+
+test "prop_checkArithmeticDeref10" { check_finds_nothing("checkArithmeticDeref", "(( a[\\$$foo] ))") }
+
+test "prop_checkArithmeticDeref11" { check_finds("checkArithmeticDeref", "a[$$foo]=wee") }
+
+test "prop_checkArithmeticDeref11b" { check_finds_nothing("checkArithmeticDeref", "declare -A a; a[$$foo]=wee") }
+
+test "prop_checkArithmeticDeref12" { check_finds("checkArithmeticDeref", "for ((i=0; $$i < 3; i)); do true; done") }
+
+test "prop_checkArithmeticDeref13" { check_finds_nothing("checkArithmeticDeref", "(( $$$$ ))") }
+
+test "prop_checkArithmeticDeref14" { check_finds_nothing("checkArithmeticDeref", "(( $$! ))") }
+
+test "prop_checkArithmeticDeref15" { check_finds_nothing("checkArithmeticDeref", "(( $${!var} ))") }
+
+test "prop_checkArithmeticDeref16" { check_finds_nothing("checkArithmeticDeref", "(( $${x+1} + $${x=42} ))") }
+
+test "prop_checkArithmeticBadOctal1" { check_finds("checkArithmeticBadOctal", "(( 0192 ))") }
+
+test "prop_checkArithmeticBadOctal2" { check_finds_nothing("checkArithmeticBadOctal", "(( 0x192 ))") }
+
+test "prop_checkArithmeticBadOctal3" { check_finds_nothing("checkArithmeticBadOctal", "(( 1 ^ 0777 ))") }
+
+test "prop_checkUnnecessaryArithmeticExpansionIndex1" { check_finds("checkUnnecessaryArithmeticExpansionIndex", "a[$$((1+1))]=n") }
+
+test "prop_checkUnnecessaryArithmeticExpansionIndex2" { check_finds_nothing("checkUnnecessaryArithmeticExpansionIndex", "a[1+1]=n") }
+
+test "prop_checkUnnecessaryArithmeticExpansionIndex3" {
+    check_finds_nothing("checkUnnecessaryArithmeticExpansionIndex", "a[$$(echo $$((1+1)))]=n")
+}
+
+test "prop_checkUnnecessaryArithmeticExpansionIndex4" {
+    check_finds_nothing("checkUnnecessaryArithmeticExpansionIndex", "declare -A a; a[$$((1+1))]=val")
+}
+
+test "prop_checkUnnecessaryParens1" { check_finds("checkUnnecessaryParens", "echo $$(( ((1+1)) ))") }
+
+test "prop_checkUnnecessaryParens2" { check_finds("checkUnnecessaryParens", "x[((1+1))+1]=1") }
+
+test "prop_checkUnnecessaryParens3" { check_finds("checkUnnecessaryParens", "x[(1+1)]=1") }
+
+test "prop_checkUnnecessaryParens4" { check_finds("checkUnnecessaryParens", "$$(( (x) ))") }
+
+test "prop_checkUnnecessaryParens5" { check_finds("checkUnnecessaryParens", "(( (x) ))") }
+
+test "prop_checkUnnecessaryParens6" { check_finds_nothing("checkUnnecessaryParens", "x[(1+1)+1]=1") }
+
+test "prop_checkUnnecessaryParens7" { check_finds_nothing("checkUnnecessaryParens", "(( (1*1)+1 ))") }
+
+test "prop_checkUnnecessaryParens8" { check_finds_nothing("checkUnnecessaryParens", "(( (1)+1 ))") }

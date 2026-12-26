@@ -1,0 +1,47 @@
+/// Columns with and without tab stops.
+namespace limulus
+
+/// A finding with columns that count a tab as one character, given the lines of its
+/// file from `lines_of`. That's how ShellCheck's `json1` and `gcc` formats count.
+pub fn Finding.on_characters(f: Finding, lines: Vec<str>) -> Finding {
+    let out = f.clone()
+    out.start = realigned(f.start, lines)
+    out.end = realigned(f.end, lines)
+    if f.fix is .Some(fix) { out.fix = .Some(fix_on_characters(fix, lines)) }
+    out
+}
+
+pub fn fix_on_characters(fix: Fix, lines: Vec<str>) -> Fix {
+    let out: Vec<Replacement> = []
+    for r in fix.replacements {
+        let moved = r.clone()
+        moved.start = realigned(r.start, lines)
+        moved.end = realigned(r.end, lines)
+        out.push(moved)
+    }
+    Fix { replacements: out }
+}
+
+/// A place with tab stops every 8 columns as one without.
+priv fn realigned(at: Place, lines: Vec<str>) -> Place {
+    if at.line == 0 || at.line.to_u64() > lines.len() { return at }
+    let line = lines.get_view(at.line.to_u64() - 1)
+    let .Some(text) = line else { return at }
+    if !text.contains("\t") { return at }
+    let real: u32 = 0
+    let seen: u32 = 0
+    for c: u32 in text.chars() {
+        if at.column <= seen { break }
+        real += 1
+        seen += if c == '\t' { 8 - seen % 8 } else { 1 }
+    }
+    if at.column > seen { real += at.column - seen }
+    Place { line: at.line, column: real }
+}
+
+/// The lines of a text. A line end at the end doesn't start another line.
+pub fn lines_of(text: str) -> Vec<str> {
+    let out = [x.clone() for x in text.split("\n")]
+    if !out.is_empty() && out[out.len() - 1] == "" { out.truncate(out.len() - 1) }
+    out
+}

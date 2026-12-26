@@ -1,0 +1,64 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace formats
+
+test "prop_checkRequireDoubleBracket5" { check_fixed("require-double-brackets", "[ -x foo ]", "[[ -x foo ]]") }
+
+test "prop_checkRequireDoubleBracket6" { check_fixed("require-double-brackets", "[ -x foo ]]", "[[ -x foo ]]") }
+
+test "prop_overlap_contiguous" { check_overlap(at_start(10, 12, "foo", 1), at_start(12, 14, "bar", 2), false) }
+
+test "prop_overlap_adjacent_zerowidth" { check_overlap(at_start(3, 3, "foo", 1), at_start(3, 3, "bar", 2), false) }
+
+test "prop_overlap_enclosed" { check_overlap(at_start(3, 5, "foo", 1), at_start(1, 10, "bar", 2), true) }
+
+test "prop_overlap_partial" { check_overlap(at_start(1, 5, "foo", 1), at_start(3, 7, "bar", 2), true) }
+
+test "prop_doReplace1" { assert replaced_in(0, 0, "1234", "A") == "A1234" }
+
+test "prop_doReplace2" { assert replaced_in(1, 1, "1234", "A") == "A1234" }
+
+test "prop_doReplace3" { assert replaced_in(1, 2, "1234", "A") == "A234" }
+
+test "prop_doReplace4" { assert replaced_in(3, 3, "1234", "A") == "12A34" }
+
+test "prop_doReplace5" { assert replaced_in(4, 4, "1234", "A") == "123A4" }
+
+test "prop_doReplace6" { assert replaced_in(5, 5, "1234", "A") == "1234A" }
+
+test "prop_simpleFix1" { check_applied("hell world", [at_end(5, 5, "o", 1)], "hello world") }
+
+test "prop_anchorsLeft" {
+    check_applied("--><--", [at_start(4, 4, "foo", 1), at_start(4, 4, "bar", 2)], "-->foobar<--")
+}
+
+test "prop_anchorsRight" {
+    check_applied("--><--", [at_end(4, 4, "bar", 1), at_end(4, 4, "foo", 2)], "-->foobar<--")
+}
+
+test "prop_anchorsBoth1" {
+    check_applied("--><--", [at_start(4, 4, "bar", 2), at_end(4, 4, "foo", 1)], "-->foobar<--")
+}
+
+test "prop_anchorsBoth2" {
+    check_applied("--><--", [at_end(4, 4, "foo", 2), at_start(4, 4, "bar", 1)], "-->foobar<--")
+}
+
+test "prop_composeFixes1" {
+    check_applied("cd $$1", [at_start(4, 4, "\"", 10), at_end(6, 6, "\"", 10), at_end(6, 6, " || exit", 5)], "cd \"$$1\" || exit")
+}
+
+test "prop_composeFixes2" {
+    check_applied("`$$1`", [at_start(1, 2, "$$(", 5), at_end(4, 5, ")", 5), at_start(2, 2, "\"", 10), at_end(4, 4, "\"", 10)], "$$(\"$$1\")")
+}
+
+test "prop_composeFixes3" {
+    check_applied("xx", [at_start(1, 1, "(", 4), at_end(2, 2, ")", 3), at_start(2, 2, "[", 2), at_end(3, 3, "]", 1)], "(x)[x]")
+}
+
+test "prop_composeFixes4" {
+    check_applied("xx", [at_start(1, 1, "(", 4), at_start(2, 2, "[", 3), at_end(2, 2, ")", 2), at_end(3, 3, "]", 1)], "(x)[x]")
+}
+
+test "prop_composeFixes5" {
+    check_applied("`x`", [at_start(1, 2, "$$(", 2), at_end(3, 4, ")", 2), at_start(1, 1, "\"", 1), at_end(4, 4, "\"", 1)], "\"$$(x)\"")
+}

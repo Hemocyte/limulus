@@ -1,0 +1,87 @@
+# Where Limulus does something else than ShellCheck 0.12.0 on purpose. The scripts that compare
+# the two read this file: a difference is allowed when every pattern in `when` matches the
+# output of the program it's listed under. Anything else fails the comparison.
+
+[[difference]]
+id = "too-heavy"
+title = "ShellCheck runs out of memory or time on some large scripts"
+cause = """
+Its data flow analysis keeps every state of every variable and needs more than 9 GB for some
+scripts of a few hundred kB, such as the `configure` of FFmpeg, or more than 5 minutes. The comparison stops it there, and
+compares that script again with `--extended-analysis=false`."""
+evidence = "`/usr/bin/time -v shellcheck -o all configure` on that file. Limulus needs 130 MB."
+when.shellcheck = { exit = '^(-9|-1000)$', stdout = '^$' }
+when.limulus = { exit = '^[01]$' }
+
+[[difference]]
+id = "empty-return"
+title = "ShellCheck crashes on `return \"\"` and `exit \"\"`"
+cause = """
+`returnOrExit` in src/ShellCheck/Checks/Commands.hs reads the argument as a number when all its
+characters are digits, which is also true of an empty one. Limulus reports nothing for it."""
+evidence = "`shellcheck -s sh - <<< 'exit \"\"'` ends with `Prelude.read: no parse` and exit code 1."
+when.shellcheck = { stderr = 'Prelude\.read: no parse' }
+when.limulus = { exit = '^[01]$', stderr = '^$' }
+
+[[difference]]
+id = "name"
+title = "`--help`, `--version` and some errors name Limulus"
+cause = "Limulus is another program, so it uses its own name, version and website where ShellCheck's text would mislead."
+evidence = "`diff <(shellcheck --help) <(limulus --help)` has only the first line. With these texts replaced, the output must be the same."
+renames = [
+    ['(?m)^Usage: shellcheck \[', 'Usage: limulus ['],
+    [
+        '^ShellCheck - shell script analysis tool\nversion: 0\.12\.0\n(license: .*\n)website: https://www\.shellcheck\.net\n$',
+        'Limulus - shell script analysis tool, a port of ShellCheck\nversion: {version}\n\1website: https://github.com/mschieller/limulus\n',
+    ],
+    ['see `shellcheck --list-optional`', 'see `limulus --list-optional`'],
+]
+
+[[difference]]
+id = "empty-number"
+title = "ShellCheck crashes on `--wiki-link-count ''` and `--exclude SC`"
+cause = "`parseNum` in shellcheck.hs reads text as a number when all its characters are digits, which is also true of empty text. Limulus says that the number is invalid."
+evidence = "`shellcheck -W '' x` ends with `Prelude.read: no parse` and exit code 1."
+when.shellcheck = { exit = '^1$', stderr = 'Prelude\.read: no parse' }
+when.limulus = { exit = '^3$', stdout = '^$', stderr = '^Invalid number: \n$' }
+
+[[difference]]
+id = "file-list-crash"
+title = "ShellCheck crashes on lists of files that aren't UTF-8 or that it reads twice"
+cause = """
+`readFilesFrom` in shellcheck.hs doesn't catch errors that come up after opening the file.
+Limulus replaces what isn't UTF-8, as in scripts, and says that standard input can't be read twice."""
+evidence = "`shellcheck --files-from - --files-from - < list` ends with a call stack and exit code 1."
+when.shellcheck = { exit = '^1$', stderr = '^shellcheck: [^\n]*: hGetContents: (invalid argument \(cannot decode byte sequence|illegal operation \(handle is semi-closed)' }
+when.limulus = { exit = '^2$' }
+
+[[difference]]
+id = "nested-too-deeply"
+title = "Limulus has a limit on nesting"
+cause = """
+The parser and the checks call themselves for each level, so the limit keeps them within the
+stack. It's 620 levels, where a command substitution counts twice, and a tree of 2500 levels, where
+each `&&` in a list counts. Limulus then reports that and nothing else."""
+evidence = "For 350 command substitutions inside each other, ShellCheck reports each. With 20,000 it needs more than 3 GB."
+when.shellcheck = { exit = '^[01]$|^-9$|^-1000$' }
+when.limulus = { exit = '^1$', stdout = 'This is nested too deeply for Limulus, so it can.{1,6}t check the script\.' }
+
+[[difference]]
+id = "too-long-to-parse"
+title = "Limulus has a limit on the time for parsing"
+cause = """
+Nested `$((` can each be arithmetic or a command substitution with a subshell, and both programs try
+one after the other, on every level. Limulus stops after 2,000,000 steps and 50 more for each character."""
+evidence = "With 17 levels of `$((` that close as `) )`, Limulus still gives the same findings as ShellCheck. ShellCheck takes 6 s for 13 levels and 57 s for 15, so it would need more than the 5 minutes of the comparison for the 18 that Limulus stops at."
+when.shellcheck = { exit = '^[01]$|^-9$|^-1000$' }
+when.limulus = { exit = '^1$', stdout = 'This script takes too long to parse, so Limulus can.{1,6}t check it\.' }
+
+[[difference]]
+id = "half-surrogate"
+title = "ShellCheck can't print half of a surrogate pair"
+cause = """
+`decodeString` in shellcheck.hs turns the bytes ED A0 80 to ED BF BF into characters that UTF-8 doesn't
+allow, and writing the line that has them fails. Limulus reads them as U+FFFD."""
+evidence = "`printf 'echo \\xed\\xa0\\x80 $1' | shellcheck -s sh -` ends with `cannot encode character '\\55296'`."
+when.shellcheck = { stderr = "commitBuffer: invalid argument \\(cannot encode character '\\\\5[5-7]\\d{3}'\\)" }
+when.limulus = { exit = '^[01]$', stdout = '\xef\xbf\xbd' }

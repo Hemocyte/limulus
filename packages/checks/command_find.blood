@@ -1,0 +1,109 @@
+/// `find` and `xargs`.
+namespace checks
+
+priv fn is_exec(name: str) -> bool { shell.one_of(name, ["-exec", "-execdir", "-ok", "-okdir"]) }
+
+pub fn check_find_name_glob(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let words = c.arguments()
+    for i in 1..words.len() {
+        let .Some(option) = s.tree.literal(words[i - 1]) else { continue }
+        if !shell.one_of(option, [
+            "-ilname", "-iname", "-ipath", "-iregex", "-iwholename", "-lname", "-name", "-path", "-regex", "-wholename",
+        ]) || !s.tree.is_glob(words[i]) {
+            continue
+        }
+        out.warn(words[i], 2061, "Quote the parameter to $option so the shell won't interpret it.")
+    }
+}
+
+pub fn check_find_exec_with_single_argument(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let words = c.arguments()
+    for i in 2..words.len() {
+        let name = s.tree.literal(words[i - 2]) ?? ""
+        let end = s.tree.literal(words[i]) ?? ""
+        if !is_exec(name) || (end != ";" && end != "+") { continue }
+        let code = s.tree.literal_or(words[i - 1], " ")
+        if code.contains(" ") || code.contains("|") || code.contains(";") {
+            out.warn(words[i - 2], 2150, "$name does not invoke a shell. Rewrite or use $name sh -c .. .")
+        }
+    }
+}
+
+pub fn check_injectable_find_sh(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    // How much of `-exec .. sh .. -c` came before.
+    let seen: u32 = 0
+    let ready = false
+    for word in c.arguments() {
+        let text = s.tree.only_literal(word)
+        if ready && text.contains("{}") {
+            out.warn(word, 2156, "Injecting filenames is fragile and insecure. Use parameters.")
+        }
+        ready = seen == 2 && text == "-c"
+        if seen == 1 && shell.one_of(text, ["sh", "bash", "dash", "ksh"]) { seen = 2 }
+        if seen == 0 && is_exec(text) { seen = 1 }
+    }
+}
+
+pub fn check_find_action_precedence(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let words = [s.tree.literal(w) ?? "" for w in c.arguments()]
+    for i in 5..words.len() {
+        if is_name_test(words[i - 5]) && (words[i - 3] == "-o" || words[i - 3] == "-or") && is_name_test(words[i - 2])
+            && shell.one_of(words[i], [
+                "-exec", "-execdir", "-delete", "-print", "-print0", "-fls", "-fprint", "-fprint0", "-fprintf", "-ls",
+                "-ok", "-okdir", "-printf",
+            ])
+        {
+            out.warn(c.arguments()[i], 2146, "This action ignores everything before the -o. Use \\( \\) to group.")
+            return
+        }
+    }
+}
+
+priv fn is_name_test(text: str) -> bool {
+    shell.one_of(text, ["-name", "-regex", "-iname", "-iregex", "-wholename", "-iwholename"])
+}
+
+pub fn check_find_without_path(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    if shell.has(c.flags(s), "help") { return }
+    // `find` takes flags before and after the path, and other arguments that aren't the
+    // path. This assumes that the flags before it are single characters of GNU's and
+    // macOS's `find`.
+    let words = c.arguments()
+    for i in 0..words.len() {
+        let text = s.tree.literal_or(words[i], "___")
+        if text == "-files0-from" {
+            if i + 1 < words.len() { return }
+            break
+        }
+        if !text.starts_with("-") { return }
+        let leading = true
+        let length: u64 = 0
+        for ch: u32 in text.chars() {
+            length += 1
+            if !"-EHLPXdfsxO0123456789".contains(std.text.from_scalar(ch)) { leading = false }
+        }
+        if !leading && length > 2 { break }
+    }
+    out.info(c.words[0], 2185, "Some finds don't have a default path. Specify '.' explicitly.")
+}
+
+pub fn check_find_redirections(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let .Some(around) = s.closest_command(c.id) else { return }
+    let .Redirected { redirections, command } = s.kind(around) else { return }
+    let .SimpleCommand { words, .. } = s.kind(command) else { return }
+    if redirections.is_empty() || words.len() < 2 { return }
+    // This assumes that ids are in order, which is mostly but not always true.
+    let first = redirections[0]
+    for r in redirections { if r.index < first.index { first = r } }
+    if words.any({ w => w.index > first.index }) {
+        out.warn(first, 2227, "Redirection applies to the find command itself. Rewrite to work per action (or move to end).")
+    }
+}
+
+pub fn check_xargs_dashi(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    for o in s.tree.bsd_opts("0oprtxadR:S:J:L:l:n:P:s:e:E:i:I:", c.arguments()) ?? [] {
+        if o.name != "i" { continue }
+        out.info(o.flag, 2267, "GNU xargs -i is deprecated in favor of -I{}")
+        return
+    }
+}

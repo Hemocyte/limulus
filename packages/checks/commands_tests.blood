@@ -1,0 +1,210 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkFindExec1" { check_finds("checkFindExec", "find / -name '*.php' -exec rm {};") }
+
+test "prop_checkFindExec2" { check_finds("checkFindExec", "find / -exec touch {} && ls {} \\;") }
+
+test "prop_checkFindExec3" { check_finds("checkFindExec", "find / -execdir cat {} | grep lol +") }
+
+test "prop_checkFindExec4" { check_finds_nothing("checkFindExec", "find / -name '*.php' -exec foo {} +") }
+
+test "prop_checkFindExec5" { check_finds_nothing("checkFindExec", "find / -execdir bash -c 'a && b' \\;") }
+
+test "prop_checkFindExec6" { check_finds("checkFindExec", "find / -type d -execdir rm *.jpg \\;") }
+
+test "prop_checkLonelyDotDash1" { check_finds("checkLonelyDotDash", "./ file") }
+
+test "prop_checkLonelyDotDash2" { check_finds_nothing("checkLonelyDotDash", "./file") }
+
+test "prop_checkSpuriousExec1" { check_finds("checkSpuriousExec", "exec foo; true") }
+
+test "prop_checkSpuriousExec2" { check_finds("checkSpuriousExec", "if a; then exec b; exec c; fi") }
+
+test "prop_checkSpuriousExec3" { check_finds_nothing("checkSpuriousExec", "echo cow; exec foo") }
+
+test "prop_checkSpuriousExec4" { check_finds_nothing("checkSpuriousExec", "if a; then exec b; fi") }
+
+test "prop_checkSpuriousExec5" { check_finds_nothing("checkSpuriousExec", "exec > file; cmd") }
+
+test "prop_checkSpuriousExec6" { check_finds("checkSpuriousExec", "exec foo > file; cmd") }
+
+test "prop_checkSpuriousExec7" { check_finds_nothing("checkSpuriousExec", "exec file; echo failed; exit 3") }
+
+test "prop_checkSpuriousExec8" { check_finds_nothing("checkSpuriousExec", "exec {origout}>&1- >tmp.log 2>&1; bar") }
+
+test "prop_checkSpuriousExec9" { check_finds("checkSpuriousExec", "for file in rc.d/*; do exec \"$$file\"; done") }
+
+test "prop_checkSpuriousExec10" {
+    check_finds_nothing("checkSpuriousExec", "exec file; r=$$?; printf >&2 'failed\n'; return $$r")
+}
+
+test "prop_checkSpuriousExec11" { check_finds_nothing("checkSpuriousExec", "exec file; :") }
+
+test "prop_checkSpuriousExec12" {
+    check_finds_nothing("checkSpuriousExec", "#!/bin/bash\nshopt -s execfail; exec foo; exec bar; echo 'Error'; exit 1;")
+}
+
+test "prop_checkSpuriousExec13" {
+    check_finds("checkSpuriousExec", "#!/bin/dash\nshopt -s execfail; exec foo; exec bar; echo 'Error'; exit 1;")
+}
+
+test "prop_checkGlobsAsOptions1" { check_finds("checkGlobsAsOptions", "rm *.txt") }
+
+test "prop_checkGlobsAsOptions2" { check_finds("checkGlobsAsOptions", "ls ??.*") }
+
+test "prop_checkGlobsAsOptions3" { check_finds_nothing("checkGlobsAsOptions", "rm -- *.txt") }
+
+test "prop_checkGlobsAsOptions4" { check_finds_nothing("checkGlobsAsOptions", "*.txt") }
+
+test "prop_checkGlobsAsOptions5" { check_finds_nothing("checkGlobsAsOptions", "echo 'Files:' *.txt") }
+
+test "prop_checkGlobsAsOptions6" { check_finds_nothing("checkGlobsAsOptions", "printf '%s\\n' *") }
+
+test "prop_checkGlobsAsOptions7" { check_finds_nothing("checkGlobsAsOptions", "set -f; ls *") }
+
+test "prop_checkGlobsAsOptions8" { check_finds_nothing("checkGlobsAsOptions", "set -o noglob\nrm *") }
+
+test "prop_checkCdAndBack1" { check_finds("checkCdAndBack", "for f in *; do cd $$f; git pull; cd ..; done") }
+
+test "prop_checkCdAndBack2" {
+    check_finds_nothing("checkCdAndBack", "for f in *; do cd $$f || continue; git pull; cd ..; done")
+}
+
+test "prop_checkCdAndBack3" { check_finds_nothing("checkCdAndBack", "while [[ $$PWD != / ]]; do cd ..; done") }
+
+test "prop_checkCdAndBack4" { check_finds("checkCdAndBack", "cd $$tmp; foo; cd -") }
+
+test "prop_checkCdAndBack5" { check_finds_nothing("checkCdAndBack", "cd ..; foo; cd ..") }
+
+test "prop_checkCdAndBack6" {
+    check_finds("checkCdAndBack", "for dir in */; do cd \"$$dir\"; some_cmd; cd ..; done")
+}
+
+test "prop_checkCdAndBack7" {
+    check_finds_nothing("checkCdAndBack", "set -e; for dir in */; do cd \"$$dir\"; some_cmd; cd ..; done")
+}
+
+test "prop_checkCdAndBack8" {
+    check_finds_nothing("checkCdAndBack", "cd tmp\nfoo\n# shellcheck disable=SC2103\ncd ..\n")
+}
+
+test "prop_checkReadWithoutR1" { check_finds("checkReadWithoutR", "read -a foo") }
+
+test "prop_checkReadWithoutR2" { check_finds_nothing("checkReadWithoutR", "read -ar foo") }
+
+test "prop_checkReadWithoutR3" { check_finds_nothing("checkReadWithoutR", "read -t 0") }
+
+test "prop_checkReadWithoutR4" { check_finds_nothing("checkReadWithoutR", "read -t 0 && read --d '' -r bar") }
+
+test "prop_checkReadWithoutR5" { check_finds_nothing("checkReadWithoutR", "read -t 0 foo < file.txt") }
+
+test "prop_checkReadWithoutR6" { check_finds_nothing("checkReadWithoutR", "read -u 3 -t 0") }
+
+test "prop_checkCpLegacyR1" { check_finds("checkCpLegacyR", "cp -r foo bar") }
+
+test "prop_checkCpLegacyR2" { check_finds_nothing("checkCpLegacyR", "cp -R foo bar") }
+
+test "prop_checkUncheckedCd1" { check_finds("checkUncheckedCdPushdPopd", "cd ~/src; rm -r foo") }
+
+test "prop_checkUncheckedCd2" { check_finds_nothing("checkUncheckedCdPushdPopd", "cd ~/src || exit; rm -r foo") }
+
+test "prop_checkUncheckedCd3" { check_finds_nothing("checkUncheckedCdPushdPopd", "set -e; cd ~/src; rm -r foo") }
+
+test "prop_checkUncheckedCd4" { check_finds_nothing("checkUncheckedCdPushdPopd", "if cd foo; then rm foo; fi") }
+
+test "prop_checkUncheckedCd5" { check_finds("checkUncheckedCdPushdPopd", "if true; then cd foo; fi") }
+
+test "prop_checkUncheckedCd6" { check_finds_nothing("checkUncheckedCdPushdPopd", "cd ..") }
+
+test "prop_checkUncheckedCd7" { check_finds_nothing("checkUncheckedCdPushdPopd", "#!/bin/bash -e\ncd foo\nrm bar") }
+
+test "prop_checkUncheckedCd8" { check_finds_nothing("checkUncheckedCdPushdPopd", "set -o errexit; cd foo; rm bar") }
+
+test "prop_checkUncheckedCd9" { check_finds("checkUncheckedCdPushdPopd", "builtin cd ~/src; rm -r foo") }
+
+test "prop_checkUncheckedPushd1" { check_finds("checkUncheckedCdPushdPopd", "pushd ~/src; rm -r foo") }
+
+test "prop_checkUncheckedPushd2" { check_finds_nothing("checkUncheckedCdPushdPopd", "pushd ~/src || exit; rm -r foo") }
+
+test "prop_checkUncheckedPushd3" { check_finds_nothing("checkUncheckedCdPushdPopd", "set -e; pushd ~/src; rm -r foo") }
+
+test "prop_checkUncheckedPushd4" { check_finds_nothing("checkUncheckedCdPushdPopd", "if pushd foo; then rm foo; fi") }
+
+test "prop_checkUncheckedPushd5" { check_finds("checkUncheckedCdPushdPopd", "if true; then pushd foo; fi") }
+
+test "prop_checkUncheckedPushd6" { check_finds_nothing("checkUncheckedCdPushdPopd", "pushd ..") }
+
+test "prop_checkUncheckedPushd7" { check_finds_nothing("checkUncheckedCdPushdPopd", "#!/bin/bash -e\npushd foo\nrm bar") }
+
+test "prop_checkUncheckedPushd8" { check_finds_nothing("checkUncheckedCdPushdPopd", "set -o errexit; pushd foo; rm bar") }
+
+test "prop_checkUncheckedPushd9" { check_finds_nothing("checkUncheckedCdPushdPopd", "pushd -n foo") }
+
+test "prop_checkUncheckedPopd1" { check_finds("checkUncheckedCdPushdPopd", "popd; rm -r foo") }
+
+test "prop_checkUncheckedPopd2" { check_finds_nothing("checkUncheckedCdPushdPopd", "popd || exit; rm -r foo") }
+
+test "prop_checkUncheckedPopd3" { check_finds_nothing("checkUncheckedCdPushdPopd", "set -e; popd; rm -r foo") }
+
+test "prop_checkUncheckedPopd4" { check_finds_nothing("checkUncheckedCdPushdPopd", "if popd; then rm foo; fi") }
+
+test "prop_checkUncheckedPopd5" { check_finds("checkUncheckedCdPushdPopd", "if true; then popd; fi") }
+
+test "prop_checkUncheckedPopd6" { check_finds("checkUncheckedCdPushdPopd", "popd") }
+
+test "prop_checkUncheckedPopd7" { check_finds_nothing("checkUncheckedCdPushdPopd", "#!/bin/bash -e\npopd\nrm bar") }
+
+test "prop_checkUncheckedPopd8" { check_finds_nothing("checkUncheckedCdPushdPopd", "set -o errexit; popd; rm bar") }
+
+test "prop_checkUncheckedPopd9" { check_finds_nothing("checkUncheckedCdPushdPopd", "popd -n foo") }
+
+test "prop_checkUncheckedPopd10" { check_finds_nothing("checkUncheckedCdPushdPopd", "cd ../..") }
+
+test "prop_checkUncheckedPopd11" { check_finds_nothing("checkUncheckedCdPushdPopd", "cd ../.././..") }
+
+test "prop_checkUncheckedPopd12" { check_finds_nothing("checkUncheckedCdPushdPopd", "cd /") }
+
+test "prop_checkUncheckedPopd13" { check_finds("checkUncheckedCdPushdPopd", "cd ../../.../..") }
+
+test "prop_checkUncheckedCdInFunction1" {
+    check_finds_nothing("checkUncheckedCdPushdPopd", "#!/bin/bash\nfoo() {\n  cd /abc\n}")
+}
+
+test "prop_checkUncheckedCdInFunction2" { check_finds_nothing("checkUncheckedCdPushdPopd", "foo() { cd /abc; return; }") }
+
+test "prop_checkUncheckedCdInFunction3" { check_finds_nothing("checkUncheckedCdPushdPopd", "foo() { cd /abc; exit; }") }
+
+test "prop_checkUncheckedCdInFunction4" { check_finds("checkUncheckedCdPushdPopd", "foo() { cd /abc; return 0; }") }
+
+test "prop_checkUncheckedCdInFunction5" { check_finds("checkUncheckedCdPushdPopd", "foo() { cd /abc; return > output; }") }
+
+test "prop_checkUncheckedCdInFunction6" { check_finds("checkUncheckedCdPushdPopd", "foo() { cd /abc; return | cat; }") }
+
+test "prop_checkUncheckedCdInFunction7" { check_finds_nothing("checkUncheckedCdPushdPopd", "foo() { cd /abc; return $$?; }") }
+
+test "prop_checkUncheckedCdInFunction8" { check_finds_nothing("checkUncheckedCdPushdPopd", "foo() { cd /abc; exit $$?; }") }
+
+test "prop_checkTrailingBracket1" { check_finds("checkTrailingBracket", "if -z n ]]; then true; fi ") }
+
+test "prop_checkTrailingBracket2" { check_finds_nothing("checkTrailingBracket", "if [[ -z n ]]; then true; fi ") }
+
+test "prop_checkTrailingBracket3" { check_finds("checkTrailingBracket", "a || b ] && thing") }
+
+test "prop_checkTrailingBracket4" { check_finds_nothing("checkTrailingBracket", "run [ foo ]") }
+
+test "prop_checkTrailingBracket5" { check_finds_nothing("checkTrailingBracket", "run bar ']'") }
+
+test "prop_checkGlobAsCommand1" { check_finds("checkGlobAsCommand", "foo*") }
+
+test "prop_checkGlobAsCommand2" { check_finds("checkGlobAsCommand", "$$(var[i])") }
+
+test "prop_checkGlobAsCommand3" { check_finds_nothing("checkGlobAsCommand", "echo foo*") }
+
+test "prop_checkFlagAsCommand1" { check_finds("checkFlagAsCommand", "-e file") }
+
+test "prop_checkFlagAsCommand2" { check_finds("checkFlagAsCommand", "foo\n  --bar=baz") }
+
+test "prop_checkFlagAsCommand3" { check_finds_nothing("checkFlagAsCommand", "'--myexec--' args") }
+
+test "prop_checkFlagAsCommand4" { check_finds_nothing("checkFlagAsCommand", "var=cmd --arg") }

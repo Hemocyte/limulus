@@ -1,0 +1,128 @@
+/// The syntax of `${..}`, `$(..)` and backticks.
+namespace checks
+
+pub fn check_backticks(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Backticks(commands) = s.kind(id) else { return }
+    if commands.is_empty() { return }
+    out.with_fix(.Style, id, 2006, "Use $$(...) notation instead of legacy backticks `...`.", [
+        s.replace_start(id, 1, "$$("),
+        s.replace_end(id, 1, ")"),
+    ])
+}
+
+pub fn check_bad_parameter_substitution(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Parameter { content, .. } = s.kind(id) else { return }
+    let .Word(parts) = s.kind(content) else { return }
+    if parts.is_empty() { return }
+    // Whether it's only names of variables and expansions, with at least one of those.
+    let indirect = false
+    let other = false
+    for p in parts {
+        match s.kind(p) {
+            .CommandSubstitution(_) | .Backticks(_) | .Parameter { .. } | .DollarArithmetic { .. } => indirect = true
+            .Literal(text) => for c: u32 in text.chars() { if !shell.is_variable_char(c) { other = true } }
+            _ => other = true
+        }
+    }
+    if indirect && !other {
+        out.error(id, 2082, "To expand via indirection, use arrays, $${!name} or (for sh only) eval.")
+        return
+    }
+    let first = parts[0]
+    match s.kind(first) {
+        .Literal(text) if text != "" => {
+            let c = first_char(text)
+            if shell.is_variable_char(c) || shell.is_special_variable(c) { return }
+            let shown = shell.escape_for_message(std.text.from_scalar(c))
+            out.error(first, 2296, "Parameter expansions can't start with $shown. Double check syntax.")
+        }
+        .ParameterOperator(_) => ()
+        .DoubleQuoted(quoted) if quoted.len() == 1 && is_quoted_name(s, quoted[0]) => {
+            out.error(first, 2297, "Double quotes must be outside $${}: $${\"invalid\"} vs \"$${valid}\".")
+        }
+        .Parameter { braced, .. } => {
+            if s.tree.is_unmodified_parameter(first) {
+                let shown = if braced { "$${$${x}}" } else { "$${$$x}" }
+                out.error(first, 2298, "$shown is invalid. For expansion, use $${x}. For indirection, use arrays, $${!x} or (for sh) eval.")
+            } else {
+                out.error(first, 2299, "Parameter expansions can't be nested. Use temporary variables.")
+            }
+        }
+        _ => {
+            if s.tree.is_command_substitution(first) {
+                out.error(first, 2300, "Parameter expansion can't be applied to command substitutions. Use temporary variables.")
+            } else {
+                let name = if s.tree.is_quotes(first) { "quotes" } else { "syntax" }
+                out.error(first, 2301, "Parameter expansion starts with unexpected $name. Double check syntax.")
+            }
+        }
+    }
+}
+
+priv fn is_quoted_name(s: analysis.Script, id: shell.NodeId) -> bool {
+    let .Literal(text) = s.kind(id) else { return false }
+    if shell.is_variable_name(text) { return true }
+    let c = first_char(text)
+    text == std.text.from_scalar(c) && (shell.is_special_variable(c) || is_digit(c))
+}
+
+pub fn check_dollar_brackets(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    if s.kind(id) is .DollarBracket { .. } { out.style(id, 2007, "Use $$((..)) instead of deprecated $$[..]") }
+}
+
+pub fn check_spurious_expansion(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .SimpleCommand { words, .. } = s.kind(id) else { return }
+    if words.len() != 1 { return }
+    let .Word(parts) = s.kind(words[0]) else { return }
+    if parts.len() != 1 { return }
+    match s.kind(parts[0]) {
+        .CommandSubstitution(_) => {
+            out.warn(parts[0], 2091, "Remove surrounding $$() to avoid executing output (or use eval if intentional).")
+        }
+        .Backticks(_) => out.warn(parts[0], 2092, "Remove backticks to avoid executing output (or use eval if intentional).")
+        .DollarArithmetic { .. } => out.error(parts[0], 2084, "Remove '$$' or use '_=$$((expr))' to avoid executing output.")
+        _ => ()
+    }
+}
+
+/// Whether `$foo=bar` is probably meant as `foo=bar`, for which there's a better fix
+/// than quotes.
+priv fn is_meant_as_assignment(s: analysis.Script, id: shell.NodeId) -> bool {
+    let .Some(word) = s.parent(id) else { return false }
+    let .Word(parts) = s.kind(word) else { return false }
+    if parts.len() < 2 || parts[0] != id { return false }
+    if !(s.kind(parts[1]) is .Literal(text) && text.starts_with("=")) { return false }
+    let .Some(command) = s.parent(word) else { return false }
+    s.kind(command) is .SimpleCommand { words, .. } && !words.is_empty() && words[0] == word
+}
+
+pub fn check_variable_braces(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Parameter { braced, content } = s.kind(id) else { return }
+    if braced { return }
+    let name = shell.braced_reference(s.tree.simplified(content))
+    if shell.one_of(name, shell.data.UNBRACED_VARIABLES) || is_meant_as_assignment(s, id) { return }
+    out.with_fix(.Style, id, 2250, "Prefer putting braces around variable references even when not strictly required.", [
+        s.replace_start(id, 1, "$${"),
+        s.replace_end(id, 0, "}"),
+    ])
+}
+
+pub fn check_unsupported(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .Case { items, .. } => {
+            if items.any({ i => i.end is .Continue }) {
+                if !(s.dialect is .Bash) {
+                    out.error(id, 2127, "To use cases with ;;&, specify #!/usr/bin/env bash")
+                }
+            } else if items.any({ i => i.end is .FallThrough }) && !analysis.supports_arrays(s.dialect) {
+                out.error(id, 2127, "To use cases with ;&, specify #!/usr/bin/env bash or ksh")
+            }
+        }
+        .BraceSubstitution { .. } => {
+            if !analysis.supports_arrays(s.dialect) {
+                out.error(id, 2127, "To use $${ ..; } command expansion, specify #!/usr/bin/env bash or ksh")
+            }
+        }
+        _ => ()
+    }
+}

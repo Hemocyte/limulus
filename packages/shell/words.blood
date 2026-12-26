@@ -1,0 +1,534 @@
+/// Words: quoting, globs, brace expansion and literal text.
+namespace shell
+
+/// A word, up to white space or an operator.
+pub fn word(mut p: Parser) -> Option<NodeId> { word_but_not(mut p, AFTER_SEPARATOR) }
+
+priv const AFTER_SEPARATOR: [str; 5] = ["do", "done", "then", "fi", "esac"]
+
+pub fn pattern_word(mut p: Parser) -> Option<NodeId> { word_but_not(mut p, ["esac"]) }
+
+/// A word. If it's one of `keywords`, it's likely that a separator before it is missing.
+priv fn word_but_not(mut p: Parser, keywords: [str]) -> Option<NodeId> {
+    if no_part(p, p.peek(), "") { return p.refuse<NodeId>() }
+    let start = p.here()
+    let parts: Vec<NodeId> = if plain_word(mut p) is .Some(text) {
+        [p.node(start, .Literal(text))]
+    } else {
+        p.many1 { p => word_part(mut p, "") }?
+    }
+    let only = parts[0]
+    let lone = parts.len() == 1
+    let id = p.node(start, .Word(parts))
+    if lone && p.kind(only) is .Literal(text) && one_of(text, keywords) {
+        p.problem_at(start.at, .Warning, 1010,
+            "Use semicolon or linefeed before '$text' (or quote to make it literal).")
+    }
+    .Some(id)
+}
+
+/// A word that's one run of ordinary characters, as most are. It takes `word_part` a lot
+/// more to find that out. Does nothing if this is another kind of word.
+priv fn plain_word(mut p: Parser) -> Option<str> {
+    if p.peek() == 0xb4 { return .None }
+    let from = p.index
+    let length: u64 = 0
+    while plain(p.peek_at(length)) { length += 1 }
+    if length == 0 || !no_part(p, p.peek_at(length), "") { return .None }
+    p.end_run(from + length)
+    .Some(p.text(from, from + length))
+}
+
+/// A character that only `normal_literal` takes, unless it's in the set it ends at.
+priv fn plain(c: u32) -> bool {
+    if c >= 'a' && c <= 'z' { return true }
+    match c {
+        '[' | '{' | '}' | '|' | '&' | ';' | '<' | '>' | '(' | ')' | '\\' | ' ' | '\'' | '\t' | '\n' | '\r' => false
+        '"' | '$' | '`' | '?' | '*' | '@' | '!' | '+' | 0xa0 | END => false
+        _ => c < 128 || !(unicode_single_quote(c) || unicode_double_quote(c))
+    }
+}
+
+/// The alternatives of `word_part` that can start with a character, as bits.
+priv fn part_kinds(c: u32) -> u32 {
+    match c {
+        '\'' => 1 << 0
+        '"' => 1 << 1
+        '?' | '*' | '@' | '!' | '+' | '[' => 1 << 2
+        '$' => 1 << 3
+        '{' => 1 << 4 | 1 << 9
+        '`' | 0xb4 => 1 << 5
+        '<' | '>' => 1 << 6
+        '\\' => 1 << 8
+        '}' => 1 << 9
+        _ => if unicode_single_quote(c) || unicode_double_quote(c) { 1 << 7 } else if plain(c) { 1 << 8 } else { 0 }
+    }
+}
+
+/// Whether `word_part` only refuses this character, as it does after nearly every word.
+priv fn no_part(p: Parser, c: u32, end: str) -> bool {
+    part_kinds(c) == 0 && c != '(' && !among(c, end) && p.can_enter()
+}
+
+/// One part of a word that also ends at the characters in `end`.
+pub fn word_part(mut p: Parser, end: str) -> Option<NodeId> {
+    let c = p.peek()
+    let ends = among(c, end)
+    // An acute accent counts as a backtick at the start of a part.
+    if plain(c) && c != 0xb4 && !ends { return normal_literal(mut p, end) }
+    if no_part(p, c, end) { return p.refuse<NodeId>() }
+    if ends { p.not_followed_by { p => p.satisfy { _ => true } }? } else { p.refuse<()>() }
+    if c == '(' { p.problem(.Error, 1036, "'(' is invalid here. Did you forget to escape it?") }
+    p.nested { p =>
+        p.choice_among(10, part_kinds(c)) { p, i =>
+            match i {
+                0 => single_quoted(mut p)
+                1 => double_quoted(mut p)
+                2 => glob(mut p)
+                3 => dollar(mut p)
+                4 => p.attempt(brace_expansion)
+                5 => backticks(mut p, false)
+                6 => process_substitution(mut p)
+                7 => unicode_quote(mut p)
+                8 => normal_literal(mut p, end)
+                _ => literal_braces(mut p)
+            }
+        }
+    }
+}
+
+priv fn unicode_quote(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    let c = p.satisfy { c => unicode_single_quote(c) || unicode_double_quote(c) }?
+    let id = p.node(start, .Literal(std.text.from_scalar(c)))
+    p.problem_on(id, .Warning, 1110, "This is a unicode quote. Delete and retype it (or quote to make literal).")
+    .Some(id)
+}
+
+/// `{}`, or a brace that's part of a word.
+priv fn literal_braces(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    if p.token("{}") is .Some(_) { return .Some(p.node(start, .Literal("{}"))) }
+    let c = p.satisfy { c => c == '{' || c == '}' }?
+    let text = std.text.from_scalar(c)
+    p.problem_at(start.at, .Warning, 1083,
+        "This $text is literal. Check expression (missing ;/\\n?) or quote it.")
+    .Some(p.node(start, .Literal(text)))
+}
+
+pub fn normal_literal(mut p: Parser, end: str) -> Option<NodeId> {
+    let start = p.here()
+    let text = p.many1_text { p => literal_part(mut p, end) }?
+    .Some(p.node(start, .Literal(text)))
+}
+
+priv fn literal_part(mut p: Parser, end: str) -> Option<str> {
+    if p.peek() == '\\' { return escaped(mut p) }
+    p.take_while1 { c => plain(c) && !among(c, end) }
+}
+
+/// `\` and a character outside quotes.
+priv fn escaped(mut p: Parser) -> Option<str> {
+    p.called("escaped char") { p =>
+        let at = p.at
+        p.char('\\')?
+        let c = p.peek()
+        if almost_space(c) {
+            unicode_space(mut p)
+            trailing_spaces(mut p, at)
+            return .Some(" ")
+        }
+        if quotable_char(c) || among(c, "?*@!+[]{}.,~#") {
+            p.advance()
+            if c == ' ' { trailing_spaces(mut p, at) }
+            if c == '\n' {
+                // This warns if the next line is a comment that ends with a backslash.
+                let _ = p.attempt { p => p.ahead { p => .Some(spacing(mut p)) } }
+                return .Some("")
+            }
+            return .Some(std.text.from_scalar(c))
+        }
+        p.satisfy { _ => true }?
+        let text = std.text.from_scalar(c)
+        match c {
+            'n' => plain_escape(mut p, at, text, "line feed", "a quoted, literal line feed")
+            't' => plain_escape(mut p, at, text, "tab", "\"$$(printf '\\t')\"")
+            'r' => plain_escape(mut p, at, text, "carriage return", "\"$$(printf '\\r')\"")
+            _ => p.note_at(at, .Info, 1001, "This \\$text will be a regular '$text' in this context.")
+        }
+        .Some(text)
+    }
+}
+
+priv fn plain_escape(mut p: Parser, at: Position, text: str, name: str, instead: str) {
+    p.note_at(at, .Warning, 1012, "\\$text is just literal '$text' here. For $name, use $instead instead.")
+}
+
+priv fn trailing_spaces(mut p: Parser, at: Position) {
+    let _ = p.attempt { p =>
+        p.ahead { p =>
+            line_whitespaces(mut p)
+            linefeed_or_end(mut p)?
+            p.problem_at(at, .Error, 1101,
+                "Delete trailing spaces after \\ to break line (or use quotes for literal space).")
+            .Some(())
+        }
+    }
+}
+
+pub fn linefeed_or_end(mut p: Parser) -> Option<()> {
+    p.choice(2) { p, i => if i == 0 { linefeed(mut p) } else { p.eof() } }
+}
+
+// Quotes
+
+pub fn single_quoted(mut p: Parser) -> Option<NodeId> {
+    p.called("single quoted string") { p =>
+        let start = p.here()
+        p.char('\'')?
+        let from = p.index
+        p.skip_many(single_quoted_part)?
+        let text = p.text(from, p.index)
+        let end = p.at
+        if p.char('\'') is .None { return p.fail<NodeId>("Expected end of single quoted string") }
+        let next = p.peek()
+        if suspect_after_quote(next) || next == '\'' {
+            let last = if p.index - 1 > from { p.chars[p.index - 2] } else { END }
+            if unicode.is_letter(next) && last != END && unicode.is_letter(last) {
+                p.problem_at(end, .Warning, 1011, "This apostrophe terminated the single quoted string!")
+            } else if text.contains("\n") && !text.starts_with("\n") {
+                forgotten_quote(mut p, start.at, end, "single quoted string")
+            }
+        } else {
+            p.refuse<()>()
+        }
+        .Some(p.node(start, .SingleQuoted(text)))
+    }
+}
+
+pub fn single_quoted_part(mut p: Parser) -> Option<()> {
+    let at = p.at
+    let c = p.peek()
+    if c == '\\' {
+        p.advance()
+        if p.at_end() {
+            p.refuse<()>()
+            return .None
+        }
+        if p.peek() == '\'' {
+            p.problem_at(at, .Info, 1003, "Want to escape a single quote? echo 'This is how it'\\''s done'.")
+        }
+        return .Some(())
+    }
+    if unicode_single_quote(c) {
+        p.advance()
+        p.problem_at(at, .Warning, 1112,
+            "This is a unicode quote. Delete and retype it (or ignore/doublequote for literal).")
+        return .Some(())
+    }
+    let found = p.skip_while { c => c != '\'' && c != '\\' && !unicode_single_quote(c) }
+    if found { .Some(()) } else { .None }
+}
+
+priv fn forgotten_quote(mut p: Parser, start: Position, end: Position, name: str) {
+    p.problem_at(start, .Warning, 1078, "Did you forget to close this $name?")
+    p.problem_at(end, .Info, 1079, "This is actually an end quote, but due to next char it looks suspect.")
+}
+
+pub fn double_quoted(mut p: Parser) -> Option<NodeId> {
+    p.called("double quoted string") { p =>
+        let start = p.here()
+        p.char('"')?
+        let parts = p.many(double_quoted_part)?
+        let end = p.at
+        if p.char('"') is .None { return p.fail<NodeId>("Expected end of double quoted string") }
+        let first = parts.get_cloned(0)
+        let lines = false
+        for part in parts {
+            if p.kind(part) is .Literal(text) && text.contains("\n") { lines = true }
+        }
+        let id = p.node(start, .DoubleQuoted(parts))
+        let next = p.peek()
+        if suspect_after_quote(next) || next == '$' || next == '"' {
+            if first is .Some(f) && p.kind(f) is .Literal(text) && text.starts_with("\n") { lines = false }
+            if lines { forgotten_quote(mut p, start.at, end, "double quoted string") }
+        } else {
+            p.refuse<()>()
+        }
+        .Some(id)
+    }
+}
+
+pub fn double_quoted_part(mut p: Parser) -> Option<NodeId> {
+    let c = p.peek()
+    if c == '$' { return p.nested(quoted_dollar) }
+    if c == '`' { return p.nested { p => backticks(mut p, true) } }
+    let start = p.here()
+    if unicode_double_quote(c) {
+        p.advance()
+        let id = p.node(start, .Literal(std.text.from_scalar(c)))
+        p.problem_at(start.at, .Warning, 1111,
+            "This is a unicode quote. Delete and retype it (or ignore/singlequote for literal).")
+        return .Some(id)
+    }
+    let text = p.many1_text { p =>
+        if p.peek() == '\\' { return escaped_in(mut p, "\\\"$$`") }
+        p.take_while1 { c => !(c == '\\' || c == '"' || c == '$' || c == '`' || unicode_double_quote(c)) }
+    }?
+    .Some(p.node(start, .Literal(text)))
+}
+
+/// `\` where it only escapes line ends and the characters in `special`.
+pub fn escaped_in(mut p: Parser, special: str) -> Option<str> {
+    p.char('\\')?
+    if p.optional(linefeed)? is .Some(_) { return .Some("") }
+    let c = p.satisfy { _ => true }?
+    let text = std.text.from_scalar(c)
+    .Some(if among(c, special) { text } else { "\\$text" })
+}
+
+// Text that ends at given characters, with its escapes left in
+
+priv fn generic_escaped(mut p: Parser) -> Option<str> {
+    p.char('\\')?
+    let c = p.satisfy { _ => true }?
+    let text = std.text.from_scalar(c)
+    .Some(if c == '\n' { "" } else { "\\$text" })
+}
+
+pub fn any_text(mut p: Parser) -> Option<str> {
+    let c = p.satisfy { _ => true }?
+    .Some(std.text.from_scalar(c))
+}
+
+pub fn generic_literal(mut p: Parser, ends: str) -> Option<str> {
+    let out = ""
+    p.skip_many { p =>
+        if p.peek() == '\\' {
+            out.push(generic_escaped(mut p)?)
+        } else {
+            out.push(p.take_while1 { c => c != '\\' && !among(c, ends) }?)
+        }
+        .Some(())
+    }?
+    .Some(out)
+}
+
+/// One character of such a text, appended to `out`.
+pub fn generic_character(mut p: Parser, mut out: str) -> Option<()> {
+    if p.peek() == '\\' {
+        out.push(generic_escaped(mut p)?)
+    } else {
+        std.text.push_scalar(mut out, p.satisfy { _ => true }?)
+    }
+    .Some(())
+}
+
+// Globs
+
+pub fn extglob_start(c: u32) -> bool { c == '?' || c == '*' || c == '@' || c == '!' || c == '+' }
+
+priv fn glob(mut p: Parser) -> Option<NodeId> {
+    let able: u32 = match p.peek() {
+        '*' | '?' => 0b1011
+        '[' => 0b1100
+        _ => 0b1001
+    }
+    p.choice_among(4, able) { p, i =>
+        let start = p.here()
+        match i {
+            0 => extglob(mut p)
+            1 => {
+                let c = p.satisfy { c => c == '*' || c == '?' }?
+                .Some(p.node(start, .Glob(std.text.from_scalar(c))))
+            }
+            2 => p.attempt(glob_class)
+            _ => {
+                let c = p.satisfy { c => extglob_start(c) || c == '[' }?
+                .Some(p.node(start, .Literal(std.text.from_scalar(c))))
+            }
+        }
+    }
+}
+
+priv fn glob_class(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    p.char('[')?
+    let out = "["
+    let from = p.index
+    let _ = p.optional { p => p.satisfy { c => c == '!' || c == '^' } }?
+    out.push(p.text(from, p.index))
+    let bracket = p.optional { p => p.char(']') }? is .Some(_)
+    if bracket { out.push("]") }
+    let parts = p.many { p =>
+        p.choice(3) { p, i =>
+            match i {
+                0 => named_class(mut p)
+                1 => literal_part(mut p, "]")
+                _ => {
+                    let c = p.satisfy { c => c == '[' || extglob_start(c) }?
+                    .Some(std.text.from_scalar(c))
+                }
+            }
+        }
+    }?
+    if !bracket && parts.is_empty() { return p.zero<NodeId>() }
+    p.char(']')?
+    for part in parts { out.push(part) }
+    out.push("]")
+    .Some(p.node(start, .Glob(out)))
+}
+
+/// `[:alpha:]`
+priv fn named_class(mut p: Parser) -> Option<str> {
+    p.token("[:")?
+    let name = p.take_while1(unicode.is_letter)?
+    p.string(":]")?
+    .Some("[:$name:]")
+}
+
+pub fn extglob(mut p: Parser) -> Option<NodeId> {
+    p.called("extglob") { p =>
+        let start = p.here()
+        let c = p.attempt { p =>
+            let c = p.satisfy(extglob_start)?
+            p.char('(')?
+            .Some(c)
+        }?
+        let alternatives = extglob_parts(mut p)?
+        p.char(')')?
+        .Some(p.node(start, .Extglob { op: std.text.from_scalar(c), alternatives }))
+    }
+}
+
+/// Alternatives between `|`. There's always one, since it may be empty.
+priv fn extglob_parts(mut p: Parser) -> Option<Vec<NodeId>> { p.sep_by1(extglob_part, { p => p.char('|') }) }
+
+priv fn extglob_part(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    let parts = p.many { p =>
+        p.choice(4) { p, i =>
+            let start = p.here()
+            let from = p.index
+            match i {
+                0 => p.nested(extglob_group)
+                1 => word_part(mut p, "")
+                2 => {
+                    p.many1(whitespace)?
+                    .Some(p.node(start, .Literal(spaces(p, from, p.index))))
+                }
+                _ => {
+                    let text = p.take_while1 { c => among(c, "<>#;&") }?
+                    .Some(p.node(start, .Literal(text)))
+                }
+            }
+        }
+    }?
+    .Some(p.node(start, .Word(parts)))
+}
+
+priv fn extglob_group(mut p: Parser) -> Option<NodeId> {
+    p.char('(')?
+    let start = p.here()
+    let alternatives = extglob_parts(mut p)?
+    let id = p.node(start, .Extglob { op: "", alternatives })
+    p.char(')')?
+    .Some(id)
+}
+
+/// White space as ShellCheck keeps it, with an ordinary space for a Unicode one.
+priv fn spaces(p: Parser, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to {
+        let c = p.chars[i]
+        std.text.push_scalar(mut out, if almost_space(c) { ' ' } else { c })
+    }
+    out
+}
+
+// Brace expansion
+
+/// `{a,b}` or `{1..3}`.
+pub fn brace_expansion(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    p.char('{')?
+    let items = p.sep_by1(brace_item, { p => p.char(',') })?
+    if items.len() < 2 && !only_literal(p.tree.nodes, items[0]).contains("..") { return p.zero<NodeId>() }
+    p.char('}')?
+    .Some(p.node(start, .BraceExpansion(items)))
+}
+
+priv fn brace_item(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    let parts = p.many { p =>
+        p.choice(5) { p, i =>
+            match i {
+                0 => p.nested(brace_expansion)
+                1 => p.nested(dollar_expression)
+                2 => single_quoted(mut p)
+                3 => p.nested(double_quoted)
+                _ => {
+                    let from = p.here()
+                    let text = ""
+                    p.until1({ p => generic_character(mut p, mut text) }, { p =>
+                        if among(p.peek(), "{}\"$$',") {
+                            p.advance()
+                            return .Some(())
+                        }
+                        whitespace(mut p)
+                    })?
+                    .Some(p.node(from, .Literal(text)))
+                }
+            }
+        }
+    }?
+    .Some(p.node(start, .Word(parts)))
+}
+
+// Array indices
+
+/// `[..]` after a variable name, not yet known to be arithmetic or a string.
+pub fn array_index(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    p.char('[')?
+    let input = p.raw(index_words)?
+    p.char(']')?
+    p.indexed = true
+    .Some(p.node(start, .RawIndex(input)))
+}
+
+pub fn index_words(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    let parts = p.many { p =>
+        p.choice(3) { p, i =>
+            let start = p.here()
+            match i {
+                0 => word_part(mut p, "]")
+                1 => {
+                    let text = spacing_text(mut p)
+                    if text == "" { return p.fail<NodeId>("Expected whitespace") }
+                    .Some(p.node(start, .Literal(text)))
+                }
+                _ => {
+                    let text = p.take_while1(quotable_char)?
+                    .Some(p.node(start, .Literal(text)))
+                }
+            }
+        }
+    }?
+    .Some(p.node(start, .Word(parts)))
+}
+
+/// `spacing`, keeping what counts as spaces.
+priv fn spacing_text(mut p: Parser) -> str {
+    let from = p.index
+    let _ = spacing(mut p)
+    let out = ""
+    for i in from..p.index {
+        let c = p.chars[i]
+        if c == '#' { break }
+        if c == ' ' || c == '\t' { std.text.push_scalar(mut out, c) }
+        if almost_space(c) { out.push(" ") }
+    }
+    out
+}

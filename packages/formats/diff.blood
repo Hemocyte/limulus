@@ -1,0 +1,265 @@
+/// The `diff` format: the fixes as a patch.
+namespace formats
+
+@derive(Copy, Eq, Show)
+priv enum Side {
+    Both
+    Old
+    New
+}
+
+@derive(Eq, Show)
+priv struct Change {
+    side: Side
+    text: str
+}
+
+/// Changes next to each other, with some lines around them.
+priv struct Hunk {
+    changed: bool
+    changes: Vec<Change>
+}
+
+/// Lines around a change.
+priv const CONTEXT: u64 = 3
+
+pub fn Formatter.diff_problem(f: Formatter, text: str) -> str {
+    if f.color { "${colored(1, colored(31, text))}\n" } else { "$text\n" }
+}
+
+pub fn Formatter.diff(mut f: Formatter, result: Checked) -> Output {
+    if !result.findings.is_empty() { f.found = true }
+    let fixes: Vec<limulus.Fix> = []
+    for x in result.findings {
+        if x.fix is .Some(fix) { fixes.push(fix.clone()) }
+    }
+    let output = Output {}
+    for fix in fixes_by_file(merged(fixes)) {
+        let file = fix.replacements[0].file.clone()
+        let content: Result<str, str> = .Err("")
+        if result.contents.get_view(file) is .Some(c) { content = c.to_owned() }
+        match content {
+            .Ok(text) => {
+                output.out.push(f.patch(file, text, fix))
+                output.out.push("\n")
+                f.fixed = true
+            }
+            .Err(why) => output.err.push(f.diff_problem("$file: $why"))
+        }
+    }
+    output
+}
+
+/// One fix for each file, by name.
+priv fn fixes_by_file(fix: limulus.Fix) -> Vec<limulus.Fix> {
+    // Runs of replacements in one file.
+    let runs: Vec<limulus.Fix> = []
+    for r in fix.replacements {
+        if runs.is_empty() || runs[runs.len() - 1].replacements[0].file != r.file {
+            runs.push(limulus.Fix { replacements: [] })
+        }
+        let last = runs.len() - 1
+        runs[last].replacements.push(r.clone())
+    }
+    let out: Vec<limulus.Fix> = []
+    for run in runs {
+        let known = false
+        for other in mut out {
+            if other.replacements[0].file == run.replacements[0].file {
+                other = merged([run.clone(), other.clone()])
+                known = true
+            }
+        }
+        if !known { out.push(run.clone()) }
+    }
+    out.sort_by { a, b => std.text.cmp(a.replacements[0].file, b.replacements[0].file) }
+    out
+}
+
+pub fn Formatter.colored_line(f: Formatter, number: u32, text: str) -> str {
+    if f.color { colored(number, text) } else { text.clone() }
+}
+
+pub fn Formatter.patch(f: Formatter, file: str, text: str, fix: limulus.Fix) -> str {
+    let old = limulus.lines_of(text)
+    let hunks = grouped(differences(old, apply(fix, old)))
+    let to_the_end = !hunks.is_empty() && hunks[hunks.len() - 1].changed
+    let unfinished = to_the_end && text != "" && !text.ends_with("\n")
+    // An absolute path replaces the prefix, as Haskell's `</>` does.
+    let absolute = file.starts_with("/")
+    let out = "${f.colored_line(1, "--- ${if absolute { file.clone() } else { "a/$file" }}")}\n"
+    out.push("${f.colored_line(1, "+++ ${if absolute { file.clone() } else { "b/$file" }}")}\n")
+    let left: u64 = 1
+    let right: u64 = 1
+    for i in 0..hunks.len() {
+        let hunk: view Hunk = hunks[i]
+        let (old_lines, new_lines) = counted(hunk.changes)
+        if hunk.changed {
+            out.push("${f.colored_line(36, "@@ -$left,$old_lines +$right,$new_lines @@")}\n")
+            // The note about the missing line end goes after the last old line.
+            let last_old = hunk.changes.len()
+            if unfinished && i + 1 == hunks.len() {
+                for k in 0..hunk.changes.len() {
+                    if hunk.changes[k].side != Side.New { last_old = k }
+                }
+            }
+            for k in 0..hunk.changes.len() {
+                let c: view Change = hunk.changes[k]
+                match c.side {
+                    .Both => out.push(" ${c.text}\n")
+                    .Old => out.push("${f.colored_line(31, "-${c.text}")}\n")
+                    .New => out.push("${f.colored_line(32, "+${c.text}")}\n")
+                }
+                if k == last_old { out.push("\\ No newline at end of file\n") }
+            }
+        }
+        left += old_lines
+        right += new_lines
+    }
+    out
+}
+
+/// How many old and new lines there are.
+priv fn counted(changes: Vec<Change>) -> (u64, u64) {
+    (changes.count { c => c.side != Side.New }, changes.count { c => c.side != Side.Old })
+}
+
+/// Splits into what to show and what to leave out.
+priv fn grouped(changes: Vec<Change>) -> Vec<Hunk> {
+    let shown: Vec<bool> = Vec.filled(changes.len(), false)
+    for i in 0..changes.len() {
+        if changes[i].side == Side.Both { continue }
+        let from = if i > CONTEXT { i - CONTEXT } else { 0 }
+        for k in from..std.num.min(i + CONTEXT + 1, changes.len()) { shown[k] = true }
+    }
+    let out: Vec<Hunk> = []
+    for i in 0..changes.len() {
+        if out.is_empty() || out[out.len() - 1].changed != shown[i] { out.push(Hunk { changed: shown[i], changes: [] }) }
+        let last = out.len() - 1
+        out[last].changes.push(changes[i].clone())
+    }
+    out
+}
+
+/// The end of a shortest path so far: how many lines of each it used.
+@derive(Copy)
+priv struct End {
+    old: u64
+    new: u64
+}
+
+/// Which side the last step of each path took, one bit for each, since there can be many
+/// millions. A round is a number of steps, and its paths end on every other diagonal, each
+/// of which has the same difference between the lines used of both.
+priv struct Steps {
+    is_old: Vec<u64>
+}
+
+priv fn Steps.place(round: u64, diagonal: i64) -> u64 {
+    round * (round + 1) / 2 + ((diagonal + round.to_i64()) / 2).to_u64()
+}
+
+/// Makes room for a round.
+priv fn Steps.start(mut s: Steps, round: u64) {
+    let words = Steps.place(round, round.to_i64()) / 64 + 1
+    s.is_old.append_move(Vec.filled(words - s.is_old.len(), 0))
+}
+
+priv fn Steps.take_old(mut s: Steps, round: u64, e: End) {
+    let at = Steps.place(round, e.diagonal())
+    s.is_old[at / 64] |= 1u64 << (at % 64).to_u32()
+}
+
+priv fn Steps.took_old(s: Steps, round: u64, diagonal: i64) -> bool {
+    let at = Steps.place(round, diagonal)
+    (s.is_old[at / 64] >> (at % 64).to_u32()) & 1 == 1
+}
+
+priv fn End.diagonal(e: End) -> i64 { e.new.to_i64() - e.old.to_i64() }
+
+/// The differences by the algorithm of Haskell's Diff 2.0.1, which picks one of
+/// several shortest edits.
+priv fn differences(old_lines: Vec<str>, new_lines: Vec<str>) -> Vec<Change> {
+    // Equal lines get the same number, since comparing those is quicker.
+    let numbers: Map<str, u32> = Map.new()
+    let old = numbered(mut numbers, old_lines)
+    let new = numbered(mut numbers, new_lines)
+    let steps = Steps { is_old: [] }
+    let ends: Vec<End> = [past_equal(End { old: 0, new: 0 }, old, new)]
+    let round: u64 = 0
+    while !ends.any({ e => e.old == old.len() && e.new == new.len() }) {
+        round += 1
+        steps.start(round)
+        let next: Vec<End> = Vec.with_capacity(ends.len() + 1)
+        if ends[0].old < old.len() {
+            let first = End { old: ends[0].old + 1, new: ends[0].new }
+            steps.take_old(round, first)
+            next.push(past_equal(first, old, new))
+        }
+        for i in 0..ends.len() {
+            if ends[i].new >= new.len() { break }
+            let down = End { old: ends[i].old, new: ends[i].new + 1 }
+            if i + 1 < ends.len() {
+                if ends[i + 1].old >= old.len() {
+                    next.push(down)
+                    continue
+                }
+                if ends[i + 1].old + 1 > down.old {
+                    down = End { old: ends[i + 1].old + 1, new: ends[i + 1].new }
+                    steps.take_old(round, down)
+                }
+            }
+            next.push(past_equal(down, old, new))
+        }
+        ends = next
+    }
+    // Back from the end to the start.
+    let path: Vec<Side> = []
+    let diagonal = new.len().to_i64() - old.len().to_i64()
+    while round > 0 {
+        let is_old = steps.took_old(round, diagonal)
+        path.push(if is_old { .Old } else { .New })
+        diagonal += if is_old { 1 } else { -1 }
+        round -= 1
+    }
+    let out: Vec<Change> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while true {
+        if i < old.len() && j < new.len() && old[i] == new[j] {
+            out.push(Change { side: .Both, text: old_lines[i].clone() })
+            i += 1
+            j += 1
+            continue
+        }
+        let .Some(side) = path.try_pop() else { break }
+        if side == Side.Old {
+            out.push(Change { side, text: old_lines[i].clone() })
+            i += 1
+        } else {
+            out.push(Change { side, text: new_lines[j].clone() })
+            j += 1
+        }
+    }
+    out
+}
+
+priv fn numbered(mut numbers: Map<str, u32>, lines: Vec<str>) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(lines.len())
+    for line in lines {
+        let known = numbers.lookup(line)
+        let number = known ?? numbers.len().to_u32()
+        if known is .None { numbers.insert(line.clone(), number) }
+        out.push(number)
+    }
+    out
+}
+
+priv fn past_equal(e: End, old: Vec<u32>, new: Vec<u32>) -> End {
+    let out = e
+    while out.old < old.len() && out.new < new.len() && old[out.old] == new[out.new] {
+        out.old += 1
+        out.new += 1
+    }
+    out
+}

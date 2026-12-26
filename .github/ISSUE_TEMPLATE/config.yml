@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A new check, or a mistake that ShellCheck makes too
+    url: https://github.com/koalaman/shellcheck/issues
+    about: Limulus follows ShellCheck, so that belongs there.
+  - name: A security problem
+    url: https://github.com/mschieller/limulus/security/advisories/new
+    about: Please report it in private.

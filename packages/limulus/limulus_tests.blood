@@ -1,0 +1,442 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace limulus
+
+test "prop_editorConfigAppliesKnownShell" {
+    assert codes_with_editorconfig("[foo]\nshellcheck.shell=bash\n", "foo", "#!/bin/sh\necho \"hi\"") == []
+}
+
+test "prop_editorConfigAppliesDisable" {
+    assert codes_with_editorconfig("[foo]\nshellcheck.disable=SC2086\n", "foo", "#!/bin/sh\necho $$1") == []
+}
+
+test "prop_editorConfigUnknownShellIsReported" {
+    assert codes_with_editorconfig("[foo]\nshellcheck.shell=zsh\n", "foo", "#!/bin/sh\necho \"hi\"") == [1134]
+}
+
+test "prop_editorConfigCommentValueIsReported" {
+    assert codes_with_editorconfig("[foo]\nshellcheck.disable=#abc\n", "foo", "#!/bin/sh\necho \"hi\"") == [1134]
+}
+
+test "prop_editorConfigNonMatchingSectionIgnored" {
+    assert codes_with_editorconfig("[bar]\nshellcheck.disable=SC2086\n", "foo", "#!/bin/sh\necho $$1") == [2086]
+}
+
+test "prop_findsParseIssue" {
+    assert codes_of("echo \"$$12\"", Mock { options: Options { excluded: [2148] } }) == [1037]
+}
+
+test "prop_kshCoprocessRead" {
+    assert codes_of("#!/bin/ksh\nprintf '%s\\n' data |&\nread -pr record\nprintf '%s\\n' \"$$record\"", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_kshCoprocessReadWithoutSpaces" {
+    assert codes_of("#!/bin/ksh\nprintf '%s\\n' data|&read -r record <&p\nprintf '%s\\n' \"$$record\"", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_kshCoprocessAssignmentScope" {
+    assert codes_of("#!/bin/ksh\nvalue=parent\nvalue=child && : |&\nwait \"$$!\"\nprintf '%s\\n' \"$$value\"", Mock { options: Options { excluded: [2148] } }) == [2030, 2031]
+}
+
+test "prop_kshCoprocessEof" {
+    assert codes_of("#!/bin/ksh\ntrue|&", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_kshCoprocessFilename" {
+    assert codes_of("true|&", Mock { options: Options { filename: "example.ksh" } }) == []
+}
+
+test "prop_kshCoprocessDirective" {
+    assert codes_of("#!/bin/bash\n#shellcheck shell=ksh\ntrue|&", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_kshCoprocessRc" { assert codes_of("#!/bin/bash\ntrue|&", Mock { config: .Some("shell=ksh\n") }) == [] }
+
+test "prop_kshCoprocessDirectiveOverridesRc" {
+    assert codes_of("#!/bin/bash\n#shellcheck shell=ksh\ntrue|&", Mock { config: .Some("shell=bash\n") }) == []
+}
+
+test "prop_kshCoprocessOverride" {
+    assert codes_of("#!/bin/bash\ntrue|&", Mock { options: Options { shell: .Some(.Ksh) } }) == []
+}
+
+test "prop_kshCoprocessInSourcedCode" {
+    assert codes_of("#!/bin/ksh\n. helper", Mock { options: Options { excluded: [2148] }, files: [("helper", "#!/bin/bash\ntrue |&")] }) == []
+}
+
+test "prop_bashStderrPipe" {
+    assert codes_of("#!/bin/bash\nprintf '%s\\n' data |&\ncat", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_bashOverrideKeepsStderrPipe" {
+    assert codes_of("#!/bin/ksh\n#shellcheck shell=ksh\ntrue|&", Mock { options: Options { shell: .Some(.Bash) } }) == [1072]
+}
+
+test "prop_shStderrPipe" {
+    assert codes_of("#!/bin/sh\nprintf '%s\\n' data |& cat", Mock { options: Options { excluded: [2148] } }) == [3029]
+}
+
+test "prop_commentDisablesParseIssue1" {
+    assert codes_of("#shellcheck disable=SC1037\necho \"$$12\"", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_commentDisablesParseIssue2" {
+    assert codes_of("#shellcheck disable=SC1037\n#lol\necho \"$$12\"", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_findsAnalysisIssue" { assert codes_of("echo $$1", Mock { options: Options { excluded: [2148] } }) == [2086] }
+
+test "prop_commentDisablesAnalysisIssue1" {
+    assert codes_of("#shellcheck disable=SC2086\necho $$1", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_commentDisablesAnalysisIssue2" {
+    assert codes_of("#shellcheck disable=SC2086\n#lol\necho $$1", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_optionDisablesIssue1" {
+    assert codes_of("echo $$1", Mock { options: Options { excluded: [2148, 2086] } }) == []
+}
+
+test "prop_optionDisablesIssue2" {
+    assert codes_of("echo \"$$10\"", Mock { options: Options { excluded: [2148, 1037] } }) == []
+}
+
+test "prop_wontParseBadShell" {
+    assert codes_of("#!/usr/bin/python\ntrue $$1\n", Mock { options: Options { excluded: [2148] } }) == [1071]
+}
+
+test "prop_optionDisablesBadShebang" {
+    assert codes_of("#!/usr/bin/python\ntrue\n", Mock { options: Options { shell: .Some(.Sh) } }) == []
+}
+
+test "prop_annotationDisablesBadShebang" {
+    assert codes_of("#!/usr/bin/python\n# shellcheck shell=sh\ntrue\n", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_canParseDevNull" {
+    assert codes_of("source /dev/null", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_failsWhenNotSourcing" {
+    assert codes_of("source lol; echo \"$$bar\"", Mock { options: Options { excluded: [2148] } }) == [1091, 2154]
+}
+
+test "prop_worksWhenSourcing" {
+    assert codes_of("source lib; echo \"$$bar\"", Mock { options: Options { excluded: [2148] }, files: [("lib", "bar=1")] }) == []
+}
+
+test "prop_worksWhenSourcingWithDashDash" {
+    assert codes_of("source -- lib; echo \"$$bar\"", Mock { options: Options { excluded: [2148] }, files: [("lib", "bar=1")] }) == []
+}
+
+test "prop_worksWhenSourcingWithDashP" {
+    assert codes_of("source -p \"$$MYPATH\" lib; echo \"$$bar\"", Mock { options: Options { excluded: [2148] }, files: [("lib", "bar=1")] }) == []
+}
+
+test "prop_worksWhenDotting" {
+    assert codes_of(". lib; echo \"$$bar\"", Mock { options: Options { excluded: [2148] }, files: [("lib", "bar=1")] }) == []
+}
+
+test "prop_noInfiniteSourcing" {
+    assert codes_of("source lib", Mock { options: Options { excluded: [2148] }, files: [("lib", "source lib")] }) == []
+}
+
+test "prop_canSourceBadSyntax" {
+    assert codes_of("source lib; echo $$1", Mock { options: Options { excluded: [2148] }, files: [("lib", "for f; do")] }) == [1094, 2086]
+}
+
+test "prop_cantSourceDynamic" {
+    assert codes_of(". \"$$1\"", Mock { options: Options { excluded: [2148] }, files: [("lib", "")] }) == [1090]
+}
+
+test "prop_cantSourceDynamic2" {
+    assert codes_of("source ~/foo", Mock { options: Options { excluded: [2148] }, files: [("lib", "")] }) == [1090]
+}
+
+test "prop_canStripPrefixAndSource" {
+    assert codes_of("source \"$$MYDIR/lib\"", Mock { options: Options { excluded: [2148] }, files: [("./lib", "")] }) == []
+}
+
+test "prop_canStripPrefixAndSource2" {
+    assert codes_of("source \"$$(dirname \"$${BASH_SOURCE[0]}\")/utils.sh\"", Mock { options: Options { excluded: [2148] }, files: [("./utils.sh", "")] }) == []
+}
+
+test "prop_canSourceDynamicWhenRedirected" {
+    assert codes_of("#shellcheck source=lib\n. \"$$1\"", Mock { options: Options { excluded: [2148] }, files: [("lib", "")] }) == []
+}
+
+test "prop_canRedirectWithSpaces" {
+    assert codes_of("#shellcheck source=\"my file\"\n. \"$$1\"", Mock { options: Options { excluded: [2148] }, files: [("my file", "")] }) == []
+}
+
+test "prop_recursiveAnalysis" {
+    assert codes_of("source lib", Mock { options: Options { excluded: [2148], check_sourced: true }, files: [("lib", "echo $$1")] }) == [2086]
+}
+
+test "prop_recursiveParsing" {
+    assert codes_of("source lib", Mock { options: Options { excluded: [2148], check_sourced: true }, files: [("lib", "echo \"$$10\"")] }) == [1037]
+}
+
+test "prop_nonRecursiveAnalysis" {
+    assert codes_of("source lib", Mock { options: Options { excluded: [2148] }, files: [("lib", "echo $$1")] }) == []
+}
+
+test "prop_nonRecursiveParsing" {
+    assert codes_of("source lib", Mock { options: Options { excluded: [2148] }, files: [("lib", "echo \"$$10\"")] }) == []
+}
+
+test "prop_sourceDirectiveDoesntFollowFile" {
+    assert codes_of("#shellcheck source=foo\n. \"$$1\"; echo \"$$baz\"", Mock { options: Options { excluded: [2148] }, files: [("foo", "source bar"), ("bar", "baz=3")] }) == []
+}
+
+test "prop_filewideAnnotationBase" {
+    assert codes_of("#!/bin/sh\necho $$1", Mock { options: Options { excluded: [2148] } }) == [2086]
+}
+
+test "prop_filewideAnnotation1" {
+    assert codes_of("#!/bin/sh\n# shellcheck disable=2086\necho $$1", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_filewideAnnotation2" {
+    assert codes_of("#!/bin/sh\n# shellcheck disable=2086\ntrue\necho $$1", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_filewideAnnotation3" {
+    assert codes_of("#!/bin/sh\n#unrelated\n# shellcheck disable=2086\ntrue\necho $$1", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_filewideAnnotation4" {
+    assert codes_of("#!/bin/sh\n# shellcheck disable=2086\n#unrelated\ntrue\necho $$1", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_filewideAnnotation5" {
+    assert codes_of("#!/bin/sh\n\n\n\n#shellcheck disable=2086\ntrue\necho $$1", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_filewideAnnotation6" {
+    assert codes_of("#shellcheck shell=sh\n#unrelated\n#shellcheck disable=2086\ntrue\necho $$1", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_filewideAnnotation7" {
+    assert codes_of("#!/bin/sh\n# shellcheck disable=2086\n#unrelated\ntrue\necho $$1", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_filewideAnnotationBase2" {
+    assert codes_of("true\n[ $$? == 0 ] && echo $$1", Mock { options: Options { excluded: [2148] } }) == [2086, 2181]
+}
+
+test "prop_filewideAnnotation8" {
+    assert codes_of("# Disable $$? warning\n#shellcheck disable=SC2181\n# Disable quoting warning\n#shellcheck disable=2086\ntrue\n[ $$? == 0 ] && echo $$1", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_sourcePartOfOriginalScript" {
+    assert codes_of("#!/bin/sh\nsource ./saywhat.sh", Mock { options: Options { excluded: [2148] }, files: [("./saywhat.sh", "echo foo")] }).contains(3046)
+}
+
+test "prop_spinBug1413" {
+    assert codes_of("fun() {\n# shellcheck disable=SC2188\n> /dev/null\n}\n", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_deducesTypeFromExtension" {
+    assert codes_of("(( 3.14 ))", Mock { options: Options { filename: "file.ksh" } }) == []
+}
+
+test "prop_deducesTypeFromExtension2" {
+    assert codes_of("(( 3.14 ))", Mock { options: Options { filename: "file.bash" } }) == [2079]
+}
+
+test "prop_deducesTypeFromEnvrcExtension" {
+    assert codes_of("(( 3.14 ))", Mock { options: Options { filename: ".envrc" } }) == [2079]
+}
+
+test "prop_canDisableShebangWarning" {
+    assert codes_of("#shellcheck disable=SC2148\nfoo", Mock { options: Options { filename: "file.sh" } }) == []
+}
+
+test "prop_warnsButIgnoresLeadingCommentWithFilename" {
+    assert codes_of("# /usr/bin/python is an interpreter\n/usr/bin/python \"$$@\"", Mock { options: Options { filename: "file.sh" } }) == [1113, 2148]
+}
+
+test "prop_canIgnoreLeadingFormatWarning1" {
+    assert codes_of("# /usr/bin/python is an interpreter\n# shellcheck disable=SC1113\n/usr/bin/python \"$$@\"", Mock { options: Options { filename: "file.sh" } }) == [2148]
+}
+
+test "prop_canIgnoreLeadingFormatWarning2" {
+    assert codes_of("# shellcheck disable=SC1113\n# /usr/bin/python is an interpreter\n/usr/bin/python \"$$@\"", Mock { options: Options { filename: "file.sh" } }) == [2148]
+}
+
+test "prop_canIgnoreLeadingFormatWarning3" {
+    assert codes_of("# /etc/profile -- Shell Initialization\n# shellcheck disable=SC1113 shell=sh\nVAR=VALUE\nexport VAR\n", Mock { options: Options { filename: "file.sh" } }) == []
+}
+
+test "prop_onlyFirstLineCanTriggerMissingBangWarning" {
+    assert codes_of("# shell init file\n# /etc/profile is my name and init is my game\n echo 'Hello World' >&2\n", Mock { options: Options { filename: "file.sh" } }) == [2148]
+}
+
+test "prop_bangInLeadingCommentIsNotShebang" {
+    assert codes_of("# Notes:\n#  ! python is needed for the helper\necho $$1\n", Mock { options: Options { filename: "file.bash" } }) == [2086]
+}
+
+test "prop_stillWarnsAboutSpacedShebangAfterComment" {
+    assert codes_of("# Copyright\n#  !/bin/sh\necho b\n", Mock { options: Options { filename: "file.sh" } }) == [1115, 1128]
+}
+
+test "prop_canDisableAllWarnings" {
+    assert codes_of("#!/bin/sh\necho $$1\n#shellcheck disable=all\necho `echo $$1`", Mock { options: Options { filename: "file.sh" } }) == [2086]
+}
+
+test "prop_canDisableParseErrors" {
+    assert codes_of("#shellcheck disable=SC1073,SC1072,SC2148\n()", Mock { options: Options { filename: "file.sh" } }) == []
+}
+
+test "prop_shExtensionDoesntMatter" {
+    assert codes_of("echo 'hello world'", Mock { options: Options { filename: "file.sh" } }) == [2148]
+}
+
+test "prop_sourcedFileUsesOriginalShellExtension" {
+    assert codes_of("source file.ksh", Mock { options: Options { filename: "file.bash", check_sourced: true }, files: [("file.ksh", "(( 3.14 ))")] }) == [2079]
+}
+
+test "prop_sourcedCommandInExpansionDoesntCrash" {
+    assert codes_of("x=$$(source lib.sh)", Mock { options: Options { filename: "file.bash", check_sourced: true }, files: [("lib.sh", "echo hello")] }) == [2034]
+}
+
+test "prop_canEnableOptionalsWithSpec" {
+    assert codes_of("#!/bin/sh\n[ \"$$1\" ]", Mock { options: Options { filename: "file.sh", optional_checks: ["avoid-nullary-conditions"] } }) == [2244]
+}
+
+test "prop_optionIncludes1" {
+    assert codes_of("#!/bin/sh\n var='a b'\n echo $$var", Mock { options: Options { included: .Some([2080]), check_sourced: true } }) == []
+}
+
+test "prop_optionIncludes2" {
+    assert codes_of("#!/bin/sh\n var='a b'\n echo $$var", Mock { options: Options { included: .Some([2086]), check_sourced: true } }) == [2086]
+}
+
+test "prop_optionIncludes3" {
+    assert codes_of("#!/bin/sh\n var='a b'\n echo $$var", Mock { options: Options { check_sourced: true } }) == [2086]
+}
+
+test "prop_optionIncludes4" {
+    assert codes_of("#!/bin/sh\n var='a b'\n echo $$var\n echo $$bar", Mock { options: Options { included: .Some([2154]), check_sourced: true } }) == [2154]
+}
+
+test "prop_readsRcFile" { assert codes_of("#!/bin/sh\necho $$1", Mock { config: .Some("disable=2086") }) == [] }
+
+test "prop_canUseNoRC" {
+    assert codes_of("#!/bin/sh\necho $$1", Mock { options: Options { ignore_config: true }, config: .Some("disable=2086") }) == [2086]
+}
+
+test "prop_NoRCWontLookAtFile" {
+    assert codes_of("#!/bin/sh\necho $$1", Mock { options: Options { ignore_config: true }, config: .Some("this isn't read") }) == [2086]
+}
+
+test "prop_brokenRcGetsWarning" {
+    assert codes_of("#!/bin/sh\necho $$1", Mock { config: .Some("rofl") }) == [1134, 2086]
+}
+
+test "prop_unknownRcDirectiveGetsWarning" {
+    assert codes_of("#!/bin/sh\necho $$1", Mock { config: .Some("foo=bar") }) == [1107, 2086]
+}
+
+test "prop_canEnableOptionalsWithRc" {
+    assert codes_of("#!/bin/sh\n[ \"$$1\" ]", Mock { config: .Some("enable=avoid-nullary-conditions") }) == [2244]
+}
+
+test "prop_sourcePathRedirectsName" {
+    assert codes_of("#!/bin/bash\nsource lib", Mock { options: Options { filename: "dir/myscript", check_sourced: true }, files: [("foo/lib", "echo $$1")], lookups: [Lookup { script: .Some("dir/myscript"), name: .Some("lib"), path: "foo/lib" }] }) == [2086]
+}
+
+test "prop_sourcePathAddsAnnotation" {
+    assert codes_of("#!/bin/bash\n# shellcheck source-path=mypath\nsource lib", Mock { options: Options { filename: "dir/myscript", check_sourced: true }, files: [("foo/lib", "echo $$1")], lookups: [Lookup { script: .Some("dir/myscript"), paths: .Some(["mypath"]), name: .Some("lib"), path: "foo/lib" }] }) == [2086]
+}
+
+test "prop_sourcePathWorksWithSpaces" {
+    assert codes_of("#!/bin/bash\n# shellcheck source-path='my path'\nsource lib", Mock { options: Options { filename: "dir/myscript", check_sourced: true }, files: [("foo/lib", "echo $$1")], lookups: [Lookup { script: .Some("dir/myscript"), paths: .Some(["my path"]), name: .Some("lib"), path: "foo/lib" }] }) == [2086]
+}
+
+test "prop_sourcePathRedirectsDirective" {
+    assert codes_of("#!/bin/bash\n# shellcheck source=lib\nsource kittens", Mock { options: Options { filename: "dir/myscript", check_sourced: true }, files: [("foo/lib", "echo $$1")], lookups: [Lookup { script: .Some("dir/myscript"), name: .Some("lib"), path: "foo/lib" }, Lookup { path: "/dev/null" }] }) == [2086]
+}
+
+test "prop_rcCanAllowExternalSources" {
+    assert codes_of("#!/bin/bash\nsource mylib", Mock { options: Options { filename: "dir/myscript", check_sourced: true }, files: [("resolved/mylib", "echo $$1")], config: .Some("external-sources=true"), lookups: [Lookup { script: .Some("dir/myscript"), external: .Some(.Some(true)), name: .Some("mylib"), path: "resolved/mylib" }] }) == [2086]
+}
+
+test "prop_rcCanDenyExternalSources" {
+    assert codes_of("#!/bin/bash\nsource mylib", Mock { options: Options { filename: "dir/myscript", check_sourced: true }, files: [("resolved/mylib", "echo $$1")], config: .Some("external-sources=false"), lookups: [Lookup { script: .Some("dir/myscript"), external: .Some(.Some(false)), name: .Some("mylib"), path: "resolved/mylib" }] }) == [2086]
+}
+
+test "prop_rcCanLeaveExternalSourcesUnspecified" {
+    assert codes_of("#!/bin/bash\nsource mylib", Mock { options: Options { filename: "dir/myscript", check_sourced: true }, files: [("resolved/mylib", "echo $$1")], config: .Some(""), lookups: [Lookup { script: .Some("dir/myscript"), external: .Some(.None), name: .Some("mylib"), path: "resolved/mylib" }] }) == [2086]
+}
+
+test "prop_fileCanDisableExternalSources" {
+    assert codes_of("#!/bin/bash\ntrue\nsource withExternal\n# shellcheck external-sources=false\nsource withoutExternal", Mock { options: Options { filename: "dir/myscript", check_sourced: true }, files: [("withExternal", "echo $$1"), ("withoutExternal", "_=`foo`")], config: .Some("external-sources=true"), lookups: [Lookup { script: .Some("dir/myscript"), external: .Some(.Some(true)), name: .Some("withExternal"), path: "withExternal" }, Lookup { script: .Some("dir/myscript"), external: .Some(.Some(false)), name: .Some("withoutExternal"), path: "withoutExternal" }] }) == [2006, 2086]
+}
+
+test "prop_fileCannotEnableExternalSources" {
+    assert codes_of("#!/bin/bash\n# shellcheck external-sources=true\nsource foo", Mock { options: Options { filename: "dir/myscript", check_sourced: true }, files: [("foo", "true")], config: .Some(""), lookups: [Lookup { script: .Some("dir/myscript"), external: .Some(.None), name: .Some("foo"), path: "foo" }] }) == [1144]
+}
+
+test "prop_fileCannotEnableExternalSources2" {
+    assert codes_of("#!/bin/bash\n# shellcheck external-sources=true\nsource foo", Mock { options: Options { filename: "dir/myscript", check_sourced: true }, files: [("foo", "true")], config: .Some("external-sources=false"), lookups: [Lookup { script: .Some("dir/myscript"), external: .Some(.Some(false)), name: .Some("foo"), path: "foo" }] }) == [1144]
+}
+
+test "prop_rcCanSuppressEarlyProblems1" { assert codes_of("#!/bin/zsh\necho $$1", Mock { config: .Some("disable=1071") }) == [] }
+
+test "prop_rcCanSuppressEarlyProblems2" {
+    assert codes_of("!/bin/bash\necho 'hello world'", Mock { config: .Some("disable=1104") }) == []
+}
+
+test "prop_sourceWithHereDocWorks" {
+    assert codes_of("source bar << eof\nlol\neof", Mock { options: Options { excluded: [2148] }, files: [("bar", "true\n")] }) == []
+}
+
+test "prop_hereDocsAreParsedWithoutTrailingLinefeed" {
+    assert codes_of("cat << eof", Mock { options: Options { excluded: [2148] } }).contains(1044)
+}
+
+test "prop_hereDocsWillHaveParsedIndices" {
+    assert codes_of("#!/bin/bash\nmy_array=(a b)\ncat <<EOF >> ./test\n $$(( 1 + my_array[1] ))\nEOF", Mock { options: Options { excluded: [2148] } }) == []
+}
+
+test "prop_rcCanSuppressDfa" {
+    assert codes_of("#!/bin/sh\nexit; foo;", Mock { config: .Some("extended-analysis=false") }) == []
+}
+
+test "prop_fileCanSuppressDfa" {
+    assert codes_of("#!/bin/sh\n# shellcheck extended-analysis=false\nexit; foo;", Mock { config: .Some("") }) == []
+}
+
+test "prop_fileWinsWhenSuppressingDfa1" {
+    assert codes_of("#!/bin/sh\n# shellcheck extended-analysis=false\nexit; foo;", Mock { config: .Some("extended-analysis=true") }) == []
+}
+
+test "prop_fileWinsWhenSuppressingDfa2" {
+    assert codes_of("#!/bin/sh\n# shellcheck extended-analysis=true\nexit; foo;", Mock { config: .Some("extended-analysis=false") }) == [2317]
+}
+
+test "prop_flagWinsWhenSuppressingDfa1" {
+    assert codes_of("#!/bin/sh\n# shellcheck extended-analysis=none\nexit; foo;", Mock { options: Options { data_flow: .Some(.Full) }, config: .Some("extended-analysis=false") }) == [2317]
+}
+
+test "prop_flagWinsWhenSuppressingDfa2" {
+    assert codes_of("#!/bin/sh\n# shellcheck extended-analysis=full\nexit; foo;", Mock { options: Options { data_flow: .Some(.Off) }, config: .Some("extended-analysis=true") }) == []
+}
+
+test "prop_localKeepsIntraFileDfa" {
+    assert codes_of("#!/bin/sh\nexit; foo;", Mock { options: Options { data_flow: .Some(.Local) } }).contains(2317)
+}
+
+test "prop_localTreatsSourcesAsBoundary" {
+    assert !codes_of("#!/bin/sh\nsource lib\nf\nfoo", Mock { options: Options { check_sourced: true, data_flow: .Some(.Local) }, files: [("lib", "f() { exit 1; }")] }).contains(2317)
+}
+
+test "prop_localDirectiveTreatsSourcesAsBoundary" {
+    assert !codes_of("#!/bin/sh\n# shellcheck extended-analysis=local\nsource lib\nf\nfoo", Mock { options: Options { check_sourced: true }, files: [("lib", "f() { exit 1; }")] }).contains(2317)
+}
+
+test "prop_fullFollowsDataFlowIntoSources" {
+    assert codes_of("#!/bin/sh\nsource lib\nf\nfoo", Mock { options: Options { check_sourced: true, data_flow: .Some(.Full) }, files: [("lib", "f() { exit 1; }")] }).contains(2317)
+}

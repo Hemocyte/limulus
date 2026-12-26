@@ -1,0 +1,250 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkSpacefulnessCfg1" { check_finds("checkSpacefulnessCfg", "a='cow moo'; echo $$a") }
+
+test "prop_checkSpacefulnessCfg2" { check_finds_nothing("checkSpacefulnessCfg", "a='cow moo'; [[ $$a ]]") }
+
+test "prop_checkSpacefulnessCfg3" { check_finds_nothing("checkSpacefulnessCfg", "a='cow*.mp3'; echo \"$$a\"") }
+
+test "prop_checkSpacefulnessCfg4" { check_finds("checkSpacefulnessCfg", "for f in *.mp3; do echo $$f; done") }
+
+test "prop_checkSpacefulnessCfg4a" { check_finds_nothing("checkSpacefulnessCfg", "foo=3; foo=$$(echo $$foo)") }
+
+test "prop_checkSpacefulnessCfg5" { check_finds("checkSpacefulnessCfg", "a='*'; b=$$a; c=lol$${b//foo/bar}; echo $$c") }
+
+test "prop_checkSpacefulnessCfg6" { check_finds("checkSpacefulnessCfg", "a=foo$$(lol); echo $$a") }
+
+test "prop_checkSpacefulnessCfg7" { check_finds("checkSpacefulnessCfg", "a=foo\\ bar; rm $$a") }
+
+test "prop_checkSpacefulnessCfg8" { check_finds_nothing("checkSpacefulnessCfg", "a=foo\\ bar; a=foo; rm $$a") }
+
+test "prop_checkSpacefulnessCfg10" { check_finds("checkSpacefulnessCfg", "rm $$1") }
+
+test "prop_checkSpacefulnessCfg11" { check_finds("checkSpacefulnessCfg", "rm $${10//foo/bar}") }
+
+test "prop_checkSpacefulnessCfg12" { check_finds_nothing("checkSpacefulnessCfg", "(( $$1 + 3 ))") }
+
+test "prop_checkSpacefulnessCfg13" { check_finds_nothing("checkSpacefulnessCfg", "if [[ $$2 -gt 14 ]]; then true; fi") }
+
+test "prop_checkSpacefulnessCfg14" { check_finds_nothing("checkSpacefulnessCfg", "foo=$$3 env") }
+
+test "prop_checkSpacefulnessCfg15" { check_finds_nothing("checkSpacefulnessCfg", "local foo=$$1") }
+
+test "prop_checkSpacefulnessCfg16" { check_finds_nothing("checkSpacefulnessCfg", "declare foo=$$1") }
+
+test "prop_checkSpacefulnessCfg17" { check_finds("checkSpacefulnessCfg", "echo foo=$$1") }
+
+test "prop_checkSpacefulnessCfg18" { check_finds_nothing("checkSpacefulnessCfg", "$$1 --flags") }
+
+test "prop_checkSpacefulnessCfg19" { check_finds("checkSpacefulnessCfg", "echo $$PWD") }
+
+test "prop_checkSpacefulnessCfg20" { check_finds_nothing("checkSpacefulnessCfg", "n+='foo bar'") }
+
+test "prop_checkSpacefulnessCfg21" { check_finds_nothing("checkSpacefulnessCfg", "select foo in $$bar; do true; done") }
+
+test "prop_checkSpacefulnessCfg22" { check_finds_nothing("checkSpacefulnessCfg", "echo $$\"$$1\"") }
+
+test "prop_checkSpacefulnessCfg23" { check_finds_nothing("checkSpacefulnessCfg", "a=(1); echo $${a[@]}") }
+
+test "prop_checkSpacefulnessCfg24" { check_finds("checkSpacefulnessCfg", "a='a    b'; cat <<< $$a") }
+
+test "prop_checkSpacefulnessCfg25" { check_finds("checkSpacefulnessCfg", "a='s/[0-9]//g'; sed $$a") }
+
+test "prop_checkSpacefulnessCfg26" { check_finds("checkSpacefulnessCfg", "a='foo bar'; echo {1,2,$$a}") }
+
+test "prop_checkSpacefulnessCfg27" { check_finds_nothing("checkSpacefulnessCfg", "echo $${a:+'foo'}") }
+
+test "prop_checkSpacefulnessCfg28" { check_finds_nothing("checkSpacefulnessCfg", "exec {n}>&1; echo $$n") }
+
+test "prop_checkSpacefulnessCfg29" { check_finds_nothing("checkSpacefulnessCfg", "n=$$(stuff); exec {n}>&-;") }
+
+test "prop_checkSpacefulnessCfg30" { check_finds("checkSpacefulnessCfg", "file='foo bar'; echo foo > $$file;") }
+
+test "prop_checkSpacefulnessCfg31" { check_finds_nothing("checkSpacefulnessCfg", "echo \"`echo \\\"$$1\\\"`\"") }
+
+test "prop_checkSpacefulnessCfg32" { check_finds_nothing("checkSpacefulnessCfg", "var=$$1; [ -v var ]") }
+
+test "prop_checkSpacefulnessCfg33" { check_finds("checkSpacefulnessCfg", "for file; do echo $$file; done") }
+
+test "prop_checkSpacefulnessCfg34" { check_finds("checkSpacefulnessCfg", "declare foo$$n=$$1") }
+
+test "prop_checkSpacefulnessCfg35" { check_finds_nothing("checkSpacefulnessCfg", "echo $${1+\"$$1\"}") }
+
+test "prop_checkSpacefulnessCfg36" { check_finds_nothing("checkSpacefulnessCfg", "arg=$$#; echo $$arg") }
+
+test "prop_checkSpacefulnessCfg37" {
+    check_finds_nothing("checkSpacefulnessCfg", "@test 'status' {\n [ $$status -eq 0 ]\n}")
+}
+
+test "prop_checkSpacefulnessCfg37v" { check_finds("quote-safe-variables", "@test 'status' {\n [ $$status -eq 0 ]\n}") }
+
+test "prop_checkSpacefulnessCfg38" { check_finds("checkSpacefulnessCfg", "a=; echo $$a") }
+
+test "prop_checkSpacefulnessCfg39" { check_finds_nothing("checkSpacefulnessCfg", "a=''\"\"''; b=x$$a; echo $$b") }
+
+test "prop_checkSpacefulnessCfg40" { check_finds_nothing("checkSpacefulnessCfg", "a=$$((x+1)); echo $$a") }
+
+test "prop_checkSpacefulnessCfg41" { check_finds_nothing("checkSpacefulnessCfg", "exec $$1 --flags") }
+
+test "prop_checkSpacefulnessCfg42" { check_finds_nothing("checkSpacefulnessCfg", "run $$1 --flags") }
+
+test "prop_checkSpacefulnessCfg43" { check_finds_nothing("checkSpacefulnessCfg", "$$foo=42") }
+
+test "prop_checkSpacefulnessCfg44" { check_finds("checkSpacefulnessCfg", "#!/bin/sh\nexport var=$$value") }
+
+test "prop_checkSpacefulnessCfg45" { check_finds_nothing("checkSpacefulnessCfg", "wait -zzx -p foo; echo $$foo") }
+
+test "prop_checkSpacefulnessCfg46" { check_finds_nothing("checkSpacefulnessCfg", "x=0; (( x += 1 )); echo $$x") }
+
+test "prop_checkSpacefulnessCfg47" { check_finds_nothing("checkSpacefulnessCfg", "x=0; (( x-- )); echo $$x") }
+
+test "prop_checkSpacefulnessCfg48" { check_finds_nothing("checkSpacefulnessCfg", "x=0; (( ++x )); echo $$x") }
+
+test "prop_checkSpacefulnessCfg49" { check_finds_nothing("checkSpacefulnessCfg", "for i in 1 2 3; do echo $$i; done") }
+
+test "prop_checkSpacefulnessCfg50" { check_finds("checkSpacefulnessCfg", "for i in 1 2 *; do echo $$i; done") }
+
+test "prop_checkSpacefulnessCfg51" { check_finds("checkSpacefulnessCfg", "x='foo bar'; x && x=1; echo $$x") }
+
+test "prop_checkSpacefulnessCfg52" {
+    check_finds_nothing("checkSpacefulnessCfg", "x=1; if f; then x='foo bar'; exit; fi; echo $$x")
+}
+
+test "prop_checkSpacefulnessCfg53" {
+    check_finds_nothing("checkSpacefulnessCfg", "s=1; f() { local s='a b'; }; f; echo $$s")
+}
+
+test "prop_checkSpacefulnessCfg54" { check_finds_nothing("checkSpacefulnessCfg", "s='a b'; f() { s=1; }; f; echo $$s") }
+
+test "prop_checkSpacefulnessCfg55" { check_finds("checkSpacefulnessCfg", "s='a b'; x && f() { s=1; }; f; echo $$s") }
+
+test "prop_checkSpacefulnessCfg56" { check_finds_nothing("checkSpacefulnessCfg", "s=1; cat <(s='a b'); echo $$s") }
+
+test "prop_checkSpacefulnessCfg57" { check_finds_nothing("checkSpacefulnessCfg", "declare -i s=0; s=$$(f); echo $$s") }
+
+test "prop_checkSpacefulnessCfg58" { check_finds("checkSpacefulnessCfg", "f() { declare -i s; }; f; s=$$(var); echo $$s") }
+
+test "prop_checkSpacefulnessCfg59" {
+    check_finds_nothing("checkSpacefulnessCfg", "f() { declare -gi s; }; f; s=$$(var); echo $$s")
+}
+
+test "prop_checkSpacefulnessCfg60" {
+    check_finds("checkSpacefulnessCfg", "declare -i s; declare +i s; s=$$(foo); echo $$s")
+}
+
+test "prop_checkSpacefulnessCfg61" { check_finds("checkSpacefulnessCfg", "declare -x X; y=foo$$X; echo $$y;") }
+
+test "prop_checkSpacefulnessCfg62" {
+    check_finds_nothing("checkSpacefulnessCfg", "f() { declare -x X; y=foo$$X; echo $$y; }")
+}
+
+test "prop_checkSpacefulnessCfg63" { check_finds("checkSpacefulnessCfg", "f && declare -i s; s='x + y'; echo $$s") }
+
+test "prop_checkSpacefulnessCfg64" {
+    check_finds_nothing("checkSpacefulnessCfg", "declare -i s; s='x + y'; x=$$s; echo $$x")
+}
+
+test "prop_checkSpacefulnessCfg65" { check_finds_nothing("checkSpacefulnessCfg", "f() { s=$$?; echo $$s; }; f") }
+
+test "prop_checkSpacefulnessCfg66" { check_finds_nothing("checkSpacefulnessCfg", "f() { s=$$?; echo $$s; }") }
+
+test "prop_checkQuotesInLiterals1" { check_finds("checkQuotesInLiterals", "param='--foo=\"bar\"'; app $$param") }
+
+test "prop_checkQuotesInLiterals1a" { check_finds("checkQuotesInLiterals", "param=\"--foo='lolbar'\"; app $$param") }
+
+test "prop_checkQuotesInLiterals2" {
+    check_finds_nothing("checkQuotesInLiterals", "param='--foo=\"bar\"'; app \"$$param\"")
+}
+
+test "prop_checkQuotesInLiterals3" {
+    check_finds_nothing("checkQuotesInLiterals", "param=('--foo='); app \"$${param[@]}\"")
+}
+
+test "prop_checkQuotesInLiterals4" {
+    check_finds_nothing("checkQuotesInLiterals", "param=\"don't bother with this one\"; app $$param")
+}
+
+test "prop_checkQuotesInLiterals5" {
+    check_finds_nothing("checkQuotesInLiterals", "param=\"--foo='lolbar'\"; eval app $$param")
+}
+
+test "prop_checkQuotesInLiterals6" { check_finds("checkQuotesInLiterals", "param='my\\ file'; cmd=\"rm $$param\"; $$cmd") }
+
+test "prop_checkQuotesInLiterals6a" {
+    check_finds_nothing("checkQuotesInLiterals", "param='my\\ file'; cmd=\"rm $${#param}\"; $$cmd")
+}
+
+test "prop_checkQuotesInLiterals7" { check_finds("checkQuotesInLiterals", "param='my\\ file'; rm $$param") }
+
+test "prop_checkQuotesInLiterals8" { check_finds("checkQuotesInLiterals", "param=\"/foo/'bar baz'/etc\"; rm $$param") }
+
+test "prop_checkQuotesInLiterals9" {
+    check_finds_nothing("checkQuotesInLiterals", "param=\"/foo/'bar baz'/etc\"; rm $${#param}")
+}
+
+test "prop_checkTestArgumentSplitting1" { check_finds("checkTestArgumentSplitting", "[ -e *.mp3 ]") }
+
+test "prop_checkTestArgumentSplitting2" { check_finds_nothing("checkTestArgumentSplitting", "[[ $$a == *b* ]]") }
+
+test "prop_checkTestArgumentSplitting3" { check_finds("checkTestArgumentSplitting", "[[ *.png == '' ]]") }
+
+test "prop_checkTestArgumentSplitting4" { check_finds("checkTestArgumentSplitting", "[[ foo == f{o,oo,ooo} ]]") }
+
+test "prop_checkTestArgumentSplitting5" { check_finds("checkTestArgumentSplitting", "[[ $$@ ]]") }
+
+test "prop_checkTestArgumentSplitting6" { check_finds("checkTestArgumentSplitting", "[ -e $$@ ]") }
+
+test "prop_checkTestArgumentSplitting7" { check_finds("checkTestArgumentSplitting", "[ $$@ == $$@ ]") }
+
+test "prop_checkTestArgumentSplitting8" { check_finds("checkTestArgumentSplitting", "[[ $$@ = $$@ ]]") }
+
+test "prop_checkTestArgumentSplitting9" { check_finds_nothing("checkTestArgumentSplitting", "[[ foo =~ bar{1,2} ]]") }
+
+test "prop_checkTestArgumentSplitting10" { check_finds_nothing("checkTestArgumentSplitting", "[ \"$$@\" ]") }
+
+test "prop_checkTestArgumentSplitting11" { check_finds("checkTestArgumentSplitting", "[[ \"$$@\" ]]") }
+
+test "prop_checkTestArgumentSplitting12" { check_finds("checkTestArgumentSplitting", "[ *.png ]") }
+
+test "prop_checkTestArgumentSplitting13" { check_finds("checkTestArgumentSplitting", "[ \"$$@\" == \"\" ]") }
+
+test "prop_checkTestArgumentSplitting14" { check_finds("checkTestArgumentSplitting", "[[ \"$$@\" == \"\" ]]") }
+
+test "prop_checkTestArgumentSplitting15" { check_finds_nothing("checkTestArgumentSplitting", "[[ \"$$*\" == \"\" ]]") }
+
+test "prop_checkTestArgumentSplitting16" { check_finds_nothing("checkTestArgumentSplitting", "[[ -v foo[123] ]]") }
+
+test "prop_checkTestArgumentSplitting17" { check_finds_nothing("checkTestArgumentSplitting", "#!/bin/ksh\n[ -e foo* ]") }
+
+test "prop_checkTestArgumentSplitting18" { check_finds("checkTestArgumentSplitting", "#!/bin/ksh\n[ -d foo* ]") }
+
+test "prop_checkTestArgumentSplitting19" { check_finds_nothing("checkTestArgumentSplitting", "[[ var[x] -eq 2*3 ]]") }
+
+test "prop_checkTestArgumentSplitting20" { check_finds("checkTestArgumentSplitting", "[ var[x] -eq 2 ]") }
+
+test "prop_checkTestArgumentSplitting21" { check_finds("checkTestArgumentSplitting", "[ 6 -eq 2*3 ]") }
+
+test "prop_checkSplittingInArrays1" { check_finds("checkSplittingInArrays", "a=( $$var )") }
+
+test "prop_checkSplittingInArrays2" { check_finds("checkSplittingInArrays", "a=( $$(cmd) )") }
+
+test "prop_checkSplittingInArrays3" { check_finds_nothing("checkSplittingInArrays", "a=( \"$$var\" )") }
+
+test "prop_checkSplittingInArrays4" { check_finds_nothing("checkSplittingInArrays", "a=( \"$$(cmd)\" )") }
+
+test "prop_checkSplittingInArrays5" { check_finds_nothing("checkSplittingInArrays", "a=( $$! $$$$ $$# )") }
+
+test "prop_checkSplittingInArrays6" { check_finds_nothing("checkSplittingInArrays", "a=( $${#arr[@]} )") }
+
+test "prop_checkSplittingInArrays7" { check_finds_nothing("checkSplittingInArrays", "a=( foo{1,2} )") }
+
+test "prop_checkSplittingInArrays8" { check_finds_nothing("checkSplittingInArrays", "a=( * )") }
+
+test "prop_checkForLoopGlobVariables1" { check_finds("checkForLoopGlobVariables", "for i in $$var/*.txt; do true; done") }
+
+test "prop_checkForLoopGlobVariables2" {
+    check_finds_nothing("checkForLoopGlobVariables", "for i in \"$$var\"/*.txt; do true; done")
+}
+
+test "prop_checkForLoopGlobVariables3" { check_finds_nothing("checkForLoopGlobVariables", "for i in $$var; do true; done") }

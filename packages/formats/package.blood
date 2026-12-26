@@ -1,0 +1,10 @@
+Package {
+    name: "formats"
+    version: "0.1.0" // x-release-please-version
+    caps: []
+    deps: [
+        Dep { name: "limulus", source: .Workspace }
+        Dep { name: "shell", source: .Workspace }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

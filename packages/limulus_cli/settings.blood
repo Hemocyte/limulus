@@ -1,0 +1,149 @@
+/// Turns flags into settings.
+namespace limulus_cli
+
+pub const SHELLS: [str; 5] = ["sh", "bash", "dash", "ksh", "busybox"]
+
+@derive(Copy, Eq, Show)
+pub enum Color {
+    Auto
+    Always
+    Never
+}
+
+pub struct Settings {
+    pub check: limulus.Options
+    pub format: str = "tty"
+    pub color: Color = .Auto
+    pub wiki_links: u64 = 3
+    pub external_sources: bool = false
+    pub source_paths: Vec<str> = []
+    pub rcfile: Option<str> = .None
+    pub files_from: Vec<str> = []
+}
+
+pub enum Decision {
+    Run { settings: Settings }
+    /// Print something and stop.
+    Version
+    Help
+    ListOptional
+    Refused { message: str, status: u8 }
+}
+
+/// The exit status for a flag that isn't understood.
+pub const BAD_SYNTAX: u8 = 3
+/// The exit status for something ShellCheck doesn't have.
+pub const UNSUPPORTED: u8 = 4
+
+pub fn decide(flags: Vec<Flag>) -> Decision {
+    let s = Settings { check: limulus.Options {} }
+    let named_format = false
+    for f in flags {
+        let value = f.value.clone()
+        match f.name {
+            "shell" => {
+                if !shell.one_of(value, SHELLS) { return unsupported("Unknown shell: $value") }
+                s.check.shell = shell.shell_for_executable(value)
+            }
+            "exclude" => match move codes(value) {
+                .Ok(new) => s.check.excluded.append_cloned(new)
+                .Err(bad) => return .Refused { message: "Invalid number: $bad", status: BAD_SYNTAX }
+            }
+            "include" => match move codes(value) {
+                .Ok(new) => if !new.is_empty() {
+                    let all = s.check.included ?? []
+                    all.append_cloned(new)
+                    s.check.included = .Some(all)
+                }
+                .Err(bad) => return .Refused { message: "Invalid number: $bad", status: BAD_SYNTAX }
+            }
+            "version" => return .Version
+            "list-optional" => return .ListOptional
+            "help" => return .Help
+            "external-sources" => s.external_sources = true
+            "color" => match value {
+                "auto" => s.color = .Auto
+                "always" => s.color = .Always
+                "never" => s.color = .Never
+                _ => return unsupported("Unknown value for --color. Valid options are: auto, always, never")
+            }
+            "source-path" => {
+                for path in value.split(":") { s.source_paths.push(if path.is_empty() { "." } else { path.clone() }) }
+            }
+            "check-sourced" => s.check.check_sourced = true
+            "severity" => match value {
+                "error" => s.check.severity = .Error
+                "warning" => s.check.severity = .Warning
+                "info" => s.check.severity = .Info
+                "style" => s.check.severity = .Style
+                _ => return unsupported(
+                    "Unknown value for --severity. Valid options are: error, warning, info, style",
+                )
+            }
+            "wiki-link-count" => match move number(value) {
+                .Some(n) => s.wiki_links = n
+                .None => return .Refused { message: "Invalid number: $value", status: BAD_SYNTAX }
+            }
+            "norc" => s.check.ignore_config = true
+            "rcfile" => s.rcfile = .Some(value)
+            "enable" => {
+                let names = [x.clone() for x in value.split(",") if !x.is_empty()]
+                let unknown = [x.clone() for x in names if x != "all" && !limulus.is_optional_check(x)]
+                if !unknown.is_empty() {
+                    return unsupported(
+                        "Unrecognized optional checks: ${std.text.join(unknown, ", ")}\nSupported checks: see `limulus --list-optional` (or 'all')",
+                    )
+                }
+                s.check.optional_checks.append_cloned(names)
+            }
+            "extended-analysis" => match value {
+                "true" | "full" => s.check.data_flow = .Some(.Full)
+                "false" | "none" => s.check.data_flow = .Some(.Off)
+                "local" => s.check.data_flow = .Some(.Local)
+                _ => return .Refused {
+                    message: "Invalid extended-analysis value, expected full/local/none (or historical true=full, false=none): $value",
+                    status: BAD_SYNTAX,
+                }
+            }
+            "format" => {
+                // The first one counts.
+                if !named_format { s.format = value }
+                named_format = true
+            }
+            "files-from" => s.files_from.push(value)
+            _ => ()
+        }
+    }
+    .Run(s)
+}
+
+priv fn unsupported(message: str) -> Decision { .Refused { message: message.clone(), status: UNSUPPORTED } }
+
+/// Codes such as `SC1000,2000`, or the first that isn't one.
+priv fn codes(list: str) -> Result<Vec<u32>, str> {
+    let out: Vec<u32> = []
+    for item in list.split(",") {
+        if item.is_empty() { continue }
+        let .Some(n) = number(item) else { return .Err(without_prefix(item)) }
+        // No code is that large.
+        out.push(if n > 1_000_000_000 { 1_000_000_000 } else { n.to_u32() })
+    }
+    .Ok(out)
+}
+
+priv fn without_prefix(text: str) -> str {
+    let out = text.clone()
+    while out.starts_with("SC") { out = out[2..].clone() }
+    out
+}
+
+priv fn number(text: str) -> Option<u64> {
+    let digits = without_prefix(text)
+    if digits.is_empty() { return .None }
+    let n: u64 = 0
+    for c: u32 in digits.chars() {
+        if c < '0' || c > '9' { return .None }
+        if n < 1_000_000_000_000 { n = n * 10 + (c - '0').to_u64() }
+    }
+    .Some(n)
+}

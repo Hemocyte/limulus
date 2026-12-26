@@ -1,0 +1,1299 @@
+/// Data flow analysis: what is known about variables, functions, `$?` and whether a
+/// step can be reached at all, before and after each step. A port of ShellCheck's
+/// `CFGAnalysis.hs`.
+///
+/// Functions are analyzed each time they are called, with a stack of what surrounds
+/// the call. While a function runs, everything it looks up outside itself is recorded
+/// as a dependency. A later call in a context that meets the same dependencies has the
+/// same result, so that is reused.
+namespace analysis
+
+// What is known about a value.
+
+/// Whether a value would be split or expanded if it isn't quoted.
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Spaces {
+    Empty
+    Clean
+    Dirty
+}
+
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Number {
+    Unknown
+    Empty
+    Maybe
+    Surely
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Variable {
+    /// The exact value, as an index into `Engine.literals` plus 1, or 0 if it isn't
+    /// known. ShellCheck keeps this only to debug, but its order decides which of two
+    /// conflicting dependencies wins.
+    literal: u32 = 0
+    pub spaces: Spaces = .Dirty
+    pub number: Number = .Unknown
+    /// The sets of properties it may have. Bit `n` is the set whose bits are `n`.
+    pub properties: u32 = PLAIN
+}
+
+/// Only the set without any property.
+priv const PLAIN: u32 = 1
+
+/// Whether it may hold a number.
+pub fn Variable.may_be_number(v: Variable) -> bool { v.number is .Maybe | .Surely }
+
+/// Whether a variable has a property on some way to here.
+pub fn Variable.may_have(v: Variable, property: u32) -> bool {
+    for n: u32 in 0..32 { if (v.properties >> n) & 1 == 1 && n & property != 0 { return true } }
+    false
+}
+
+/// Whether a variable has a property on every way to here.
+pub fn Variable.must_have(v: Variable, property: u32) -> bool {
+    for n: u32 in 0..32 { if (v.properties >> n) & 1 == 1 && n & property == 0 { return false } }
+    true
+}
+
+/// Applies `change` to each set of properties.
+priv fn with_sets(properties: u32, change: u32 -> u32 from { change }) -> u32 {
+    let out: u32 = 0
+    for n: u32 in 0..32 { if (properties >> n) & 1 == 1 { out |= 1 << change(n) } }
+    out
+}
+
+priv fn merged_spaces(a: Spaces, b: Spaces) -> Spaces {
+    match (a, b) {
+        (.Empty, _) => b
+        (_, .Empty) => a
+        (.Clean, .Clean) => .Clean
+        _ => .Dirty
+    }
+}
+
+priv fn merged_number(a: Number, b: Number) -> Number {
+    match (a, b) {
+        (.Surely, .Surely) => .Surely
+        (.Surely, _) | (_, .Surely) | (.Maybe, _) | (_, .Maybe) => .Maybe
+        (.Empty, .Empty) => .Empty
+        _ => .Unknown
+    }
+}
+
+priv fn merged_variable(a: Variable, b: Variable) -> Variable {
+    Variable {
+        literal: if a.literal == b.literal { a.literal } else { 0 },
+        spaces: merged_spaces(a.spaces, b.spaces),
+        number: merged_number(a.number, b.number),
+        properties: a.properties | b.properties,
+    }
+}
+
+priv fn joined_number(a: Number, b: Number) -> Number {
+    match (a, b) {
+        (.Empty, _) => b
+        (_, .Empty) => a
+        (.Surely, .Surely) => .Surely
+        (.Unknown, _) | (_, .Unknown) => .Unknown
+        _ => .Maybe
+    }
+}
+
+// States
+
+/// What is known at some point, or what a part of the script changes. All of it is
+/// numbers into tables of `Engine`, so that it's cheap to copy.
+@derive(Copy, Eq, Show)
+priv struct State {
+    global: u32 = EMPTY
+    local: u32 = EMPTY
+    prefix: u32 = EMPTY
+    functions: u32 = EMPTY
+    /// The nodes that may have set `$?`, as an index into `Engine.sets` plus 1, or 0 if
+    /// nothing did.
+    exits: u32 = 0
+    unreachable: bool = false
+}
+
+priv const UNREACHABLE: State = State { unreachable: true }
+
+priv fn State.map(s: State, scope: Scope) -> u32 {
+    match scope {
+        .Global => s.global
+        .Local => s.local
+        .Prefix => s.prefix
+    }
+}
+
+priv fn State.set_map(mut s: State, scope: Scope, map: u32) {
+    match scope {
+        .Global => s.global = map
+        .Local => s.local = map
+        .Prefix => s.prefix = map
+    }
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Dependency {
+    Whole { scope: Scope, name: u32, variable: u32 }
+    Properties { scope: Scope, name: u32, properties: u32 }
+    Function { name: u32, targets: u32 }
+    /// Whether the function that starts at `entry` is running already.
+    Running { entry: u32, is: bool }
+    Exits { set: u32 }
+}
+
+/// A function or subshell that is running.
+priv struct Frame {
+    entry: u32
+    is_call: bool
+    /// The step that runs it.
+    from: u32
+    /// The state it was called in.
+    state: State
+    needs: Vec<Dependency> = []
+    known: Set<Dependency>
+    /// Tells it from every other frame.
+    id: u32
+}
+
+/// The ways to look up a variable or function outside the current frame.
+@derive(Copy, Eq, std.EnumTag)
+priv enum Lookup {
+    Any
+    AnyProperties
+    Global
+    GlobalProperties
+    Local
+    LocalProperties
+    Function
+}
+
+/// How many ways there are.
+priv const LOOKUPS: u64 = 7
+
+/// What such a lookup found. A frame starts with the states around it and keeps those, so
+/// a second lookup finds the same, and every frame has it as a dependency already.
+@derive(Copy)
+priv struct Found {
+    /// The frame it was looked up in, or 0 for none.
+    frame: u32 = 0
+    /// A variable, a set of functions or a set of sets of properties.
+    value: u32 = 0
+    scope: Scope = .Global
+}
+
+priv struct Cached {
+    needs: Vec<Dependency>
+    result: State
+}
+
+@derive(Copy)
+priv struct Settled {
+    step: u32
+    before: State
+    after: State
+}
+
+/// The states of the steps of one run of a function or subshell.
+priv struct Run {
+    needs: Vec<Dependency>
+    states: Vec<Settled>
+}
+
+/// The steps next to each step.
+priv struct Neighbors {
+    /// Where those of each step start in `steps`. Those of the next step follow.
+    starts: Vec<u32>
+    steps: Vec<u32>
+}
+
+/// Groups steps by the one that `key` gives, in the order of the edges.
+priv fn neighbors(count: u64, edges: Vec<Edge>, key: Edge -> Option<(u32, u32)>) -> Neighbors {
+    let starts: Vec<u32> = Vec.filled(count + 1, 0)
+    for e in edges { if key(e) is .Some(pair) { starts[pair.0.to_u64()] += 1 } }
+    // First where those of each step end. Going backward turns that into where they start.
+    let total: u32 = 0
+    for i in 0..count + 1 {
+        total += starts[i]
+        starts[i] = total
+    }
+    let steps: Vec<u32> = Vec.filled(total.to_u64(), 0)
+    for k in 0..edges.len() {
+        let .Some(pair) = key(edges[edges.len() - 1 - k]) else { continue }
+        starts[pair.0.to_u64()] -= 1
+        steps[starts[pair.0.to_u64()].to_u64()] = pair.1
+    }
+    Neighbors { starts, steps }
+}
+
+/// The range in `steps` of those next to a step.
+priv fn Neighbors.range(n: Neighbors, step: u32) -> (u64, u64) {
+    (n.starts[step.to_u64()].to_u64(), n.starts[step.to_u64() + 1].to_u64())
+}
+
+/// The most merges of map nodes to remember. It has to be a power of 2.
+priv const MOST_MERGES: u64 = 4096
+
+/// A merge of two map nodes. In the same frame it gives the same again, and every frame
+/// has the dependencies already.
+/// The key and the level aren't in here, since `Maps` only uses a node at one place in a map.
+@derive(Copy)
+priv struct Merge {
+    frame: u32 = 0
+    what: Merged = .Globals
+    a: u32 = 0
+    b: u32 = 0
+    result: u32 = 0
+}
+
+priv struct Engine {
+    maps: Maps
+    variables: Vec<Variable> = []
+    variable_index: Map<Variable, u32> = Map.new()
+    /// Sets of numbers: of nodes that set `$?`, or of functions by their first step,
+    /// where 0 is an unknown one.
+    sets: Vec<Vec<u32>> = []
+    set_index: Map<Vec<u32>, u32> = Map.new()
+    /// The last merges, each at a place that depends on its nodes. The length is a power
+    /// of 2.
+    merges: Vec<Merge>
+    /// What `union` gave for two sets.
+    unions: Map<(u32, u32), u32> = Map.new()
+    literals: Vec<str> = []
+    literal_index: Map<str, u32> = Map.new()
+    /// The last step of each function, by its first.
+    ends: Map<u32, u32> = Map.new()
+    /// The steps before each step, by regular flow, and all steps after it.
+    before: Neighbors
+    after: Neighbors
+    /// Where the state of each step is among those of the frame that runs it. No two
+    /// frames run the same step, since each function and subshell has steps of its own and
+    /// recursion isn't followed.
+    settled: Vec<u32>
+    status: u32 = 0
+    // Where it is now.
+    step: u32 = 0
+    input: State = State {}
+    output: State = State {}
+    frames: Vec<Frame> = []
+    /// How many frames there have been.
+    made: u32 = 0
+    /// The last lookup of each name in each way.
+    found: Vec<Found>
+    cache: Map<u32, Vec<Cached>> = Map.new()
+    use_cache: bool = true
+    runs: Map<Vec<u32>, Run> = Map.new()
+}
+
+/// How many steps one function may take to settle, and how many before the end the
+/// cache is no longer used.
+priv const MOST_ROUNDS: u64 = 1_000_000
+priv const LAST_ROUNDS: u64 = 10_000
+/// How many results to remember for a function.
+priv const REMEMBERED: u64 = 10
+
+priv const INTEGER_VALUE: Variable = Variable { spaces: .Clean, number: .Surely }
+priv const UNKNOWN_FUNCTION: u32 = 0
+
+pub fn Engine.variable(mut e: Engine, v: Variable) -> u32 {
+    if e.variable_index.lookup(v) is .Some(at) { return at }
+    let at = e.variables.len().to_u32()
+    e.variables.push(v)
+    e.variable_index.insert(v, at)
+    at
+}
+
+pub fn Engine.set(mut e: Engine, move set: Vec<u32>) -> u32 {
+    if e.set_index.lookup(set) is .Some(at) { return at }
+    let at = e.sets.len().to_u32()
+    e.sets.push(set.clone())
+    e.set_index.insert(set, at)
+    at
+}
+
+pub fn Engine.literal(mut e: Engine, text: view str) -> u32 {
+    if e.literal_index.lookup(text) is .Some(at) { return at + 1 }
+    let at = e.literals.len().to_u32()
+    e.literals.push(text.to_owned())
+    e.literal_index.insert(text.to_owned(), at)
+    at + 1
+}
+
+pub fn Engine.union(mut e: Engine, a: u32, b: u32) -> u32 {
+    if a == b { return a }
+    if e.unions.lookup((a, b)) is .Some(old) { return old }
+    let set = e.new_union(a, b)
+    e.unions.insert((a, b), set)
+    set
+}
+
+priv fn Engine.new_union(mut e: Engine, a: u32, b: u32) -> u32 {
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    let k: u64 = 0
+    let x: view Vec<u32> = e.sets[a.to_u64()]
+    let y: view Vec<u32> = e.sets[b.to_u64()]
+    while i < x.len() || k < y.len() {
+        if k == y.len() || (i < x.len() && x[i] < y[k]) {
+            out.push(x[i])
+            i += 1
+        } else {
+            if i < x.len() && x[i] == y[k] { i += 1 }
+            out.push(y[k])
+            k += 1
+        }
+    }
+    if out.len() == x.len() { return a }
+    if out.len() == y.len() { return b }
+    e.set(out)
+}
+
+/// The unset variable, whose value is known to be empty.
+pub fn Engine.unset(mut e: Engine) -> Variable {
+    Variable { literal: e.literal(""), spaces: .Empty, number: .Empty }
+}
+
+pub fn Engine.same(e: Engine, a: State, b: State) -> bool {
+    // Like ShellCheck, this leaves out the exit codes.
+    a.unreachable == b.unreachable && e.maps.equal(a.global, b.global) && e.maps.equal(a.local, b.local)
+        && e.maps.equal(a.prefix, b.prefix) && e.maps.equal(a.functions, b.functions)
+}
+
+/// `base` with the changes in `over`.
+pub fn Engine.patch(mut e: Engine, base: State, over: State) -> State {
+    State {
+        global: e.maps.patch(base.global, over.global),
+        local: e.maps.patch(base.local, over.local),
+        prefix: e.maps.patch(base.prefix, over.prefix),
+        functions: e.maps.patch(base.functions, over.functions),
+        exits: if over.exits == 0 { base.exits } else { over.exits },
+        unreachable: base.unreachable || over.unreachable,
+    }
+}
+
+// Looking things up. What isn't in the input comes from where the function was called,
+// which makes it a dependency of the function and of those it was called by.
+
+pub fn Engine.depend(mut e: Engine, from: u64, dependency: Dependency) {
+    for i in from..e.frames.len() {
+        if e.frames[i].known.insert(dependency) { e.frames[i].needs.push(dependency) }
+    }
+}
+
+priv fn Engine.in_state(e: Engine, s: State, name: u32) -> Option<(u32, Scope)> {
+    if e.maps.lookup(s.prefix, name) is .Some(v) { return .Some((v, .Prefix)) }
+    if e.maps.lookup(s.local, name) is .Some(v) { return .Some((v, .Local)) }
+    if e.maps.lookup(s.global, name) is .Some(v) { return .Some((v, .Global)) }
+    .None
+}
+
+/// What a lookup in the current frame found before.
+priv fn Engine.recall(e: Engine, how: Lookup, name: u32) -> Option<Found> {
+    let found = e.found[name.to_u64() * LOOKUPS + how.tag()]
+    if found.frame == e.frames[e.frames.len() - 1].id { .Some(found) } else { .None }
+}
+
+priv fn Engine.remember(mut e: Engine, how: Lookup, name: u32, value: u32, scope: Scope) {
+    let frame = e.frames[e.frames.len() - 1].id
+    e.found[name.to_u64() * LOOKUPS + how.tag()] = Found { frame, value, scope }
+}
+
+pub fn Engine.read(mut e: Engine, name: u32) -> u32 {
+    if e.in_state(e.input, name) is .Some(found) { return found.0 }
+    if e.recall(.Any, name) is .Some(found) { return found.value }
+    let i = e.frames.len()
+    let found: Option<(u32, Scope)> = .None
+    while i > 0 && found is .None {
+        i -= 1
+        found = e.in_state(e.frames[i].state, name)
+    }
+    let (variable, scope) = if found is .Some(f) { f } else { (e.variable(Variable {}), Scope.Global) }
+    e.depend(i, .Whole { scope, name, variable })
+    e.remember(.Any, name, variable, scope)
+    variable
+}
+
+/// Only the properties, so that the value doesn't become a dependency.
+pub fn Engine.read_properties(mut e: Engine, name: u32) -> (u32, Scope) {
+    if e.in_state(e.input, name) is .Some(found) {
+        return (e.variables[found.0.to_u64()].properties, found.1)
+    }
+    if e.recall(.AnyProperties, name) is .Some(found) { return (found.value, found.scope) }
+    let i = e.frames.len()
+    let found: Option<(u32, Scope)> = .None
+    while i > 0 && found is .None {
+        i -= 1
+        found = e.in_state(e.frames[i].state, name)
+    }
+    let result = if found is .Some(f) { (e.variables[f.0.to_u64()].properties, f.1) } else { (PLAIN, Scope.Global) }
+    e.depend(i, .Properties { scope: result.1, name, properties: result.0 })
+    e.remember(.AnyProperties, name, result.0, result.1)
+    result
+}
+
+pub fn Engine.read_global(mut e: Engine, name: u32) -> u32 {
+    let found = e.maps.lookup(e.input.global, name)
+    if found is .Some(v) { return v }
+    if e.recall(.Global, name) is .Some(old) { return old.value }
+    let i = e.frames.len()
+    while i > 0 && found is .None {
+        i -= 1
+        found = e.maps.lookup(e.frames[i].state.global, name)
+    }
+    let variable = found ?? e.variable(Variable {})
+    e.depend(i, .Whole { scope: .Global, name, variable })
+    e.remember(.Global, name, variable, .Global)
+    variable
+}
+
+pub fn Engine.read_global_properties(mut e: Engine, name: u32) -> u32 {
+    let found = e.maps.lookup(e.input.global, name)
+    if found is .Some(v) { return e.variables[v.to_u64()].properties }
+    if e.recall(.GlobalProperties, name) is .Some(old) { return old.value }
+    let i = e.frames.len()
+    while i > 0 && found is .None {
+        i -= 1
+        found = e.maps.lookup(e.frames[i].state.global, name)
+    }
+    let properties = if found is .Some(v) { e.variables[v.to_u64()].properties } else { PLAIN }
+    e.depend(i, .Properties { scope: .Global, name, properties })
+    e.remember(.GlobalProperties, name, properties, .Global)
+    properties
+}
+
+/// The frame of the current function, or how many there are if it isn't in one. Frames
+/// from there on are subshells in the function.
+pub fn Engine.function_frame(e: Engine) -> u64 {
+    let i = e.frames.len()
+    while i > 0 && !e.frames[i - 1].is_call { i -= 1 }
+    i
+}
+
+pub fn Engine.read_local(mut e: Engine, name: u32) -> u32 {
+    let found = e.maps.lookup(e.input.local, name)
+    if found is .Some(v) { return v }
+    if e.recall(.Local, name) is .Some(old) { return old.value }
+    let stop = e.function_frame()
+    let i = e.frames.len()
+    while i > stop && found is .None {
+        i -= 1
+        found = e.maps.lookup(e.frames[i].state.local, name)
+    }
+    let variable = if found is .Some(v) { v } else {
+        let unset = e.unset()
+        e.variable(unset)
+    }
+    e.depend(i, .Whole { scope: .Local, name, variable })
+    e.remember(.Local, name, variable, .Local)
+    variable
+}
+
+priv fn Engine.local_or_prefix(e: Engine, s: State, name: u32) -> Option<(u32, Scope)> {
+    if e.maps.lookup(s.local, name) is .Some(v) { return .Some((v, .Local)) }
+    if e.maps.lookup(s.prefix, name) is .Some(v) { return .Some((v, .Prefix)) }
+    .None
+}
+
+pub fn Engine.read_local_properties(mut e: Engine, name: u32) -> u32 {
+    if e.local_or_prefix(e.input, name) is .Some(found) { return e.variables[found.0.to_u64()].properties }
+    if e.recall(.LocalProperties, name) is .Some(found) { return found.value }
+    let stop = e.function_frame()
+    let i = e.frames.len()
+    let found: Option<(u32, Scope)> = .None
+    while i > stop && found is .None {
+        i -= 1
+        found = e.local_or_prefix(e.frames[i].state, name)
+    }
+    let result = if found is .Some(f) { (e.variables[f.0.to_u64()].properties, f.1) } else { (PLAIN, Scope.Local) }
+    e.depend(i, .Properties { scope: result.1, name, properties: result.0 })
+    e.remember(.LocalProperties, name, result.0, result.1)
+    result.0
+}
+
+/// The functions that a name may refer to, as a set.
+pub fn Engine.read_function(mut e: Engine, name: u32) -> u32 {
+    let found = e.maps.lookup(e.input.functions, name)
+    if found is .Some(set) { return set }
+    if e.recall(.Function, name) is .Some(old) { return old.value }
+    let i = e.frames.len()
+    while i > 0 && found is .None {
+        i -= 1
+        found = e.maps.lookup(e.frames[i].state.functions, name)
+    }
+    let targets = if found is .Some(set) { set } else { e.set([UNKNOWN_FUNCTION]) }
+    e.depend(i, .Function { name, targets })
+    e.remember(.Function, name, targets, .Global)
+    targets
+}
+
+pub fn Engine.read_exits(mut e: Engine) -> u32 {
+    if e.input.exits != 0 { return e.input.exits - 1 }
+    let i = e.frames.len()
+    let found: u32 = 0
+    while i > 0 && found == 0 {
+        i -= 1
+        found = e.frames[i].state.exits
+    }
+    let set = if found == 0 { e.set([]) } else { found - 1 }
+    e.depend(i, .Exits(set))
+    set
+}
+
+// Writing to the output
+
+pub fn Engine.write(mut e: Engine, scope: Scope, name: u32, v: Variable) {
+    let value = e.variable(v)
+    let map = e.maps.insert(e.output.map(scope), name, value)
+    e.output.set_map(scope, map)
+}
+
+/// Writes a variable where it's defined.
+pub fn Engine.write_variable(mut e: Engine, name: u32, v: Variable) {
+    let found = e.read_properties(name)
+    // A variable set only for one command becomes local in the function it calls.
+    e.write(if found.1 is .Global { .Global } else { .Local }, name, v)
+}
+
+pub fn Engine.write_function(mut e: Engine, name: u32, entry: u32) {
+    let set = e.set([entry])
+    e.output.functions = e.maps.insert(e.output.functions, name, set)
+}
+
+// Merging states
+
+@derive(Copy, Eq)
+priv enum Merged {
+    Globals
+    Others
+    Functions
+}
+
+pub fn Engine.merge_maps(mut e: Engine, a: u32, b: u32, what: Merged, key: u32, size: u32) -> u32 {
+    if a == b { return a }
+    let frame = e.frames[e.frames.len() - 1].id
+    let place = (a.to_u64() * 31 + b.to_u64()) & (e.merges.len() - 1)
+    let old = e.merges[place]
+    if old.a == a && old.b == b && old.what == what && old.frame == frame { return old.result }
+    let result = e.merge_nodes(a, b, what, key, size)
+    e.merges[place] = Merge { frame, what, a, b, result }
+    result
+}
+
+pub fn Engine.merge_nodes(mut e: Engine, a: u32, b: u32, what: Merged, key: u32, size: u32) -> u32 {
+    let x = e.maps.nodes[a.to_u64()]
+    let y = e.maps.nodes[b.to_u64()]
+    let children = x
+    let is_a = true
+    let is_b = true
+    for i: u32 in 0..8 {
+        let left = x[i.to_u64()]
+        let right = y[i.to_u64()]
+        if left == right { continue }
+        let at = key + i * size
+        let child = if size > 1 {
+            e.merge_maps(left, right, what, at, size / 8)
+        } else if what is .Functions {
+            let p = if left == 0 { e.read_function(at) } else { left - 1 }
+            let q = if right == 0 { e.read_function(at) } else { right - 1 }
+            e.union(p, q) + 1
+        } else {
+            let p = if left == 0 { e.missing(what, at) } else { left - 1 }
+            let q = if right == 0 { e.missing(what, at) } else { right - 1 }
+            e.merged(p, q) + 1
+        }
+        if child != left { is_a = false }
+        if child != right { is_b = false }
+        children[i.to_u64()] = child
+    }
+    if is_b { b } else if is_a { a } else { e.maps.node(children) }
+}
+
+priv fn Engine.merged(mut e: Engine, a: u32, b: u32) -> u32 {
+    if a == b { return a }
+    let x = e.variables[a.to_u64()]
+    let y = e.variables[b.to_u64()]
+    let both = merged_variable(x, y)
+    if both == x { a } else if both == y { b } else { e.variable(both) }
+}
+
+pub fn Engine.missing(mut e: Engine, what: Merged, name: u32) -> u32 {
+    if what is .Globals { e.read_global(name) } else { e.read(name) }
+}
+
+pub fn Engine.merge(mut e: Engine, a: State, b: State) -> State {
+    if a.unreachable && b.unreachable { return UNREACHABLE }
+    // Variables that one of the two doesn't have come from outside, not from the input.
+    let input = e.input
+    e.input = State {}
+    let top = e.maps.top
+    let out = State {
+        global: e.merge_maps(a.global, b.global, .Globals, 0, top),
+        local: e.merge_maps(a.local, b.local, .Others, 0, top),
+        prefix: e.merge_maps(a.prefix, b.prefix, .Others, 0, top),
+        functions: e.merge_maps(a.functions, b.functions, .Functions, 0, top),
+    }
+    if a.exits != 0 || b.exits != 0 {
+        let p = if a.exits == 0 { e.read_exits() } else { a.exits - 1 }
+        let q = if b.exits == 0 { e.read_exits() } else { b.exits - 1 }
+        out.exits = e.union(p, q) + 1
+    }
+    e.input = input
+    out
+}
+
+// Running steps
+
+pub fn Engine.run_step(mut e: Engine, g: Graph, step: u32) {
+    match g.steps[step.to_u64()] {
+        .Structural | .Marker | .Entry | .ResolvedExit => ()
+        .DropPrefixAssignments => e.output.prefix = EMPTY
+        .SetExitCode(id) => e.output.exits = e.set([id]) + 1
+        .UnresolvedExit | .Unreachable => e.output.unreachable = true
+        .Effects(list) => for effect in list { e.run_effect(effect) }
+        .Execute { name } => if name is .Some(n) { e.run_command(g, n) }
+        .ExecuteSubshell { entry, exit } => {
+            // Only `$?` gets out of a subshell.
+            let before = e.output
+            e.run_cached(g, entry, exit, false)
+            before.exits = e.output.exits
+            e.output = before
+        }
+    }
+}
+
+pub fn Engine.run_effect(mut e: Engine, effect: Effect) {
+    match effect {
+        .Read { name } => {
+            if name == e.status {
+                let _ = e.read_exits()
+            } else {
+                let _ = e.read(name)
+            }
+        }
+        .Write { scope, name, value } => {
+            let v = e.value_of(value)
+            if scope is .Some(s) {
+                v.properties = match s {
+                    .Global => e.read_global_properties(name)
+                    .Local => e.read_local_properties(name)
+                    .Prefix => PLAIN
+                }
+                e.write(s, name, v)
+            } else {
+                let found = e.read_properties(name)
+                v.properties = found.0
+                e.write(if found.1 is .Global { .Global } else { .Local }, name, v)
+            }
+        }
+        .SetProperties { scope, name, properties } => {
+            let v = e.scoped(scope, name)
+            v.properties = with_sets(v.properties, { n => n | properties })
+            e.write_scoped(scope, name, v)
+        }
+        .UnsetProperties { scope, name, properties } => {
+            let v = e.scoped(scope, name)
+            v.properties = with_sets(v.properties, { n => n & (31 ^ properties) })
+            e.write_scoped(scope, name, v)
+        }
+        .DefineFunction { name, entry, .. } => e.write_function(name, entry)
+        .Undefine { name, variable, function } => {
+            if variable {
+                let unset = e.unset()
+                e.write_variable(name, unset)
+            }
+            if function { e.write_function(name, UNKNOWN_FUNCTION) }
+        }
+    }
+}
+
+pub fn Engine.scoped(mut e: Engine, scope: Option<Scope>, name: u32) -> Variable {
+    let variable = if scope is .Some(s) {
+        if s is .Global { e.read_global(name) } else { e.read_local(name) }
+    } else {
+        e.read(name)
+    }
+    e.variables[variable.to_u64()]
+}
+
+pub fn Engine.write_scoped(mut e: Engine, scope: Option<Scope>, name: u32, v: Variable) {
+    if scope is .Some(s) {
+        e.write(if s is .Global { .Global } else { .Local }, name, v)
+    } else {
+        e.write_variable(name, v)
+    }
+}
+
+pub fn Engine.value_of(mut e: Engine, value: Value) -> Variable {
+    match value {
+        .Array | .Text => Variable {}
+        .Integer => INTEGER_VALUE
+        .Computed(parts) => {
+            let all = e.unset()
+            for part in parts {
+                let next = match part {
+                    .Literal(text) => e.known_value(text)
+                    .Variable(name) => {
+                        let at = e.read(name)
+                        let v = e.variables[at.to_u64()]
+                        if v.must_have(INTEGER) { INTEGER_VALUE } else { v }
+                    }
+                    .Integer => INTEGER_VALUE
+                    .Unknown => Variable {}
+                }
+                all = e.joined(all, next)
+            }
+            all
+        }
+    }
+}
+
+/// The value of `$a$b`.
+pub fn Engine.joined(mut e: Engine, a: Variable, b: Variable) -> Variable {
+    let literal: u32 = 0
+    if a.literal != 0 && b.literal != 0 {
+        let x: view str = e.literals[a.literal.to_u64() - 1]
+        let y: view str = e.literals[b.literal.to_u64() - 1]
+        literal = if x.is_empty() { b.literal } else if y.is_empty() { a.literal } else {
+            let both = "$x$y"
+            e.literal(both)
+        }
+    }
+    let spaces: Spaces = match (a.spaces, b.spaces) {
+        (.Empty, _) => b.spaces
+        (_, .Empty) => a.spaces
+        (.Clean, .Clean) => .Clean
+        _ => .Dirty
+    }
+    Variable { literal, spaces, number: joined_number(a.number, b.number) }
+}
+
+pub fn Engine.known_value(mut e: Engine, text: view str) -> Variable {
+    let literal = e.literal(text)
+    if text.is_empty() { return Variable { literal, spaces: .Empty, number: .Empty } }
+    let spaces: Spaces = .Clean
+    let numeric = true
+    let i: u64 = 0
+    for c: u32 in text.chars() {
+        if c == ' ' || c == '\t' || c == '\n' || c == '*' || c == '?' || c == '[' { spaces = .Dirty }
+        if (c < '0' || c > '9') && !(i == 0 && c == '-') { numeric = false }
+        i += 1
+    }
+    Variable { literal, spaces, number: if numeric { .Surely } else { .Unknown } }
+}
+
+// Functions and subshells
+
+/// Runs every function that a command may be, and merges what they do.
+pub fn Engine.run_command(mut e: Engine, g: Graph, name: u32) {
+    let set = e.read_function(name)
+    let targets = e.sets[set.to_u64()].clone()
+    let original = e.output
+    let merged: Option<State> = .None
+    for entry in targets {
+        e.output = original
+        e.run_function(g, entry)
+        merged = .Some(if merged is .Some(m) { e.merge(m, e.output) } else { e.output })
+    }
+    e.output = e.patch(original, merged ?? original)
+}
+
+pub fn Engine.run_function(mut e: Engine, g: Graph, entry: u32) {
+    if entry == UNKNOWN_FUNCTION { return }
+    // ShellCheck doesn't follow recursion either.
+    let i = e.frames.len()
+    let running = false
+    while i > 0 && !running {
+        i -= 1
+        running = e.frames[i].entry == entry
+    }
+    e.depend(i, .Running { entry, is: running })
+    if running { return }
+    e.run_cached(g, entry, e.ends.lookup(entry) ?? entry, true)
+}
+
+pub fn Engine.run_cached(mut e: Engine, g: Graph, entry: u32, exit: u32, is_call: bool) {
+    let found: Option<State> = .None
+    if e.use_cache && e.cache.get_view(entry) is .Some(list) {
+        for i in 0..list.len() {
+            if e.meets(entry, list[i].needs) {
+                found = .Some(list[i].result)
+                break
+            }
+        }
+    }
+    if found is .None {
+        let (needs, state) = e.run_frame(g, entry, exit, is_call)
+        let result = state ?? UNREACHABLE
+        // The local variables of a function end with it.
+        if is_call && state is .Some(_) { result.local = EMPTY }
+        let list: Vec<Cached> = [Cached { needs, result }]
+        if e.cache.remove(entry) is .Some(old) {
+            old.truncate(REMEMBERED)
+            list.append_move(old)
+        }
+        e.cache.insert(entry, list)
+        found = .Some(result)
+    }
+    if found is .Some(result) { e.output = e.patch(e.output, result) }
+}
+
+/// Runs a function or subshell in a frame of its own. Gives what it depends on and the
+/// state it ends in, if it gets there.
+pub fn Engine.run_frame(mut e: Engine, g: Graph, entry: u32, exit: u32, is_call: bool)
+    -> (Vec<Dependency>, Option<State>)
+{
+    let input = e.input
+    let output = e.output
+    let step = e.step
+    e.made += 1
+    e.frames.push(Frame { entry, is_call, from: step, state: output, known: Set.new(), id: e.made })
+    let states = e.settle(g, entry)
+    let needs: Vec<Dependency> = []
+    if move e.frames.try_pop() is .Some(frame) { needs = frame.needs }
+    e.input = input
+    e.output = output
+    e.step = step
+    let path: Vec<u32> = [entry, step]
+    for i in 0..e.frames.len() { path.push(e.frames[e.frames.len() - 1 - i].from) }
+    let end: Option<State> = .None
+    for s in states { if s.step == exit { end = .Some(s.after) } }
+    e.runs.insert(path, Run { needs: needs.clone(), states })
+    (needs, end)
+}
+
+/// Whether what a cached result depends on is the same here.
+pub fn Engine.meets(e: Engine, entry: u32, needs: Vec<Dependency>) -> bool {
+    for need in needs {
+        let fine = match need {
+            .Whole { scope, name, variable } => {
+                let (found, at) = e.peek(scope, name)
+                at == scope && found == e.variables[variable.to_u64()]
+            }
+            .Properties { scope, name, properties } => {
+                let (found, at) = e.peek(scope, name)
+                at == scope && found.properties == properties
+            }
+            .Function { name, targets } => e.peek_function(name) == .Some(targets)
+            .Running { entry: other, is } => other == entry || is == e.frames.any { f => f.entry == other }
+            .Exits(set) => e.peek_exits() == .Some(set)
+        }
+        if !fine { return false }
+    }
+    true
+}
+
+pub fn Engine.peek(e: Engine, scope: Scope, name: u32) -> (Variable, Scope) {
+    let found = e.in_state(e.input, name)
+    let i = e.frames.len()
+    while i > 0 && found is .None {
+        i -= 1
+        found = e.in_state(e.frames[i].state, name)
+    }
+    if found is .Some(f) { return (e.variables[f.0.to_u64()], f.1) }
+    if scope is .Global { return (Variable {}, .Global) }
+    (Variable { literal: 1, spaces: .Empty, number: .Empty }, .Local)
+}
+
+pub fn Engine.peek_function(e: Engine, name: u32) -> Option<u32> {
+    let found = e.maps.lookup(e.input.functions, name)
+    let i = e.frames.len()
+    while i > 0 && found is .None {
+        i -= 1
+        found = e.maps.lookup(e.frames[i].state.functions, name)
+    }
+    if found is .None { return e.set_index.lookup([UNKNOWN_FUNCTION]) }
+    found
+}
+
+pub fn Engine.peek_exits(e: Engine) -> Option<u32> {
+    let found = e.input.exits
+    let i = e.frames.len()
+    while i > 0 && found == 0 {
+        i -= 1
+        found = e.frames[i].state.exits
+    }
+    if found == 0 { return e.set_index.lookup([]) }
+    .Some(found - 1)
+}
+
+/// Runs the steps from `entry` until nothing changes.
+pub fn Engine.settle(mut e: Engine, g: Graph, entry: u32) -> Vec<Settled> {
+    let states: Vec<Settled> = []
+    let pending: Vec<u32> = [entry]
+    let rounds = MOST_ROUNDS
+    while pending.try_pop() is .Some(step) {
+        if rounds == LAST_ROUNDS { e.use_cache = false }
+        if rounds == 0 { break }
+        rounds -= 1
+        let (first, last) = e.before.range(step)
+        let input: Option<State> = .None
+        for i in first..last {
+            let at = e.settled[e.before.steps[i].to_u64()]
+            if at == NOWHERE { continue }
+            let state = states[at.to_u64()].after
+            if state.unreachable { continue }
+            input = .Some(if input is .Some(i) { e.merge(i, state) } else { state })
+        }
+        let start = input ?? (if first == last { State {} } else { UNREACHABLE })
+        e.input = start
+        e.output = start
+        e.step = step
+        e.run_step(g, step)
+        let result = Settled { step, before: start, after: e.output }
+        let at = e.settled[step.to_u64()]
+        if at != NOWHERE {
+            let old = states[at.to_u64()].after
+            states[at.to_u64()] = result
+            if e.same(old, result.after) { continue }
+        } else {
+            e.settled[step.to_u64()] = states.len().to_u32()
+            states.push(result)
+        }
+        let (next, end) = e.after.range(step)
+        for i in next..end { add_pending(mut pending, e.after.steps[i]) }
+    }
+    for s in states { e.settled[s.step.to_u64()] = NOWHERE }
+    states
+}
+
+/// Puts something in between.
+priv fn put_at(mut list: Vec<u32>, at: u64, x: u32) {
+    list.push(x)
+    let i = list.len() - 1
+    while i > at {
+        list[i] = list[i - 1]
+        i -= 1
+    }
+    list[at] = x
+}
+
+/// Adds a step to those to run, the lowest of which is last.
+priv fn add_pending(mut pending: Vec<u32>, step: u32) {
+    let i = pending.len()
+    while i > 0 && pending[i - 1] < step { i -= 1 }
+    if i > 0 && pending[i - 1] == step { return }
+    put_at(mut pending, i, step)
+}
+
+// The result
+
+/// The outcome of the analysis.
+///
+/// Checks ask about a few variables at a few steps. So the runs that reached a step
+/// aren't merged up front, but only for the variable that is asked for.
+pub struct Flow {
+    graph: Graph
+    variables: Vec<Variable>
+    sets: Vec<Vec<u32>>
+    maps: Maps
+    /// For each run, the state in which what it depends on is met.
+    bases: Vec<State>
+    seen: Vec<Seen>
+    /// The last of `seen` for each step, or `NOWHERE` if nothing reached it.
+    last_seen: Vec<u32>
+    /// The immediate post-dominator of each step, as the range of numbers of those it
+    /// post-dominates. Empty if the script has no function and no `$?`.
+    dominated: Vec<(u32, u32)>
+}
+
+/// What a run says about the state before a step. The rest is in the base of the run.
+@derive(Copy)
+priv struct Seen {
+    state: State
+    base: u32
+    /// Another one for the same step.
+    previous: u32
+}
+
+/// The state at some point in the script.
+@derive(Copy)
+pub struct Moment {
+    /// The last of `Flow.seen` for the step.
+    seen: u32
+    unreachable: bool
+}
+
+pub fn Flow.analyze(t: shell.Tree, rules: Rules) -> Flow {
+    let g = Graph.build(t, rules)
+    let reads_status = g.index.contains("?")
+    let status = g.name("?")
+    let count = g.steps.len()
+    let merges: u64 = 1
+    while merges < count && merges < MOST_MERGES { merges *= 2 }
+    let e = Engine {
+        maps: Maps.new(g.names.len()),
+        found: Vec.filled(g.names.len() * LOOKUPS, Found {}),
+        status,
+        before: neighbors(count, g.edges, { e => if e.kind is .Flow { .Some((e.to, e.from)) } else { .None } }),
+        after: neighbors(count, g.edges, { e => .Some((e.from, e.to)) }),
+        settled: Vec.filled(count, NOWHERE),
+        merges: Vec.filled(merges, Merge {}),
+    }
+    // `peek` counts on this being the first.
+    e.literal("")
+    for step in g.steps {
+        if step is .Effects(list) {
+            for effect in list { if effect is .DefineFunction { entry, exit, .. } { e.ends.insert(entry, exit) } }
+        }
+    }
+    let environment = State { global: e.known_variables(g) }
+
+    let main = g.ranges[t.root.index]
+    e.input = environment
+    e.output = environment
+    e.step = main.first
+    let (_, ended) = e.run_frame(g, main.first, main.last, false)
+    let end = ended ?? State {}
+
+    // Functions that are never called may be used by a script that sources this one.
+    let reached: Vec<bool> = Vec.filled(count, false)
+    e.runs.for_each { _, run => for s in run.states { reached[s.step.to_u64()] = true } }
+    let functions: Vec<u32> = []
+    for set in e.maps.values(end.functions) {
+        for entry in e.sets[set.to_u64()] {
+            if entry != UNKNOWN_FUNCTION && !reached[entry.to_u64()] && !functions.contains(entry) {
+                functions.push(entry)
+            }
+        }
+    }
+    functions.sort()
+    let outside = e.patch(environment, end)
+    outside.exits = 0
+    for entry in functions {
+        e.input = outside
+        e.output = outside
+        e.step = entry
+        e.run_function(g, entry)
+    }
+
+    // Each run says what changed in it. With what it depended on, that is the state.
+    let runs = std.mem.replace(mut e.runs, Map.new())
+    // The first is for steps that no run can reach.
+    let bases: Vec<State> = [State {}]
+    let seen: Vec<Seen> = []
+    let last_seen: Vec<u32> = Vec.filled(count, NOWHERE)
+    for run in runs.values_view() {
+        let base = bases.len().to_u32()
+        bases.push(e.state_from(run.needs))
+        for s in run.states {
+            let previous = last_seen[s.step.to_u64()]
+            // ShellCheck forgets everything when it merges two unreachable states. Only the
+            // first ones can be merged with each other.
+            if s.before.unreachable && previous != NOWHERE {
+                let first = seen[previous.to_u64()]
+                if first.state.unreachable && first.previous == NOWHERE {
+                    seen[previous.to_u64()] = Seen { state: UNREACHABLE, base: 0, previous: NOWHERE }
+                    continue
+                }
+            }
+            last_seen[s.step.to_u64()] = seen.len().to_u32()
+            seen.push(Seen { state: s.before, base, previous })
+        }
+    }
+    // Only checks about functions and `$?` ask for it.
+    let dominated = if reads_status || !e.ends.is_empty() { post_dominated(g, main.last) } else { [] }
+    Flow {
+        variables: std.mem.replace(mut e.variables, []),
+        sets: std.mem.replace(mut e.sets, []),
+        maps: std.mem.replace(mut e.maps, Maps.new(1)),
+        bases,
+        seen,
+        last_seen,
+        dominated,
+        graph: g,
+    }
+}
+
+/// The variables that every script has. Those that this one doesn't mention are left out,
+/// since nothing can look them up.
+pub fn Engine.known_variables(mut e: Engine, g: Graph) -> u32 {
+    let map = EMPTY
+    let any = e.variable(Variable {})
+    for name in shell.data.INTERNAL_VARIABLES {
+        if g.index.lookup(name) is .Some(at) { map = e.maps.insert(map, at, any) }
+    }
+    let clean = e.variable(Variable { spaces: .Clean })
+    for name in shell.data.VARIABLES_WITHOUT_SPACES {
+        if g.index.lookup(name) is .Some(at) { map = e.maps.insert(map, at, clean) }
+    }
+    let integer = e.variable(INTEGER_VALUE)
+    for name in shell.data.SPECIAL_INTEGER_VARIABLES {
+        if g.index.lookup(name) is .Some(at) { map = e.maps.insert(map, at, integer) }
+    }
+    map
+}
+
+/// The state in which these dependencies are met.
+pub fn Engine.state_from(mut e: Engine, needs: Vec<Dependency>) -> State {
+    // Where two disagree, ShellCheck takes the last whole variable by its order. It
+    // uses properties only for a variable that isn't there, and the first of those.
+    let whole = State {}
+    let partial = State {}
+    for need in needs {
+        match need {
+            .Whole { scope, name, variable } => {
+                if e.maps.lookup(whole.map(scope), name) is .Some(old)
+                    && !e.before_in_order(e.variables[old.to_u64()], e.variables[variable.to_u64()])
+                {
+                    continue
+                }
+                whole.set_map(scope, e.maps.insert(whole.map(scope), name, variable))
+            }
+            .Properties { scope, name, properties } => {
+                if e.maps.lookup(partial.map(scope), name) is .Some(old)
+                    && !sets_before(properties, e.variables[old.to_u64()].properties)
+                {
+                    continue
+                }
+                let variable = e.variable(Variable { properties })
+                partial.set_map(scope, e.maps.insert(partial.map(scope), name, variable))
+            }
+            .Exits(set) => whole.exits = set + 1
+            // Nothing asks for the functions.
+            .Function { .. } | .Running { .. } => ()
+        }
+    }
+    e.patch(partial, whole)
+}
+
+/// Whether `a` comes before `b` in the order ShellCheck keeps states in.
+pub fn Engine.before_in_order(e: Engine, a: Variable, b: Variable) -> bool {
+    if a.literal != b.literal {
+        if a.literal == 0 || b.literal == 0 { return a.literal == 0 }
+        return e.literals[a.literal.to_u64() - 1] < e.literals[b.literal.to_u64() - 1]
+    }
+    if a.spaces != b.spaces { return a.spaces < b.spaces }
+    if a.number != b.number { return a.number < b.number }
+    sets_before(a.properties, b.properties)
+}
+
+/// Whether one set of sets of properties comes before another, both as sorted lists of
+/// sorted lists.
+priv fn sets_before(a: u32, b: u32) -> bool {
+    if a == b { return false }
+    let x = sorted_sets(a)
+    let y = sorted_sets(b)
+    for i in 0..std.num.min(x.len(), y.len()) { if x[i] != y[i] { return set_before(x[i], y[i]) } }
+    x.len() < y.len()
+}
+
+priv fn sorted_sets(properties: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for n: u32 in 0..32 {
+        if (properties >> n) & 1 == 0 { continue }
+        let i: u64 = 0
+        while i < out.len() && set_before(out[i], n) { i += 1 }
+        put_at(mut out, i, n)
+    }
+    out
+}
+
+/// Whether one set of properties comes before another, both as sorted lists.
+priv fn set_before(a: u32, b: u32) -> bool {
+    for i: u32 in 0..5 {
+        let x = (a >> i) & 1
+        let y = (b >> i) & 1
+        if x == y { continue }
+        // The one without this property goes on with a later one, or ends here.
+        return if x == 1 { b >> i != 0 } else { a >> i == 0 }
+    }
+    false
+}
+
+/// What is known just before a node runs.
+pub fn Flow.before(f: Flow, id: shell.NodeId) -> Option<Moment> {
+    let first = f.graph.ranges[id.index].first
+    if first == NOWHERE { return .None }
+    let last = f.last_seen[first.to_u64()]
+    let at = last
+    while at != NOWHERE {
+        let seen = f.seen[at.to_u64()]
+        if !seen.state.unreachable { break }
+        at = seen.previous
+    }
+    .Some(Moment { seen: last, unreachable: at == NOWHERE })
+}
+
+pub fn Moment.reachable(m: Moment) -> bool { !m.unreachable }
+
+pub fn Flow.variable(f: Flow, m: Moment, name: str) -> Option<Variable> {
+    let known = f.graph.index.lookup(name)?
+    for scope: Scope in [Scope.Prefix, .Local, .Global] {
+        if f.variable_in(m, scope, known) is .Some(v) { return .Some(v) }
+    }
+    .None
+}
+
+/// What the runs that got here say about a variable in one scope, merged.
+priv fn Flow.variable_in(f: Flow, m: Moment, scope: Scope, name: u32) -> Option<Variable> {
+    let merged: Option<Variable> = .None
+    // Whether some run doesn't have it, so that nothing is known about it there.
+    let absent = false
+    let at = m.seen
+    while at != NOWHERE {
+        let seen = f.seen[at.to_u64()]
+        let base = f.bases[seen.base.to_u64()]
+        let found = f.maps.lookup(seen.state.map(scope), name)
+        if found is .None { found = f.maps.lookup(base.map(scope), name) }
+        if found is .Some(v) {
+            let variable = f.variables[v.to_u64()]
+            merged = .Some(if merged is .Some(old) { merged_variable(old, variable) } else { variable })
+        } else {
+            absent = true
+        }
+        at = seen.previous
+    }
+    if merged is .Some(v) && absent { return .Some(merged_variable(v, Variable {})) }
+    merged
+}
+
+/// The nodes that may have set `$?`.
+pub fn Flow.exits(f: Flow, m: Moment) -> Vec<shell.NodeId> {
+    let found: Set<u32> = Set.new()
+    let at = m.seen
+    while at != NOWHERE {
+        let seen = f.seen[at.to_u64()]
+        let set = if seen.state.exits == 0 { f.bases[seen.base.to_u64()].exits } else { seen.state.exits }
+        if set != 0 { for x in f.sets[set.to_u64() - 1] { found.insert(x) } }
+        at = seen.previous
+    }
+    let all = found.items()
+    all.sort()
+    [shell.NodeId { index: x.to_u64() } for x in all]
+}
+
+/// Whether `target` always runs after `base` did. It's only known in a script with a
+/// function or `$?`, and otherwise false.
+pub fn Flow.always_follows(f: Flow, target: shell.NodeId, base: shell.NodeId) -> bool {
+    let from = f.graph.ranges[base.index]
+    let to = f.graph.ranges[target.index]
+    if from.first == NOWHERE || to.first == NOWHERE || f.dominated.is_empty() { return false }
+    let inner = f.dominated[from.last.to_u64()]
+    let outer = f.dominated[to.first.to_u64()]
+    inner.1 != 0 && outer.0 <= inner.0 && inner.1 <= outer.1
+}
+
+/// The effects of the steps made for a node and everything in it.
+/// The variables that running a node reads, apart from commands inside it.
+pub fn Flow.reads(f: Flow, id: shell.NodeId) -> Vec<str> {
+    [f.graph.names[name.to_u64()].clone() for name in f.names_read(id)]
+}
+
+priv fn Flow.names_read(f: Flow, id: shell.NodeId) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for e in f.effects(id) { if e is .Read { name } { out.push(name) } }
+    out
+}
+
+pub fn Flow.effects(f: Flow, id: shell.NodeId) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    let made = f.graph.made[id.index]
+    for step in made.first..made.last {
+        if f.graph.moved[step.to_u64()] == step && f.graph.steps[step.to_u64()] is .Effects(list) {
+            out.append_cloned(list)
+        }
+    }
+    out
+}

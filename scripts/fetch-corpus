@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Downloads the files in corpus/scripts.tsv and corpus/dockerfiles.tsv to .tools/corpus,
+each from the commit it's pinned to, and checks their SHA-256. Skips the ones that are
+there. Then takes the scripts out of the `RUN` instructions of the Dockerfiles."""
+import hashlib, pathlib, random, re, sys, time, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+CORPUS = ROOT / ".tools/corpus"
+
+
+def fetch(kind, row):
+    identity, repository, commit, path, digest = row
+    target = CORPUS / kind / identity
+    if target.exists() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
+        return None
+    url = f"https://raw.githubusercontent.com/{repository}/{commit}/{urllib.parse.quote(path)}"
+    for attempt in range(8):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as answer:
+                data = answer.read()
+            if hashlib.sha256(data).hexdigest() != digest:
+                return f"{url} does not have the pinned SHA-256"
+            target.write_bytes(data)
+            return None
+        except OSError as error:
+            problem = f"{url}: {error}"
+            # GitHub limits how many files it gives in some time, and may say how long to wait.
+            asked = getattr(error, "headers", None) and error.headers.get("Retry-After")
+            time.sleep(int(asked) if asked and asked.isdigit() else min(60, 2 ** attempt * random.uniform(1, 2)))
+    return problem
+
+
+def run_scripts(dockerfile):
+    """The scripts of the `RUN` instructions in shell form, as Docker joins their lines."""
+    out, script = [], None
+    for line in re.sub(r"\r\n", "\n", dockerfile).split("\n"):
+        if script is None:
+            start = re.match(r"\s*(?:ONBUILD\s+)?RUN\s+(?:--\S+\s+)*(?!\[)(.*)$", line, re.I | re.S)
+            if not start:
+                continue
+            script, line = "", start[1]
+        elif re.match(r"\s*(#|$)", line):
+            continue
+        ends = re.match(r"(.*)\\[ \t]*$", line, re.S)
+        script += ends[1] if ends else line
+        if not ends:
+            out.append(script)
+            script = None
+    return out
+
+
+def main():
+    rows = []
+    for kind in "scripts", "dockerfiles":
+        (CORPUS / kind).mkdir(parents=True, exist_ok=True)
+        rows += [(kind, x.split("\t")) for x in (ROOT / f"corpus/{kind}.tsv").read_text().splitlines()[1:]]
+    with ThreadPoolExecutor(8) as pool:
+        problems = [x for x in pool.map(lambda x: fetch(*x), rows) if x]
+    print("\n".join(problems), file=sys.stderr, end="\n" if problems else "")
+    print(f"{len(rows) - len(problems)} of {len(rows)} files in .tools/corpus")
+    if problems:
+        return 1
+    found = {}
+    for kind, row in rows:
+        if kind == "dockerfiles":
+            for script in run_scripts((CORPUS / kind / row[0]).read_text(errors="surrogateescape")):
+                data = b"#!/bin/sh\n" + script.encode(errors="surrogateescape") + b"\n"
+                found[hashlib.sha256(data).hexdigest()[:12]] = data
+    runs = CORPUS / "run"
+    runs.mkdir(exist_ok=True)
+    for name, data in found.items():
+        if not (runs / name).exists():
+            (runs / name).write_bytes(data)
+    print(f"{len(found)} scripts from RUN instructions")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

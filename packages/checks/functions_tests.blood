@@ -1,0 +1,160 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkFunctionsUsedExternally1" { check_finds("checkFunctionsUsedExternally", "foo() { :; }; sudo foo") }
+
+test "prop_checkFunctionsUsedExternally2" { check_finds("checkFunctionsUsedExternally", "alias f='a'; xargs -0 f") }
+
+test "prop_checkFunctionsUsedExternally2b" { check_finds_nothing("checkFunctionsUsedExternally", "alias f='a'; find . -type f") }
+
+test "prop_checkFunctionsUsedExternally2c" {
+    check_finds("checkFunctionsUsedExternally", "alias f='a'; find . -type f -exec f {} +")
+}
+
+test "prop_checkFunctionsUsedExternally3" { check_finds_nothing("checkFunctionsUsedExternally", "f() { :; }; echo f") }
+
+test "prop_checkFunctionsUsedExternally4" { check_finds_nothing("checkFunctionsUsedExternally", "foo() { :; }; run0 \"foo\"") }
+
+test "prop_checkFunctionsUsedExternally5" { check_finds("checkFunctionsUsedExternally", "foo() { :; }; ssh host foo") }
+
+test "prop_checkFunctionsUsedExternally6" {
+    check_finds_nothing("checkFunctionsUsedExternally", "foo() { :; }; ssh host echo foo")
+}
+
+test "prop_checkFunctionsUsedExternally7" {
+    check_finds_nothing("checkFunctionsUsedExternally", "install() { :; }; sudo apt-get install foo")
+}
+
+test "prop_checkFunctionsUsedExternally8" { check_finds("checkFunctionsUsedExternally", "foo() { :; }; command sudo foo") }
+
+test "prop_checkFunctionsUsedExternally9" { check_finds("checkFunctionsUsedExternally", "foo() { :; }; exec -c doas foo") }
+
+test "prop_checkFunctionsUsedExternally10" { check_finds("checkFunctionsUsedExternally", "foo() { :; }; timeout -p 10 foo") }
+
+test "prop_checkFunctionDeclarations1" {
+    check_finds("checkFunctionDeclarations", "#!/bin/ksh\nfunction foo() { command foo --lol \"$$@\"; }")
+}
+
+test "prop_checkFunctionDeclarations2" { check_finds("checkFunctionDeclarations", "#!/bin/dash\nfunction foo { lol; }") }
+
+test "prop_checkFunctionDeclarations3" { check_finds_nothing("checkFunctionDeclarations", "foo() { echo bar; }") }
+
+test "prop_checkUnpassedInFunctions1" { check_finds("checkUnpassedInFunctions", "foo() { echo $$1; }; foo") }
+
+test "prop_checkUnpassedInFunctions2" { check_finds_nothing("checkUnpassedInFunctions", "foo() { echo $$1; };") }
+
+test "prop_checkUnpassedInFunctions3" { check_finds_nothing("checkUnpassedInFunctions", "foo() { echo $$lol; }; foo") }
+
+test "prop_checkUnpassedInFunctions4" { check_finds_nothing("checkUnpassedInFunctions", "foo() { echo $$0; }; foo") }
+
+test "prop_checkUnpassedInFunctions5" {
+    check_finds_nothing("checkUnpassedInFunctions", "foo() { echo $$1; }; foo 'lol'; foo")
+}
+
+test "prop_checkUnpassedInFunctions6" { check_finds_nothing("checkUnpassedInFunctions", "foo() { set -- *; echo $$1; }; foo") }
+
+test "prop_checkUnpassedInFunctions7" { check_finds("checkUnpassedInFunctions", "foo() { echo $$1; }; foo; foo;") }
+
+test "prop_checkUnpassedInFunctions8" { check_finds_nothing("checkUnpassedInFunctions", "foo() { echo $$((1)); }; foo;") }
+
+test "prop_checkUnpassedInFunctions9" { check_finds_nothing("checkUnpassedInFunctions", "foo() { echo $$(($$b)); }; foo;") }
+
+test "prop_checkUnpassedInFunctions10" { check_finds_nothing("checkUnpassedInFunctions", "foo() { echo $$!; }; foo;") }
+
+test "prop_checkUnpassedInFunctions11" {
+    check_finds_nothing("checkUnpassedInFunctions", "foo() { bar() { echo $$1; }; bar baz; }; foo;")
+}
+
+test "prop_checkUnpassedInFunctions12" { check_finds_nothing("checkUnpassedInFunctions", "foo() { echo $${!var*}; }; foo;") }
+
+test "prop_checkUnpassedInFunctions13" {
+    check_finds_nothing("checkUnpassedInFunctions", "# shellcheck disable=SC2120\nfoo() { echo $$1; }\nfoo\n")
+}
+
+test "prop_checkUnpassedInFunctions14" { check_finds("checkUnpassedInFunctions", "foo() { echo $$#; }; foo") }
+
+test "prop_checkUnpassedInFunctions15" { check_finds_nothing("checkUnpassedInFunctions", "foo() { echo $${1-x}; }; foo") }
+
+test "prop_checkUnpassedInFunctions16" { check_finds_nothing("checkUnpassedInFunctions", "foo() { echo $${1:-x}; }; foo") }
+
+test "prop_checkUnpassedInFunctions17" {
+    check_finds_nothing("checkUnpassedInFunctions", "foo() { mycommand $${1+--verbose}; }; foo")
+}
+
+test "prop_checkUnpassedInFunctions18" {
+    check_finds_nothing("checkUnpassedInFunctions", "foo() { if mycheck; then foo $${1?Missing}; fi; }; foo")
+}
+
+test "prop_checkUseBeforeDefinition1" { check_finds("checkUseBeforeDefinition", "f; f() { true; }") }
+
+test "prop_checkUseBeforeDefinition2" { check_finds_nothing("checkUseBeforeDefinition", "f() { true; }; f") }
+
+test "prop_checkUseBeforeDefinition3" {
+    check_finds_nothing("checkUseBeforeDefinition", "if ! mycmd --version; then mycmd() { true; }; fi")
+}
+
+test "prop_checkUseBeforeDefinition4" { check_finds_nothing("checkUseBeforeDefinition", "mycmd || mycmd() { f; }") }
+
+test "prop_checkUseBeforeDefinition5" { check_finds("checkUseBeforeDefinition", "false || mycmd; mycmd() { f; }") }
+
+test "prop_checkUseBeforeDefinition6" { check_finds_nothing("checkUseBeforeDefinition", "f() { one; }; f; f() { two; }; f") }
+
+test "prop_checkUseBeforeDefinition7" {
+    check_finds_nothing("checkUseBeforeDefinition", "f() { true; }\nreturn\necho \"$$(f)\"\necho \"$$(f)\"")
+}
+
+test "prop_checkUseBeforeDefinition8" {
+    check_finds_nothing("checkUseBeforeDefinition", "#!/usr/bin/env bats\n@test 'foo' { f; }\nf() { true; }")
+}
+
+test "prop_checkUseBeforeDefinition9" {
+    check_finds_nothing("checkUseBeforeDefinition", "#!/usr/bin/env bats\n@test 'foo' { f; }\nsetup() { f() { true; }; }")
+}
+
+test "prop_checkUseBeforeDefinition10" {
+    check_finds("checkUseBeforeDefinition", "#!/usr/bin/env bats\n@test 'foo' {\n f\n f() { true; }\n}")
+}
+
+test "prop_checkUseBeforeDefinition11" {
+    check_finds("checkUseBeforeDefinition", "#!/usr/bin/env bats\nf\n@test 'foo' { true; }\nf() { true; }")
+}
+
+test "prop_checkUseBeforeDefinition12" {
+    check_finds_nothing("checkUseBeforeDefinition", "setup() { f() { true; }; }; f; f() { true; }")
+}
+
+test "prop_checkUseBeforeDefinition13" {
+    check_finds_nothing("checkUseBeforeDefinition", "#!/usr/bin/env bats\nsetup() { f() { true; }; }\n@test \"a\" {\n  f\n}\n@test \"b\" {\n  f() { true; }\n}")
+}
+
+test "prop_checkAliasUsedInSameParsingUnit1" { check_finds("checkAliasUsedInSameParsingUnit", "alias x=y; x") }
+
+test "prop_checkAliasUsedInSameParsingUnit2" { check_finds_nothing("checkAliasUsedInSameParsingUnit", "alias x=y\nx") }
+
+test "prop_checkAliasUsedInSameParsingUnit3" { check_finds("checkAliasUsedInSameParsingUnit", "{ alias x=y\nx\n}") }
+
+test "prop_checkAliasUsedInSameParsingUnit4" { check_finds_nothing("checkAliasUsedInSameParsingUnit", "alias x=y; 'x';") }
+
+test "prop_checkAliasUsedInSameParsingUnit5" {
+    check_finds_nothing("checkAliasUsedInSameParsingUnit", ":\n{\n#shellcheck disable=SC2262\nalias x=y\nx\n}")
+}
+
+test "prop_checkAliasUsedInSameParsingUnit6" {
+    check_finds_nothing("checkAliasUsedInSameParsingUnit", ":\n{\n#shellcheck disable=SC2262\nalias x=y\nalias x=z\nx\n}")
+}
+
+test "prop_checkBlatantRecursion1" { check_finds("checkBlatantRecursion", ":(){ :|:& };:") }
+
+test "prop_checkBlatantRecursion2" { check_finds("checkBlatantRecursion", "f() { f; }") }
+
+test "prop_checkBlatantRecursion3" { check_finds_nothing("checkBlatantRecursion", "f() { command f; }") }
+
+test "prop_checkBlatantRecursion4" { check_finds("checkBlatantRecursion", "cd() { cd \"$$lol/$$1\" || exit; }") }
+
+test "prop_checkBlatantRecursion5" {
+    check_finds_nothing("checkBlatantRecursion", "cd() { [ -z \"$$1\" ] || cd \"$$1\"; }")
+}
+
+test "prop_checkBlatantRecursion6" { check_finds_nothing("checkBlatantRecursion", "cd() { something; cd $$1; }") }
+
+test "prop_checkBlatantRecursion7" { check_finds_nothing("checkBlatantRecursion", "cd() { builtin cd $$1; }") }

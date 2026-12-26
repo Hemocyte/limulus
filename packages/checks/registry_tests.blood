@@ -1,0 +1,6 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_verifyOptionalExamples in Analytics.hs" { check_examples() }
+
+test "prop_verifyOptionalExamples in Checks/Commands.hs" { check_examples() }

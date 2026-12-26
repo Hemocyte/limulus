@@ -1,0 +1,188 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace shell
+
+test "prop_getLiteralString1" { assert decode_escapes("\\x01") == "\u{1}" }
+
+test "prop_getLiteralString2" { assert decode_escapes("\\xyz") == "\\xyz" }
+
+test "prop_getLiteralString3" { assert decode_escapes("\\x1") == "\u{1}" }
+
+test "prop_getLiteralString4" { assert decode_escapes("\\x1y") == "\u{1}y" }
+
+test "prop_getLiteralString5" { assert decode_escapes("\\xy") == "\\xy" }
+
+test "prop_getLiteralString6" { assert decode_escapes("\\x") == "\\x" }
+
+test "prop_getLiteralString7" { assert decode_escapes("\\1x") == "\u{1}x" }
+
+test "prop_getLiteralString8" { assert decode_escapes("\\12x") == "\nx" }
+
+test "prop_getLiteralString9" { assert decode_escapes("\\123x") == "Sx" }
+
+test "prop_getLiteralString10" { assert decode_escapes("\\1234") == "S4" }
+
+test "prop_getLiteralString11" { assert decode_escapes("\\1") == "\u{1}" }
+
+test "prop_getLiteralString12" { assert decode_escapes("\\12") == "\n" }
+
+test "prop_getLiteralString13" { assert decode_escapes("\\123") == "S" }
+
+test "prop_getLiteralString14" { assert decode_escapes("\\e[1mfoo\\E[0mbar") == "\u{1b}[1mfoo\u{1b}[0mbar" }
+
+test "prop_getLiteralString15" { assert decode_escapes("\\?") == "?" }
+
+test "prop_getLiteralString16" { assert decode_escapes("\\u9") == "\t" }
+
+test "prop_getLiteralString17" { assert decode_escapes("\\u2F") == "/" }
+
+test "prop_getLiteralString18" { assert decode_escapes("\\u100") == "Ā" }
+
+test "prop_getLiteralString19" { assert decode_escapes("\\u1d00") == "ᴀ" }
+
+test "prop_getLiteralString20" { assert decode_escapes("\\u1D56C") == "ᵖC" }
+
+test "prop_getLiteralString21" { assert decode_escapes("\\U9z") == "\tz" }
+
+test "prop_getLiteralString22" { assert decode_escapes("\\u1d00.") == "ᴀ." }
+
+test "prop_getLiteralString23" { assert decode_escapes("\\U1D56C") == "𝕬" }
+
+test "prop_executableFromShebang1" { assert executable_from_shebang("/bin/sh") == "sh" }
+
+test "prop_executableFromShebang2" { assert executable_from_shebang("/bin/bash") == "bash" }
+
+test "prop_executableFromShebang3" { assert executable_from_shebang("/usr/bin/env ksh") == "ksh" }
+
+test "prop_executableFromShebang4" { assert executable_from_shebang("/usr/bin/env -S foo=bar bash -x") == "bash" }
+
+test "prop_executableFromShebang5" { assert executable_from_shebang("/usr/bin/env --split-string=bash -x") == "bash" }
+
+test "prop_executableFromShebang6" {
+    assert executable_from_shebang("/usr/bin/env --split-string=foo=bar bash -x") == "bash"
+}
+
+test "prop_executableFromShebang7" { assert executable_from_shebang("/usr/bin/env --split-string bash -x") == "bash" }
+
+test "prop_executableFromShebang8" {
+    assert executable_from_shebang("/usr/bin/env --split-string foo=bar bash -x") == "bash"
+}
+
+test "prop_executableFromShebang9" { assert executable_from_shebang("/usr/bin/env foo=bar dash") == "dash" }
+
+test "prop_executableFromShebang10" { assert executable_from_shebang("/bin/busybox sh") == "busybox sh" }
+
+test "prop_executableFromShebang11" { assert executable_from_shebang("/bin/busybox ash") == "busybox ash" }
+
+test "prop_isVariableName1" { assert is_variable_name("_fo123") }
+
+test "prop_isVariableName2" { assert !is_variable_name("4") }
+
+test "prop_isVariableName3" { assert !is_variable_name("test: ") }
+
+test "prop_getBracedReference1" { assert braced_reference("foo") == "foo" }
+
+test "prop_getBracedReference2" { assert braced_reference("#foo") == "foo" }
+
+test "prop_getBracedReference3" { assert braced_reference("#") == "#" }
+
+test "prop_getBracedReference4" { assert braced_reference("##") == "#" }
+
+test "prop_getBracedReference5" { assert braced_reference("#!") == "!" }
+
+test "prop_getBracedReference6" { assert braced_reference("!#") == "#" }
+
+test "prop_getBracedReference7" { assert braced_reference("!foo#?") == "foo" }
+
+test "prop_getBracedReference8" { assert braced_reference("foo-bar") == "foo" }
+
+test "prop_getBracedReference9" { assert braced_reference("foo:-bar") == "foo" }
+
+test "prop_getBracedReference10" { assert braced_reference("foo: -1") == "foo" }
+
+test "prop_getBracedReference11" { assert braced_reference("!os*") == "" }
+
+test "prop_getBracedReference11b" { assert braced_reference("!os@") == "" }
+
+test "prop_getBracedReference12" { assert braced_reference("!os?bar**") == "" }
+
+test "prop_getBracedReference13" { assert braced_reference("foo[bar]") == "foo" }
+
+test "prop_getBracedModifier1" { assert braced_modifier("foo:bar:baz") == ":bar:baz" }
+
+test "prop_getBracedModifier2" { assert braced_modifier("!var:-foo") == ":-foo" }
+
+test "prop_getBracedModifier3" { assert braced_modifier("foo[bar]") == "[bar]" }
+
+test "prop_getBracedModifier4" { assert braced_modifier("foo[@]@Q") == "[@]@Q" }
+
+test "prop_getBracedModifier5" { assert braced_modifier("@@Q") == "@Q" }
+
+test "prop_getIndexReferences1" { assert index_references("var[x+y+1]") == ["x", "y"] }
+
+test "prop_getOffsetReferences1" { assert offset_references(":bar") == ["bar"] }
+
+test "prop_getOffsetReferences2" { assert offset_references(":bar:baz") == ["bar", "baz"] }
+
+test "prop_getOffsetReferences3" { assert offset_references("[foo]:bar") == ["bar"] }
+
+test "prop_getOffsetReferences4" { assert offset_references("[foo]:bar:baz") == ["bar", "baz"] }
+
+test "prop_checkGetOptsS1" { assert options_in("-f x", OptRules { spec: "f:", any_long: true }) == (["f"], []) }
+
+test "prop_checkGetOptsS2" { assert options_in("-fx", OptRules { spec: "f:", any_long: true }) == (["f"], []) }
+
+test "prop_checkGetOptsS3" {
+    assert options_in("-f -x", OptRules { spec: "fx", any_long: true }) == (["f", "x"], [])
+}
+
+test "prop_checkGetOptsS4" { assert options_in("-f -x", OptRules { spec: "f:", any_long: true }) == (["f"], []) }
+
+test "prop_checkGetOptsS5" { assert options_in("-fx", OptRules { spec: "fx:", any_long: true }) == ([], []) }
+
+test "prop_checkGenericOptsS1" { assert generic_options_in("-f x") == (["f"], []) }
+
+test "prop_checkGenericOptsS2" { assert generic_options_in("-abc x") == (["a", "b", "c"], []) }
+
+test "prop_checkGenericOptsS3" { assert generic_options_in("-abc -x") == (["a", "b", "c", "x"], []) }
+
+test "prop_checkGenericOptsS4" { assert generic_options_in("-x") == (["x"], []) }
+
+test "prop_checkGetOptsL1" {
+    assert options_in("--foo=bar baz", OptRules { spec: "", long: ["foo:"] }) == (["foo"], ["baz"])
+}
+
+test "prop_checkGetOptsL2" {
+    assert options_in("--foo bar baz", OptRules { spec: "", long: ["foo:"] }) == (["foo"], ["baz"])
+}
+
+test "prop_checkGetOptsL3" {
+    assert options_in("--foo baz", OptRules { spec: "", any_long: true }) == (["foo"], ["baz"])
+}
+
+test "prop_checkGetOptsL4" { assert options_in("--foo baz", OptRules { spec: "" }) == ([], []) }
+
+test "prop_checkGenericOptsL1" { assert generic_options_in("--foo=bar") == (["foo"], []) }
+
+test "prop_checkGenericOptsL2" { assert generic_options_in("--foo bar") == (["foo"], ["bar"]) }
+
+test "prop_checkGenericOptsL3" { assert generic_options_in("-x --foo") == (["x", "foo"], []) }
+
+test "prop_checkGetOptsT1" {
+    assert options_in("-a x -b", OptRules { spec: "ab", any_long: true }) == (["a", "b"], ["x"])
+}
+
+test "prop_checkGetOptsT2" {
+    assert options_in("-a x -b", OptRules { spec: "ab", flags_first: true, any_long: true }) == (["a"], ["x", "-b"])
+}
+
+test "prop_checkGetOptsT3" {
+    assert options_in("-a -- -b", OptRules { spec: "ab", any_long: true }) == (["a"], ["-b"])
+}
+
+test "prop_checkGetOptsT4" {
+    assert options_in("-a -- -b", OptRules { spec: "a:b", any_long: true }) == (["a", "b"], [])
+}
+
+test "prop_checkGenericOptsT1" { assert generic_options_in("-x -- -y") == (["x"], ["-y"]) }
+
+test "prop_checkGenericOptsT2" { assert generic_options_in("-xy --") == (["x", "y"], []) }

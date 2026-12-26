@@ -1,0 +1,41 @@
+namespace limulus
+
+/// The text of a script. Bytes that aren't valid UTF-8 are read as ISO-8859-1.
+pub fn decode(bytes: [u8]) -> str {
+    match move (try std.bytes.to_str(bytes)) {
+        .Ok(text) => return text
+        .Err(_) => ()
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < bytes.len {
+        let first = bytes[i].to_u32()
+        let more: u64 = if first >= 0xf8 || first < 0xc0 {
+            0
+        } else if first >= 0xf0 {
+            3
+        } else if first >= 0xe0 {
+            2
+        } else {
+            1
+        }
+        let value = if more == 0 { first } else { first & (0x3f >> more.to_u32()) }
+        let whole = i + more < bytes.len
+        if whole {
+            for k in 1..more + 1 {
+                let next = bytes[i + k].to_u32()
+                if next < 0x80 || next > 0xbf { whole = false }
+                value = (value << 6) | (next & 0x3f)
+            }
+        }
+        if !whole || value > 0x10ffff {
+            std.text.push_scalar(mut out, first)
+            i += 1
+            continue
+        }
+        // Haskell's strings can hold half of a surrogate pair, but Blood's can't.
+        std.text.push_scalar(mut out, if value >= 0xd800 && value < 0xe000 { 0xfffd } else { value })
+        i += more + 1
+    }
+    out
+}

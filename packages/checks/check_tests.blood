@@ -1,0 +1,80 @@
+/// Runs the ported tests of the checks, which name a check as upstream does. A word after
+/// the name is the only command that the check is for.
+namespace checks
+
+priv fn check_named(name: str) -> Run needs { std.test.Asserts } {
+    let wanted = shell.before(name, " ")
+    let found: Option<Run> = .None
+    for c in checks() { if c.name == wanted || c.name == name { found = .Some(c.run.clone()) } }
+    for c in optional_checks() { if c.name == wanted { found = .Some(c.run.clone()) } }
+    let .Some(run) = found else {
+        std.test.assert_msg(false, "no check $name")
+        return on("", false, check_tr)
+    }
+    if run is .Command { exact, run: f, .. } && name != wanted {
+        return on(name[wanted.len() + 1..].clone(), exact, f)
+    }
+    run
+}
+
+/// Runs every check on every node, and fails if one finds something at a kind of node that
+/// it doesn't say it looks at.
+priv fn check_kinds(s: analysis.Script, script: str) needs { std.test.Asserts } {
+    let declared: Vec<Check> = []
+    for c in checks() { declared.push(c.clone()) }
+    for c in optional_checks() { declared.push(Check { name: c.name.clone(), run: c.run.clone() }) }
+    let runs = [c.clone() for c in declared if c.run is .Each { .. }]
+    let everywhere = Plan.new(runs, .None)
+    for kind in mut everywhere.by_kind { for i in 0..runs.len() { kind.add(i) } }
+    let expected = run_all(s, runs, everywhere)
+    std.test.assert_msg(run_all(s, runs, Plan.new(runs, .None)).list == expected.list, "a check looks at more kinds in $script")
+}
+
+/// The codes that one check gives for a script, in order.
+priv fn codes_from(run: Run, script: str) -> Vec<u32> needs { std.test.Asserts } {
+    let .Some(tree) = shell.parse_script(script, shell.ParseOptions { filename: "script" }).tree else {
+        std.test.assert_msg(false, "ShellCheck parses this: $script")
+        return []
+    }
+    let s = analysis.Script.new(tree.clone(), analysis.Setup {})
+    check_kinds(s, script)
+    let codes = [note.code for note in s.kept(run_one(s, run), false)]
+    codes.sort()
+    codes
+}
+
+priv fn check_finds(name: str, script: str) needs { std.test.Asserts } {
+    std.test.assert_msg(!codes_from(check_named(name), script).is_empty(), "$name finds nothing in $script")
+}
+
+priv fn check_finds_nothing(name: str, script: str) needs { std.test.Asserts } {
+    let codes = codes_from(check_named(name), script)
+    std.test.assert_msg(codes.is_empty(), "$name finds ${show(codes)} in $script")
+}
+
+priv fn check_codes(name: str, expected: Vec<u32>, script: str) needs { std.test.Asserts } {
+    let codes = codes_from(check_named(name), script)
+    std.test.assert_msg(codes == expected, "$name finds ${show(codes)} in $script")
+}
+
+test "a name is found in a list only as a whole" {
+    for name in ["a", "bc"] { std.test.assert_msg(lists("a bc", name), "no $name") }
+    for name in ["", "b", "c", "a bc", " ", "bcd"] { std.test.assert_msg(!lists("a bc", name), "found $name") }
+}
+
+/// The examples of the optional checks, in ShellCheck's help, are right.
+priv fn check_examples() needs { std.test.Asserts } {
+    for c in optional_checks() {
+        std.test.assert_msg(codes_from(c.run, c.positive) == c.codes, c.name)
+        std.test.assert_msg(codes_from(c.run, c.negative).is_empty(), c.name)
+    }
+}
+
+priv fn show(codes: Vec<u32>) -> str { std.text.join(["$c" for c in codes], " ") }
+
+/// The formats in a text for `printf`, each by its letter.
+priv fn formats_in(text: str) -> str {
+    let out = ""
+    for c in printf_formats(text) { std.text.push_scalar(mut out, c) }
+    out
+}

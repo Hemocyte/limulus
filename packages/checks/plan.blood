@@ -1,0 +1,91 @@
+/// Which checks have something to do where, so that the others can be skipped.
+namespace checks
+
+/// A set of numbers below 256.
+@derive(Copy)
+pub struct Bits { words: [u64; 4] = [0, 0, 0, 0] }
+
+pub fn Bits.of<T: std.arena.Ordinal>(all: [T]) -> Bits {
+    let out = Bits {}
+    for x in all { out.add(x.index()) }
+    out
+}
+
+pub fn Bits.add(mut b: Bits, i: u64) { b.words[i / 64] |= 1u64 << (i % 64) }
+
+pub fn Bits.has(b: Bits, i: u64) -> bool { (b.words[i / 64] >> (i % 64)) & 1 == 1 }
+
+/// Removes the lowest number.
+pub fn Bits.take_first(mut b: Bits) -> Option<u64> {
+    for i in 0..b.words.len() {
+        let word = b.words[i]
+        if word == 0 { continue }
+        b.words[i] = word & (word - 1)
+        return .Some(i * 64 + word.trailing_zeros())
+    }
+    .None
+}
+
+/// The checks of a list by what they look at, each by its place in the list.
+pub struct Plan {
+    /// By the number of a `KindName`.
+    by_kind: [Bits; 80]
+    /// Those for commands, by the `slot` of each name.
+    by_name: [Bits; 64]
+}
+
+/// A number for a name that few others share.
+priv fn slot(name: view str) -> u64 { (name.byte(0).to_u64() + name.len()) % 64 }
+
+/// Without a dialect, those for any of them.
+pub fn Plan.new(runs: Vec<Check>, dialect: Option<shell.Shell>) -> Plan {
+    let out = Plan { by_kind: [Bits {}; 80], by_name: [Bits {}; 64] }
+    for i in 0..runs.len() {
+        match runs[i].run {
+            .Whole(_) => ()
+            .Each { kinds, dialects, .. } => {
+                if dialect is .Some(d) && !dialects.has(d.index()) { continue }
+                let left = kinds
+                while left.take_first() is .Some(kind) { out.by_kind[kind].add(i) }
+            }
+            .Command { names, .. } => {
+                let from: u64 = 0
+                for at in 0..names.len() + 1 {
+                    if at < names.len() && names.byte(at) != ' ' { continue }
+                    if from < at { out.by_name[slot(names[from..at])].add(i) }
+                    from = at + 1
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a name is in a list with spaces between the names.
+priv fn lists(names: str, name: str) -> bool {
+    if name == "" || name.len() > names.len() || name.contains(" ") { return false }
+    let rest: view str = names
+    while true {
+        let end = rest.find(" ") ?? rest.len()
+        if rest[..end] == name { return true }
+        if end == rest.len() { return false }
+        rest = rest[end + 1..]
+    }
+    false
+}
+
+/// Runs the checks for a command: those that don't want a path first.
+priv fn run_for_command(s: analysis.Script, runs: Vec<Check>, plan: Plan, c: Called, mut out: analysis.Notes) {
+    if c.name.is_empty() { return }
+    let candidates = plan.by_name[slot(c.name)]
+    for exact in [true, false] {
+        // `builtin` only runs commands without a path.
+        if if exact { c.has_path } else { c.after_builtin } { continue }
+        let left = candidates
+        while left.take_first() is .Some(i) {
+            if runs[i].run is .Command { names, exact: wanted, run: f } && wanted == exact && lists(names, c.name) {
+                f(s, c, mut out)
+            }
+        }
+    }
+}

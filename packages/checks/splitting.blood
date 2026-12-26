@@ -1,0 +1,240 @@
+/// Word splitting and globbing of unquoted values.
+namespace checks
+
+pub fn check_spacefulness_cfg(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    check_spaces(s, id, true, mut out)
+}
+
+pub fn check_verbose_spacefulness_cfg(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    check_spaces(s, id, false, mut out)
+}
+
+/// Looks for unquoted variables that can be split, or, if not `dirty`, those that can't.
+priv fn check_spaces(s: analysis.Script, id: shell.NodeId, dirty: bool, mut out: analysis.Notes) {
+    let .Parameter { content, .. } = s.kind(id) else { return }
+    // There's another warning for arrays.
+    if s.tree.is_array_expansion(id) || s.is_counting(id) || s.is_quote_free(id) || s.is_quoted_alternative(id)
+        || s.is_command_name(id)
+    {
+        return
+    }
+    let text = s.tree.simplified(content)
+    let name = shell.braced_reference(text)
+    if shell.one_of(name, shell.data.SPECIAL_VARIABLES_WITHOUT_SPACES) || is_clean(s, id, name) == dirty { return }
+    if is_meant_as_assignment(s, id) { return }
+    if !dirty {
+        out.with_fix(.Style, id, 2248, "Prefer double quoting even when variables don't contain special characters.",
+            s.surround(id, "\""))
+        return
+    }
+    let modifier = shell.braced_modifier(text)
+    if (modifier.starts_with("=") || modifier.starts_with(":=")) && s.is_param_to(":", id) {
+        out.info(id, 2223, "This default assignment may cause DoS due to globbing. Quote it.")
+        return
+    }
+    out.with_fix(.Info, id, 2086, "Double quote to prevent globbing and word splitting.", s.surround(id, "\""))
+}
+
+priv fn is_clean(s: analysis.Script, id: shell.NodeId, name: str) -> bool {
+    let .Some(flow) = s.flow else { return false }
+    let .Some(moment) = flow.before(id) else { return false }
+    let .Some(variable) = flow.variable(moment, name) else { return false }
+    variable.must_have(analysis.INTEGER) || variable.spaces is .Clean
+}
+
+/// Whether text has quotes or escaped spaces that look like they're meant for the
+/// shell: "|([/= ]|^)'|'( |$)|\\ .
+priv fn has_quotes(text: str) -> bool {
+    let last: u32 = '\n'
+    for c: u32 in text.chars() {
+        if c == '"' { return true }
+        if c == '\'' && (last == '/' || last == '=' || last == ' ' || last == '\n') { return true }
+        if (c == ' ' || c == '\n') && last == '\'' { return true }
+        if c == ' ' && last == '\\' { return true }
+        last = c
+    }
+    last == '\''
+}
+
+/// The part of a value with quotes in it, directly or through a variable.
+priv fn quotes_in(s: analysis.Script, id: shell.NodeId, known: Map<str, shell.NodeId>) -> Option<shell.NodeId> {
+    match s.kind(id) {
+        .Parameter { content, .. } => known.lookup(s.tree.simplified(content))
+        .DoubleQuoted(parts) | .Word(parts) => {
+            for p in parts { if quotes_in(s, p, known) is .Some(found) { return .Some(found) } }
+            .None
+        }
+        _ => if has_quotes(s.tree.simplified(id)) { .Some(id) } else { .None }
+    }
+}
+
+/// The same for an argument of `let`, where the variable and `=` don't count.
+priv fn quotes_in_let(s: analysis.Script, id: shell.NodeId, known: Map<str, shell.NodeId>) -> Option<shell.NodeId> {
+    let .Word(parts) = s.kind(id) else { return quotes_in(s, id, known) }
+    for i in 0..parts.len() {
+        let part = parts[i]
+        let only = part
+        if i == 0 {
+            if s.kind(part) is .DoubleQuoted(quoted) && quoted.len() == 1 && parts.len() == 1 { only = quoted[0] }
+            if s.kind(only) is .Literal(text) {
+                let at = text.find("=") ?? text.len()
+                if at < text.len() && has_quotes(text[at + 1..]) { return .Some(only) }
+                continue
+            }
+        }
+        if quotes_in(s, part, known) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+pub fn check_quotes_in_literals(s: analysis.Script, mut out: analysis.Notes) {
+    // Where the quotes in each variable come from.
+    let known: Map<str, shell.NodeId> = Map.new()
+    for event in s.events {
+        match event {
+            .Assignment { name, array, source, .. } => {
+                if array { continue }
+                let found: Option<shell.NodeId> = .None
+                match source {
+                    .Words(words) => {
+                        for w in words { if found is .None { found = quotes_in(s, w, known) } }
+                    }
+                    .Let(word) => found = quotes_in_let(s, word, known)
+                    _ => continue
+                }
+                match found {
+                    .Some(id) => known.insert(name.clone(), id)
+                    .None => known.remove(name)
+                }
+            }
+            .Reference { place, name, .. } => {
+                let .Some(from) = known.lookup(name) else { continue }
+                if s.is_param_to("eval", place) || s.is_quote_free(place) || s.is_counting(place) { continue }
+                let instead = if analysis.supports_arrays(s.dialect) {
+                    "Use an array."
+                } else {
+                    "Rewrite using set/\"$$@\" or functions."
+                }
+                out.warn(from, 2089, "Quotes/backslashes will be treated literally. $instead")
+                out.warn(place, 2090, "Quotes/backslashes in this variable will not be respected.")
+            }
+            _ => ()
+        }
+    }
+}
+
+pub fn check_splitting_in_arrays(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Array(items) = s.kind(id) else { return }
+    let ksh = s.dialect is .Ksh
+    for item in items {
+        let .Word(parts) = s.kind(item) else { continue }
+        for p in parts {
+            match s.kind(p) {
+                .CommandSubstitution(_) | .BraceSubstitution { .. } | .Backticks(_) => {
+                    out.warn(p, 2207, if ksh {
+                        "Prefer read -A or while read to split command output (or quote to avoid splitting)."
+                    } else {
+                        "Prefer mapfile or read -a to split command output (or quote to avoid splitting)."
+                    })
+                }
+                .Parameter { content, .. } => {
+                    if s.is_counting(p) || s.is_quoted_alternative(p) { continue }
+                    let name = shell.braced_reference(s.tree.simplified(content))
+                    if shell.one_of(name, shell.data.VARIABLES_WITHOUT_SPACES) { continue }
+                    out.warn(p, 2206, if ksh {
+                        "Quote to prevent word splitting/globbing, or split robustly with read -A or while read."
+                    } else {
+                        "Quote to prevent word splitting/globbing, or split robustly with mapfile or read -a."
+                    })
+                }
+                _ => ()
+            }
+        }
+    }
+}
+
+pub fn check_for_loop_glob_variables(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .For { words, .. } = s.kind(id) else { return }
+    for word in words {
+        let .Word(parts) = s.kind(word) else { continue }
+        if !parts.any({ p => s.tree.is_glob(p) }) { continue }
+        for p in parts {
+            if s.tree.is_quoteable_expansion(p) {
+                out.info(p, 2231, "Quote expansions in this for loop glob to prevent wordsplitting, e.g. \"$$dir\"/*.txt .")
+            }
+        }
+    }
+}
+
+pub fn check_test_argument_splitting(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .TestUnary { double, op, operand } => {
+            if !s.tree.is_glob(operand) {
+                check_operand(s, operand, double, true, mut out)
+            } else if op == "-v" {
+                if !double { out.error(operand, 2208, "Use [[ ]] or quote arguments to -v to avoid glob expansion.") }
+            } else if !double && s.dialect is .Ksh {
+                // Ksh seems to stop after tokens that it doesn't know, so these work, but
+                // only for the first match.
+                if op.len() == 2 && op.starts_with("-") && "bcdfgkprsuwxLhNOGRS".contains(op[1..]) {
+                    out.warn(operand, 2245, "$op only applies to the first expansion of this glob. Use a loop to check any/all.")
+                }
+            } else {
+                out.error(operand, 2144, "$op doesn't work with globs. Use a for loop.")
+            }
+        }
+        .TestWord { double, word } => {
+            check_braces(s, word, double, mut out)
+            check_globs(s, word, double, mut out)
+            if double { check_arrays(s, word, double, mut out) }
+        }
+        .TestBinary { double, op, left, right } => {
+            if is_arithmetic_op(op) {
+                for side in [left, right] {
+                    // var[x] and x*2 look like globs.
+                    if !double && !(s.dialect is .Ksh) && s.tree.is_glob(side) {
+                        out.error(side, 2255, "[ ] does not apply arithmetic evaluation. Evaluate with $$((..)) for numbers, or use string comparator for strings.")
+                    }
+                    check_operand(s, side, double, false, mut out)
+                }
+            } else {
+                check_operand(s, left, double, true, mut out)
+                check_operand(s, right, double, !is_equality(op) && op != "=~", mut out)
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn check_operand(s: analysis.Script, id: shell.NodeId, double: bool, globs: bool, mut out: analysis.Notes) {
+    check_arrays(s, id, double, mut out)
+    check_braces(s, id, double, mut out)
+    if globs { check_globs(s, id, double, mut out) }
+}
+
+priv fn check_arrays(s: analysis.Script, id: shell.NodeId, double: bool, mut out: analysis.Notes) {
+    if !s.tree.word_parts(id).any({ p => s.tree.is_array_expansion(p) }) { return }
+    if double {
+        out.error(id, 2199, "Arrays implicitly concatenate in [[ ]]. Use a loop (or explicit * instead of @).")
+    } else {
+        out.warn(id, 2198, "Arrays don't work as operands in [ ]. Use a loop (or concatenate with * instead of @).")
+    }
+}
+
+priv fn check_braces(s: analysis.Script, id: shell.NodeId, double: bool, mut out: analysis.Notes) {
+    if !s.tree.word_parts(id).any({ p => s.tree.is_brace_expansion(p) }) { return }
+    if double {
+        out.error(id, 2201, "Brace expansion doesn't happen in [[ ]]. Use a loop.")
+    } else {
+        out.warn(id, 2200, "Brace expansions don't work as operands in [ ]. Use a loop.")
+    }
+}
+
+priv fn check_globs(s: analysis.Script, id: shell.NodeId, double: bool, mut out: analysis.Notes) {
+    if !s.tree.is_glob(id) { return }
+    if double {
+        out.error(id, 2203, "Globs are ignored in [[ ]] except right of =/!=. Use a loop.")
+    } else {
+        out.warn(id, 2202, "Globs don't work as operands in [ ]. Use a loop.")
+    }
+}

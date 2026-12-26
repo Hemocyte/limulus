@@ -1,0 +1,1287 @@
+/// The parser's state and the combinators that work like Parsec's.
+///
+/// A parser is a function from `mut Parser` to `Option`, where `.None` is failure.
+/// Which alternatives are tried, which warnings survive and what the message for a
+/// syntax error says all depend on details of Parsec, so those are kept:
+///
+/// - *Consumption*. A parser that fails after consuming input fails for good, unless
+///   `attempt` surrounds it. `used` counts what was consumed. It isn't the same as
+///   the position: `attempt` and `ahead` take it back, and other input counts too.
+/// - *Errors*. `error` is the error that would be reported if parsing failed here. It
+///   merges with the next one until something is consumed.
+/// - *User state*. A failed alternative takes back nodes, notes and here documents.
+///   `Mark` and `reset` do that.
+/// - *System state*. Problems and the stack of contexts survive a failed alternative.
+///
+/// docs/decisions.md says more about where ShellCheck relies on these.
+namespace shell
+
+/// Past the end of the input.
+pub const END: u32 = 0xffff_ffff
+
+/// A place in a file. Columns count characters, with a tab stop every 8 columns, as
+/// ShellCheck does internally and in its `json` format.
+@derive(Copy, Default, Eq, Hash, Ord, Show)
+pub struct Position {
+    /// An index into `Tree.files`. The script itself is 0.
+    pub file: u32 = 0
+    pub line: u32 = 1
+    pub column: u32 = 1
+}
+
+@derive(Copy, Default, Eq, Hash, Ord, Show)
+pub struct Range {
+    pub start: Position
+    pub end: Position
+}
+
+/// Both ways to say where something is: the offset in the file and ShellCheck's
+/// position. They don't always agree, since positions inside unescaped backticks
+/// drift.
+@derive(Copy, Default, Eq, Show)
+pub struct Point {
+    pub offset: u32
+    pub at: Position
+}
+
+@derive(Copy, Eq, Hash, Ord, Show)
+pub enum Severity {
+    Error
+    Warning
+    Info
+    Style
+}
+
+/// A finding of the parser.
+@derive(Eq, Hash, Show)
+pub struct Note {
+    pub range: Range
+    pub severity: Severity
+    pub code: u32
+    pub message: str
+}
+
+/// A part of `Parser.chars`.
+@derive(Copy, Default, Eq, Show)
+pub struct Window {
+    pub from: u64
+    pub to: u64
+    pub at: Position
+}
+
+/// Why a script wasn't parsed to the end of what ShellCheck would accept.
+@derive(Copy, Eq, Show)
+pub enum Limit {
+    /// Nested deeper than `ParseOptions.max_depth` or `max_height`.
+    Depth
+    /// Needed more than `ParseOptions.max_steps` steps, which takes ambiguous nested syntax.
+    Steps
+}
+
+/// Parsec's `ParseError`, reduced to what ShellCheck shows of it.
+@derive(Copy, Default, Eq, Show)
+pub struct Failure {
+    pub at: Position
+    /// False for an error without any message, which gives way to any other.
+    pub known: bool = false
+    /// The last message that isn't empty, as an index into `Parser.messages` plus 1.
+    pub message: u32 = 0
+}
+
+/// An entry on the stack of what is being parsed.
+@derive(Eq, Show)
+pub enum Context {
+    Bottom
+    Name { at: Position, name: str }
+    Annotations { directives: Vec<Directive> }
+    Source { file: str }
+}
+
+/// The stack is a list linked through `below`, since a here document is parsed in the
+/// contexts of the place that announced it.
+priv struct Frame {
+    context: Context
+    below: u32
+    /// The nearest frame from here down that can disable a code, or 0.
+    filter: u32
+}
+
+/// A here document whose body comes after the next line end.
+@derive(Copy)
+priv struct PendingDoc {
+    id: NodeId
+    dashed: bool
+    quoted: bool
+    context: u32
+}
+
+pub struct Parser {
+    pub options: ParseOptions
+    /// All input: the script, then sourced files and unescaped text. Each part ends
+    /// with an `END`.
+    pub chars: Vec<u32> = []
+    /// The offset in its file of each of `chars`.
+    pub origin: Vec<u32> = []
+    pub index: u64 = 0
+    /// Where the current input ends in `chars`.
+    pub end: u64 = 0
+    pub at: Position = Position {}
+    pub used: u64 = 0
+    pub error: Failure = Failure { at: Position {} }
+    // User state
+    /// The nodes so far, for questions about them.
+    pub tree: Tree
+    pub notes: Vec<Note> = []
+    priv docs: Vec<PendingDoc> = []
+    priv first_pending: u64 = 0
+    /// The contents of here documents, by the id of the document.
+    priv doc_parts: Vec<DocParts> = []
+    pub shell: Shell = .Bash
+    // System state
+    pub problems: Vec<Note> = []
+    priv frames: Vec<Frame> = []
+    priv context: u32 = 0
+    /// Frames below this one are still referred to.
+    priv pinned: u64 = 1
+    // The rest is never taken back.
+    pub requests: Vec<Request> = []
+    pub limit: Option<Limit> = .None
+    /// Where it stopped because of that.
+    pub limit_at: Position = Position {}
+    /// Whether there was an array index to parse once the script is complete.
+    pub indexed: bool = false
+    priv messages: Vec<str> = []
+    priv steps: u64 = 0
+    priv depth: u64 = 0
+}
+
+pub struct DocParts {
+    pub doc: NodeId
+    pub parts: Vec<NodeId>
+}
+
+pub fn Parser.new(move options: ParseOptions) -> Parser {
+    let p = Parser { options: move options, tree: Tree {} }
+    p.tree.files.push(p.options.filename.clone())
+    p.frames.push(Frame { context: .Bottom, below: 0, filter: 0 })
+    p
+}
+
+/// Adds text to parse to `chars`.
+pub fn Parser.load(mut p: Parser, text: str) -> Window {
+    let from = p.chars.len()
+    // The script itself. What comes later grows the buffers by more than it needs.
+    if from == 0 {
+        p.chars.reserve(text.len() + 1)
+        p.origin.reserve(text.len() + 1)
+        // Scripts have up to about one node for every four characters.
+        p.tree.nodes.reserve(text.len() / 4)
+        p.tree.ranges.reserve(text.len() / 4)
+    }
+    let offset: u32 = 0
+    // Most scripts are ASCII up to the end, which needs no decoding.
+    let bytes: [u8] = text
+    let ascii: u64 = 0
+    while ascii < bytes.len() && bytes[ascii] < 128 {
+        p.chars.push(bytes[ascii].to_u32())
+        p.origin.push(offset)
+        offset += 1
+        ascii += 1
+    }
+    for c: u32 in text[ascii..].chars() {
+        p.chars.push(c)
+        p.origin.push(offset)
+        offset += 1
+    }
+    let to = p.chars.len()
+    p.chars.push(END)
+    p.origin.push(offset)
+    Window { from, to, at: Position {} }
+}
+
+/// The index of a file in `Tree.files`.
+pub fn Parser.file_id(mut p: Parser, name: str) -> u32 {
+    for i in 0..p.tree.files.len() {
+        if p.tree.files[i] == name { return i.to_u32() }
+    }
+    p.tree.files.push(name.clone())
+    p.tree.files.len().to_u32() - 1
+}
+
+/// Sets the pending here documents aside while another file is parsed.
+pub fn Parser.hold_docs(mut p: Parser) -> (u64, u64) {
+    let held = (p.first_pending, p.docs.len())
+    p.first_pending = p.docs.len()
+    held
+}
+
+pub fn Parser.release_docs(mut p: Parser, held: (u64, u64)) {
+    p.docs.truncate(held.1)
+    p.first_pending = held.0
+}
+
+/// Puts the contents of here documents in the tree.
+pub fn Parser.attach_docs(mut p: Parser) {
+    for found in p.doc_parts {
+        if p.tree.nodes[found.doc.index].kind is .HereDoc { dashed, quoted, token, .. } {
+            let kind: Kind = .HereDoc { dashed, quoted, token: token.clone(), parts: found.parts.clone() }
+            p.tree.nodes[found.doc.index].kind = kind
+        }
+    }
+}
+
+// Characters
+
+/// The character at the current position. `END` once a limit is hit, which makes
+/// every parser finish.
+pub fn Parser.peek(p: Parser) -> u32 {
+    if p.index >= p.end || p.limit is .Some(_) { return END }
+    p.chars[p.index]
+}
+
+/// The character `ahead` places further.
+pub fn Parser.peek_at(p: Parser, ahead: u64) -> u32 {
+    if p.index + ahead >= p.end || p.limit is .Some(_) { return END }
+    p.chars[p.index + ahead]
+}
+
+pub fn Parser.at_end(p: Parser) -> bool { p.peek() == END }
+
+pub fn after(at: Position, c: u32) -> Position {
+    match c {
+        '\n' => Position { file: at.file, line: at.line + 1, column: 1 }
+        '\t' => Position { file: at.file, line: at.line, column: at.column + 8 - (at.column - 1) % 8 }
+        _ => Position { file: at.file, line: at.line, column: at.column + 1 }
+    }
+}
+
+/// Moves over a character without consuming it in Parsec's sense.
+priv fn Parser.step(mut p: Parser) {
+    if p.index < p.end {
+        p.at = after(p.at, p.chars[p.index])
+        p.index += 1
+    }
+    p.steps += 1
+    if p.steps > p.most_steps() { p.stop(.Steps) }
+}
+
+priv fn Parser.most_steps(p: Parser) -> u64 { p.options.max_steps + 50 * p.chars.len() }
+
+/// Gives up. Nothing succeeds after this.
+pub fn Parser.stop(mut p: Parser, limit: Limit) {
+    if p.limit is .Some(_) { return }
+    p.limit = .Some(limit)
+    p.limit_at = p.at
+}
+
+pub fn Parser.advance(mut p: Parser) {
+    p.step()
+    p.used += 1
+    p.error = Failure { at: p.at }
+}
+
+/// Advances to `to`, which isn't past the end of the input.
+pub fn Parser.advance_to(mut p: Parser, to: u64) {
+    if to == p.index { return }
+    let count = to - p.index
+    if p.steps + count > p.most_steps() {
+        // It stops somewhere on the way.
+        while p.index < to && p.limit is .None { p.advance() }
+        return
+    }
+    let at = p.position_at(to)
+    p.index = to
+    p.at = at
+    p.steps += count
+    p.used += count
+    p.error = Failure { at }
+}
+
+/// The position of `to`, which comes after the current one.
+priv fn Parser.position_at(p: Parser, to: u64) -> Position {
+    let line = p.at.line
+    let column = p.at.column
+    for c in p.chars[p.index..to] {
+        if c == '\n' {
+            line += 1
+            column = 1
+        } else if c == '\t' {
+            column += 8 - (column - 1) % 8
+        } else {
+            column += 1
+        }
+    }
+    Position { file: p.at.file, line, column }
+}
+
+/// Where the parser is now.
+pub fn Parser.here(p: Parser) -> Point { Point { offset: p.origin[p.index], at: p.at } }
+
+// Errors
+
+priv fn Parser.further(p: Parser, a: Position, b: Position) -> Ordering {
+    if a.file == b.file {
+        if a.line != b.line { return if a.line > b.line { .Greater } else { .Less } }
+        return if a.column > b.column { .Greater } else if a.column < b.column { .Less } else { .Equal }
+    }
+    std.text.cmp(p.tree.files[a.file.to_u64()], p.tree.files[b.file.to_u64()])
+}
+
+/// Parsec's `mergeError`, for two alternatives that failed.
+pub fn Parser.merged(p: Parser, a: Failure, b: Failure) -> Failure {
+    if a.known != b.known { return if a.known { a } else { b } }
+    match p.further(a.at, b.at) {
+        .Equal => Failure { at: a.at, known: a.known, message: if b.message == 0 { a.message } else { b.message } }
+        .Greater => a
+        .Less => b
+    }
+}
+
+/// The error after a step that consumed nothing and ended with `next`.
+pub fn Parser.followed(p: Parser, before: Failure, next: Failure) -> Failure {
+    if before.known { p.merged(before, next) } else { next }
+}
+
+/// Fails here because of what comes next.
+pub fn Parser.refuse<T>(mut p: Parser) -> Option<T> {
+    // This runs so often that it's worth to leave out what changes nothing.
+    if !p.error.known {
+        p.error = Failure { at: p.at, known: true }
+    } else if p.error.at != p.at {
+        p.error = p.merged(p.error, Failure { at: p.at, known: true })
+    }
+    .None
+}
+
+/// Parsec's `mzero`, which fails without a message.
+pub fn Parser.zero<T>(mut p: Parser) -> Option<T> {
+    p.error = p.followed(p.error, Failure { at: p.at })
+    .None
+}
+
+/// Fails here with a message to show if nothing else gets further.
+pub fn Parser.fail<T>(mut p: Parser, message: str) -> Option<T> {
+    let id = p.message_id(message)
+    p.error = p.followed(p.error, Failure { at: p.at, known: true, message: id })
+    .None
+}
+
+pub fn Parser.message_id(mut p: Parser, message: str) -> u32 {
+    if message.is_empty() { return 0 }
+    for i in 0..p.messages.len() {
+        if p.messages[i] == message { return i.to_u32() + 1 }
+    }
+    p.messages.push(message.clone())
+    p.messages.len().to_u32()
+}
+
+pub fn Parser.message(p: Parser, id: u32) -> str {
+    if id == 0 { "" } else { p.messages[id.to_u64() - 1].clone() }
+}
+
+pub fn Parser.char(mut p: Parser, want: u32) -> Option<()> {
+    if p.peek() != want || want == END { return p.refuse<()>() }
+    p.advance()
+    .Some(())
+}
+
+pub fn Parser.satisfy(mut p: Parser, accept: u32 -> bool from { accept }) -> Option<u32> {
+    let c = p.peek()
+    if c == END || !accept(c) { return p.refuse<u32>() }
+    p.advance()
+    .Some(c)
+}
+
+// Looking ahead
+//
+// Some alternatives read a name or a comment first, and nearly always fail after it.
+// These find that out without trying, but have to leave the same steps and error.
+
+/// The first place from `from` on that has no space or tab.
+pub fn Parser.past_blanks(p: Parser, from: u64) -> u64 {
+    let to = from
+    let end = p.readable()
+    while to < end && (p.chars[to] == ' ' || p.chars[to] == '\t') { to += 1 }
+    to
+}
+
+/// Counts steps as if they were taken, unless that hits the limit.
+pub fn Parser.count_steps(mut p: Parser, count: u64) -> bool {
+    if p.steps + count > p.most_steps() { return false }
+    p.steps += count
+    true
+}
+
+/// Does what an alternative does that reads up to `to`, refuses what's there and goes
+/// back, unless that hits the limit on steps.
+pub fn Parser.fails_at(mut p: Parser, to: u64) -> bool {
+    if !p.count_steps(to - p.index) { return false }
+    p.error = p.followed(p.error, Failure { at: p.position_at(to), known: true })
+    true
+}
+
+/// Whether the bodies of here documents come after the next line end.
+pub fn Parser.awaits_docs(p: Parser) -> bool { p.first_pending != p.docs.len() }
+
+/// How many characters `want` has if it comes next.
+priv fn Parser.matched(p: Parser, want: str) -> Option<u64> {
+    if want.is_empty() { return .Some(0) }
+    // This settles it nearly always.
+    let first = want.byte(0).to_u64()
+    if first < 128 && p.peek().to_u64() != first { return .None }
+    let count: u64 = 0
+    for c: u32 in want.chars() {
+        if p.peek_at(count) != c { return .None }
+        count += 1
+    }
+    .Some(count)
+}
+
+/// Whether `want` comes next.
+pub fn Parser.sees(p: Parser, want: str) -> bool { p.matched(want) is .Some(_) }
+
+/// Parsec's `string`, which has consumed what matched when it fails halfway, but
+/// says that the error is at the start.
+pub fn Parser.string(mut p: Parser, want: str) -> Option<()> {
+    if p.matched(want) is .Some(count) {
+        p.advance_to(p.index + count)
+        return .Some(())
+    }
+    if p.peek() == END || p.peek().to_u64() != want.byte(0).to_u64() { return p.refuse<()>() }
+    p.used += 1
+    p.error = Failure { at: p.at, known: true }
+    .None
+}
+
+/// `try (string want)`, consuming nothing when it isn't there.
+pub fn Parser.token(mut p: Parser, want: str) -> Option<()> {
+    let .Some(count) = p.matched(want) else { return p.refuse<()>() }
+    p.advance_to(p.index + count)
+    .Some(())
+}
+
+/// Parsec's `eof`, which leaves an error behind even if it succeeds.
+pub fn Parser.eof(mut p: Parser) -> Option<()> {
+    p.refuse<()>()
+    if p.at_end() { .Some(()) } else { .None }
+}
+
+/// Where a run of characters from here ends at the latest.
+priv fn Parser.readable(p: Parser) -> u64 { if p.limit is .None { p.end } else { p.index } }
+
+/// Moves to the end of a run, like `many (satisfy ..)`. Answers whether it has anything.
+pub fn Parser.end_run(mut p: Parser, to: u64) -> bool {
+    let from = p.index
+    p.advance_to(to)
+    p.refuse<()>()
+    to > from
+}
+
+/// Skips the longest run of accepted characters, possibly empty. Answers whether there
+/// were any. Like the two below it has a loop of its own, since a callback can't be
+/// passed on.
+@inline
+pub fn Parser.skip_while(mut p: Parser, accept: u32 -> bool from { accept }) -> bool {
+    let to = p.index
+    let end = p.readable()
+    while to < end && accept(p.chars[to]) { to += 1 }
+    p.end_run(to)
+}
+
+/// The text of the longest run of accepted characters, possibly empty.
+@inline
+pub fn Parser.take_while(mut p: Parser, accept: u32 -> bool from { accept }) -> str {
+    let from = p.index
+    let to = from
+    let end = p.readable()
+    while to < end && accept(p.chars[to]) { to += 1 }
+    p.end_run(to)
+    p.text(from, to)
+}
+
+@inline
+pub fn Parser.take_while1(mut p: Parser, accept: u32 -> bool from { accept }) -> Option<str> {
+    let from = p.index
+    let to = from
+    let end = p.readable()
+    while to < end && accept(p.chars[to]) { to += 1 }
+    if p.end_run(to) { .Some(p.text(from, to)) } else { .None }
+}
+
+pub fn Parser.text(p: Parser, from: u64, to: u64) -> str {
+    let chars = p.chars[from..to]
+    // Most texts are short and only have ASCII, so those are put together at once.
+    if chars.len() <= 64 {
+        let bytes: [u8; 64] = [0; 64]
+        let bits: u32 = 0
+        for i in 0..chars.len() {
+            bits = bits | chars[i]
+            bytes[i] = chars[i].to_u8()
+        }
+        if bits < 128 { return std.text.from_utf8_slice(bytes[..chars.len()]) ?? "" }
+    }
+    let out = std.text.with_capacity(chars.len())
+    for c in chars { std.text.push_scalar(mut out, c) }
+    out
+}
+
+pub fn Parser.window_text(p: Parser, window: Window) -> str { p.text(window.from, window.to) }
+
+// Nodes
+
+pub fn Parser.node_between(mut p: Parser, start: Point, end: Point, move kind: Kind) -> NodeId {
+    p.tree.nodes.push(Node { span: Span { start: start.offset, end: end.offset }, kind: move kind })
+    p.tree.ranges.push(Range { start: start.at, end: end.at })
+    NodeId { index: p.tree.nodes.len() - 1 }
+}
+
+/// Adds a node that spans from `start` to here.
+pub fn Parser.node(mut p: Parser, start: Point, move kind: Kind) -> NodeId {
+    p.node_between(start, p.here(), move kind)
+}
+
+/// Takes the next id for a node from `start` to here whose contents come later.
+pub fn Parser.reserve(mut p: Parser, start: Point) -> NodeId { p.node(start, .Placeholder) }
+
+/// Gives a reserved id its contents.
+pub fn Parser.fill(mut p: Parser, id: NodeId, move kind: Kind) -> NodeId {
+    p.tree.nodes[id.index].kind = kind
+    id
+}
+
+pub fn Parser.start_of(p: Parser, id: NodeId) -> Point {
+    Point { offset: p.tree.nodes[id.index].span.start, at: p.tree.ranges[id.index].start }
+}
+
+pub fn Parser.end_of(p: Parser, id: NodeId) -> Point {
+    Point { offset: p.tree.nodes[id.index].span.end, at: p.tree.ranges[id.index].end }
+}
+
+pub fn Parser.kind(p: Parser, id: NodeId) -> view Kind from { p } { p.tree.nodes[id.index].kind }
+
+// Contexts, notes and problems
+
+pub fn Parser.push_context(mut p: Parser, move context: Context) {
+    let filter = if context is .Name { p.frames[p.context.to_u64()].filter } else { p.frames.len().to_u32() }
+    p.frames.push(Frame { context: move context, below: p.context, filter })
+    p.context = p.frames.len().to_u32() - 1
+}
+
+pub fn Parser.pop_context(mut p: Parser) {
+    if p.context == 0 { return }
+    let popped = p.context.to_u64()
+    p.context = p.frames[popped].below
+    if popped + 1 == p.frames.len() && popped >= p.pinned { p.frames.truncate(popped) }
+}
+
+/// The current stack, which stays valid for as long as the parser.
+pub fn Parser.pin_context(mut p: Parser) -> u32 {
+    p.pinned = p.frames.len()
+    p.context
+}
+
+/// The contexts from the innermost out. The last one is `.Bottom`.
+pub fn Parser.each_context(p: Parser, visit: Context -> bool from { visit }) {
+    let i = p.context.to_u64()
+    while i != 0 && visit(p.frames[i].context) { i = p.frames[i].below.to_u64() }
+}
+
+/// Whether a directive or an unchecked sourced file hides this code here.
+pub fn Parser.ignores(p: Parser, code: u32) -> bool {
+    let i = p.frames[p.context.to_u64()].filter.to_u64()
+    while i != 0 {
+        let f: view Frame = p.frames[i]
+        match f.context {
+            .Annotations { directives } => {
+                if disables(directives, code) { return true }
+            }
+            .Source { .. } => {
+                if !p.options.check_sourced { return true }
+            }
+            _ => {}
+        }
+        i = p.frames[f.below.to_u64()].filter.to_u64()
+    }
+    false
+}
+
+/// Whether a syntax error with this code is hidden here. Those in sourced files
+/// always are.
+pub fn Parser.ignores_syntax(p: Parser, code: u32) -> bool {
+    let hidden = false
+    p.each_context { context =>
+        hidden = match context {
+            .Annotations(directives) => disables(directives, code)
+            .Source => true
+            _ => false
+        }
+        !hidden
+    }
+    hidden
+}
+
+pub fn disables(directives: Vec<Directive>, code: u32) -> bool {
+    for d in directives {
+        if d is .Disable { from, to } && code >= from && code < to { return true }
+    }
+    false
+}
+
+/// ShellCheck's `parseProblem`s, which survive when an alternative fails.
+pub fn Parser.problem_in(mut p: Parser, range: Range, severity: Severity, code: u32, move message: str) {
+    if p.ignores(code) { return }
+    p.problems.push(Note { range, severity, code, message })
+}
+
+pub fn Parser.problem_at(mut p: Parser, at: Position, severity: Severity, code: u32, move message: str) {
+    p.problem_in(Range { start: at, end: at }, severity, code, message)
+}
+
+pub fn Parser.problem(mut p: Parser, severity: Severity, code: u32, move message: str) {
+    p.problem_at(p.at, severity, code, message)
+}
+
+pub fn Parser.problem_on(mut p: Parser, id: NodeId, severity: Severity, code: u32, move message: str) {
+    p.problem_in(p.tree.ranges[id.index], severity, code, message)
+}
+
+/// ShellCheck's `parseNote`s, which are forgotten when an alternative fails.
+pub fn Parser.note_in(mut p: Parser, range: Range, severity: Severity, code: u32, move message: str) {
+    if p.ignores(code) { return }
+    p.notes.push(Note { range, severity, code, message })
+}
+
+pub fn Parser.note_at(mut p: Parser, at: Position, severity: Severity, code: u32, move message: str) {
+    p.note_in(Range { start: at, end: at }, severity, code, message)
+}
+
+pub fn Parser.note(mut p: Parser, severity: Severity, code: u32, move message: str) {
+    p.note_at(p.at, severity, code, message)
+}
+
+pub fn Parser.note_on(mut p: Parser, id: NodeId, severity: Severity, code: u32, move message: str) {
+    p.note_in(p.tree.ranges[id.index], severity, code, message)
+}
+
+// Combinators
+//
+// Each is inlined, calls each parser it gets in one place and doesn't pass it on.
+// Blood 0.0.23 can't link a recursive function that's passed as a callback
+// otherwise; see docs/blood-issues.md.
+
+/// A state to return to: the input and the user state.
+priv struct Mark {
+    index: u64
+    end: u64
+    at: Position
+    used: u64
+    chars: u64
+    nodes: u64
+    notes: u64
+    docs: u64
+    first_pending: u64
+    doc_parts: u64
+    shell: Shell
+}
+
+pub fn Parser.mark(p: Parser) -> Mark {
+    Mark {
+        index: p.index,
+        end: p.end,
+        at: p.at,
+        used: p.used,
+        chars: p.chars.len(),
+        nodes: p.tree.nodes.len(),
+        notes: p.notes.len(),
+        docs: p.docs.len(),
+        first_pending: p.first_pending,
+        doc_parts: p.doc_parts.len(),
+        shell: p.shell,
+    }
+}
+
+pub fn Parser.reset(mut p: Parser, mark: Mark) {
+    p.index = mark.index
+    p.end = mark.end
+    p.at = mark.at
+    p.used = mark.used
+    if p.tree.nodes.len() != mark.nodes {
+        p.tree.nodes.truncate(mark.nodes)
+        p.tree.ranges.truncate(mark.nodes)
+    }
+    if p.chars.len() != mark.chars {
+        p.chars.truncate(mark.chars)
+        p.origin.truncate(mark.chars)
+    }
+    if p.notes.len() != mark.notes { p.notes.truncate(mark.notes) }
+    if p.docs.len() != mark.docs { p.docs.truncate(mark.docs) }
+    p.first_pending = mark.first_pending
+    if p.doc_parts.len() != mark.doc_parts { p.doc_parts.truncate(mark.doc_parts) }
+    p.shell = mark.shell
+}
+
+/// The system state, which only the parsers that ask for it take back.
+@derive(Copy)
+priv struct Outside {
+    context: u32
+    problems: u64
+}
+
+pub fn Parser.outside(p: Parser) -> Outside { Outside { context: p.context, problems: p.problems.len() } }
+
+pub fn Parser.restore(mut p: Parser, outside: Outside) {
+    p.context = outside.context
+    p.problems.truncate(outside.problems)
+}
+
+/// Enters one level of nesting, unless that's too deep.
+pub fn Parser.enter(mut p: Parser) -> bool {
+    if !p.can_enter() {
+        p.stop(.Depth)
+        return false
+    }
+    p.depth += 1
+    true
+}
+
+/// Whether `enter` would do.
+pub fn Parser.can_enter(p: Parser) -> bool { p.depth < p.options.max_depth }
+
+pub fn Parser.leave(mut p: Parser) { p.depth -= 1 }
+
+/// Runs `body` one level deeper. Each kind of nesting passes through here.
+@inline
+pub fn Parser.nested<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
+    if !p.enter() { return p.refuse<T>() }
+    let result = body(mut p)
+    p.leave()
+    result
+}
+
+/// Where a combinator started, and the error before it.
+priv struct Trial {
+    mark: Mark
+    before: Failure
+}
+
+pub fn Parser.begin(p: Parser) -> Trial { Trial { mark: p.mark(), before: p.error } }
+
+/// `begin`, forgetting the error so far.
+pub fn Parser.begin_fresh(mut p: Parser) -> Trial {
+    let trial = p.begin()
+    p.error = Failure { at: p.at }
+    trial
+}
+
+pub fn Parser.end_attempt(mut p: Parser, t: Trial, found: bool) {
+    if found { return }
+    if p.used != t.mark.used { p.error = p.followed(t.before, p.error) }
+    p.reset(t.mark)
+}
+
+pub fn Parser.end_ahead(mut p: Parser, t: Trial, found: bool) {
+    if !found { return }
+    p.reset(t.mark)
+    p.error = p.followed(t.before, Failure { at: p.at })
+}
+
+pub fn Parser.end_follows(mut p: Parser, t: Trial, found: bool) {
+    p.reset(t.mark)
+    p.error = p.followed(t.before, if found { Failure { at: p.at } } else { p.error })
+}
+
+pub fn Parser.end_unexpecting(mut p: Parser, t: Trial, what: str, found: bool) -> Option<()> {
+    if found { p.fail<()>("Unexpected $what") }
+    // A parser that accepts nothing at all is let through.
+    let refused = found && p.used != t.mark.used
+    p.reset(t.mark)
+    p.error = p.followed(t.before, p.error)
+    if refused { .None } else { .Some(()) }
+}
+
+/// Parsec's `try`: failure consumes nothing. The error stays where it happened.
+@inline
+pub fn Parser.attempt<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
+    let trial = p.begin()
+    let result = body(mut p)
+    p.end_attempt(trial, result.is_some())
+    result
+}
+
+/// Parsec's `lookAhead`: success consumes nothing, failure may have.
+@inline
+pub fn Parser.ahead<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
+    let trial = p.begin()
+    let result = body(mut p)
+    p.end_ahead(trial, result.is_some())
+    result
+}
+
+/// ShellCheck's `isFollowedBy`: whether `body` would succeed here.
+@inline
+pub fn Parser.follows<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> bool {
+    let trial = p.begin_fresh()
+    let found = body(mut p) is .Some(_)
+    p.end_follows(trial, found)
+    found
+}
+
+/// ShellCheck's `unexpecting`.
+@inline
+pub fn Parser.unexpecting<T>(
+    mut p: Parser,
+    what: str,
+    body: (mut Parser) -> Option<T> from { body },
+) -> Option<()> {
+    let trial = p.begin_fresh()
+    let found = body(mut p) is .Some(_)
+    p.end_unexpecting(trial, what, found)
+}
+
+/// ShellCheck's `notFollowedBy2`.
+@inline
+pub fn Parser.not_followed_by<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<()> {
+    let trial = p.begin_fresh()
+    let found = body(mut p) is .Some(_)
+    p.end_unexpecting(trial, "", found)
+}
+
+/// The first of `count` alternatives that succeeds, each run by its index. A later
+/// one is tried only if the ones before it consumed nothing.
+@inline
+pub fn Parser.choice<T>(
+    mut p: Parser,
+    count: u64,
+    alternative: (mut Parser, u64) -> Option<T> from { alternative },
+) -> Option<T> {
+    let mark = p.mark()
+    let before = p.error
+    let errors = Failure { at: p.at }
+    for i in 0..count {
+        p.error = Failure { at: p.at }
+        let result = alternative(mut p, i)
+        if p.used != mark.used { return result }
+        errors = if i == 0 { p.error } else { p.merged(errors, p.error) }
+        if result.is_some() {
+            p.error = p.followed(before, errors)
+            return result
+        }
+        p.reset(mark)
+    }
+    p.error = p.followed(before, errors)
+    .None
+}
+
+/// `choice` where only the alternatives whose bit is set in `able` can match. The others
+/// would fail like `refuse` does, because of the character here.
+@inline
+pub fn Parser.choice_among<T>(
+    mut p: Parser,
+    count: u64,
+    able: u32,
+    alternative: (mut Parser, u64) -> Option<T> from { alternative },
+) -> Option<T> {
+    if able == 0 { return p.refuse<T>() }
+    let mark = p.mark()
+    let before = p.error
+    let errors = Failure { at: p.at }
+    let refused = false
+    for i in 0..count {
+        if (able >> i.to_u32()) & 1 == 0 {
+            // It doesn't matter when this error merges with the others, as it has no message.
+            if !refused { errors = p.merged(errors, Failure { at: p.at, known: true }) }
+            refused = true
+            continue
+        }
+        p.error = Failure { at: p.at }
+        let result = alternative(mut p, i)
+        if p.used != mark.used { return result }
+        errors = if i == 0 { p.error } else { p.merged(errors, p.error) }
+        if result.is_some() {
+            p.error = p.followed(before, errors)
+            return result
+        }
+        p.reset(mark)
+    }
+    p.error = p.followed(before, errors)
+    .None
+}
+
+/// `body` or nothing. The outer `Option` is failure, the inner one absence.
+@inline
+pub fn Parser.optional<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<Option<T>> {
+    let mark = p.mark()
+    let result = body(mut p)
+    if result is .None {
+        if p.used != mark.used { return .None }
+        p.reset(mark)
+    }
+    .Some(result)
+}
+
+/// `body` until it fails without consuming.
+@inline
+pub fn Parser.many<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<Vec<T>> {
+    let out: Vec<T> = []
+    let before = p.error
+    while true {
+        let mark = p.mark()
+        p.error = Failure { at: p.at }
+        match move body(mut p) {
+            .Some(x) => out.push(move x)
+            .None => {
+                if p.used != mark.used { return .None }
+                p.reset(mark)
+                break
+            }
+        }
+        // Parsec stops with an error on a parser that accepts nothing.
+        if p.used == mark.used { break }
+    }
+    if out.is_empty() { p.error = p.followed(before, p.error) }
+    .Some(out)
+}
+
+/// `many` for a parser whose results don't matter.
+@inline
+pub fn Parser.skip_many<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<()> {
+    let first = true
+    let before = p.error
+    while true {
+        let mark = p.mark()
+        p.error = Failure { at: p.at }
+        if body(mut p) is .None {
+            if p.used != mark.used { return .None }
+            p.reset(mark)
+            break
+        }
+        first = false
+        if p.used == mark.used { break }
+    }
+    if first { p.error = p.followed(before, p.error) }
+    .Some(())
+}
+
+@inline
+pub fn Parser.many1<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<Vec<T>> {
+    let out: Vec<T> = []
+    // The first item's error, which only a second item replaces.
+    let before = p.error
+    while true {
+        let mark = p.mark()
+        if out.len() == 1 { before = p.error }
+        if !out.is_empty() { p.error = Failure { at: p.at } }
+        match move body(mut p) {
+            .Some(x) => out.push(move x)
+            .None => {
+                if p.used != mark.used || out.is_empty() { return .None }
+                p.reset(mark)
+                if out.len() == 1 { p.error = p.followed(before, p.error) }
+                break
+            }
+        }
+        if p.used == mark.used { break }
+    }
+    .Some(out)
+}
+
+/// `many1` for parts of a text, joined.
+@inline
+pub fn Parser.many1_text(mut p: Parser, body: (mut Parser) -> Option<str> from { body }) -> Option<str> {
+    let out = ""
+    let count: u64 = 0
+    let before = p.error
+    while true {
+        let mark = p.mark()
+        if count == 1 { before = p.error }
+        if count > 0 { p.error = Failure { at: p.at } }
+        match move body(mut p) {
+            .Some(x) => if count == 0 { out = x } else { out.push(x) }
+            .None => {
+                if p.used != mark.used || count == 0 { return .None }
+                p.reset(mark)
+                if count == 1 { p.error = p.followed(before, p.error) }
+                break
+            }
+        }
+        count += 1
+        if p.used == mark.used { break }
+    }
+    .Some(out)
+}
+
+@inline
+pub fn Parser.sep_by1<T, U>(
+    mut p: Parser,
+    body: (mut Parser) -> Option<T> from { body },
+    separator: (mut Parser) -> Option<U> from { separator },
+) -> Option<Vec<T>> {
+    let out: Vec<T> = []
+    while true {
+        let mark = p.mark()
+        if !out.is_empty() {
+            let before = p.error
+            p.error = Failure { at: p.at }
+            if separator(mut p) is .None {
+                if p.used != mark.used { return .None }
+                p.reset(mark)
+                // Like `many`, this forgets the error of any item but the first.
+                if out.len() == 1 { p.error = p.followed(before, p.error) }
+                break
+            }
+        }
+        match move body(mut p) {
+            .Some(x) => out.push(move x)
+            .None => {
+                if out.is_empty() || p.used != mark.used { return .None }
+                p.reset(mark)
+                break
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// ShellCheck's `reluctantlyTill`: `body` until `end` or the end of input would come
+/// next, or until `body` fails without consuming.
+@inline
+pub fn Parser.until<T, U>(
+    mut p: Parser,
+    body: (mut Parser) -> Option<T> from { body },
+    end: (mut Parser) -> Option<U> from { end },
+) -> Option<Vec<T>> {
+    let out: Vec<T> = []
+    while true {
+        let mark = p.mark()
+        let before = p.error
+        p.error = Failure { at: p.at }
+        let ended = end(mut p) is .Some(_)
+        p.reset(mark)
+        if ended || p.at_end() {
+            p.error = p.followed(before, Failure { at: p.at })
+            break
+        }
+        let errors = p.merged(p.error, Failure { at: p.at, known: true })
+        p.error = Failure { at: p.at }
+        match move body(mut p) {
+            .Some(x) => out.push(move x)
+            .None => {
+                if p.used != mark.used { return .None }
+                p.reset(mark)
+                p.error = p.followed(before, p.merged(errors, p.error))
+                break
+            }
+        }
+        if p.used == mark.used { break }
+    }
+    .Some(out)
+}
+
+@inline
+pub fn Parser.until1<T, U>(
+    mut p: Parser,
+    body: (mut Parser) -> Option<T> from { body },
+    end: (mut Parser) -> Option<U> from { end },
+) -> Option<Vec<T>> {
+    let out: Vec<T> = []
+    while true {
+        let mark = p.mark()
+        let before = p.error
+        p.error = Failure { at: p.at }
+        let ended = end(mut p) is .Some(_)
+        if out.is_empty() {
+            if ended { p.fail<()>("Unexpected ") }
+            let refused = ended && p.used != mark.used
+            p.reset(mark)
+            p.error = p.followed(before, p.error)
+            if refused { return .None }
+        } else {
+            p.reset(mark)
+            if ended || p.at_end() {
+                p.error = p.followed(before, Failure { at: p.at })
+                break
+            }
+        }
+        let errors = p.error
+        p.error = Failure { at: p.at }
+        match move body(mut p) {
+            .Some(x) => out.push(move x)
+            .None => {
+                if p.used != mark.used { return .None }
+                p.reset(mark)
+                p.error = p.followed(before, p.merged(errors, p.error))
+                if out.is_empty() { return .None }
+                break
+            }
+        }
+        if p.used == mark.used { break }
+    }
+    .Some(out)
+}
+
+/// Where a context was entered.
+@derive(Copy)
+priv struct Scope {
+    used: u64
+    start: Position
+}
+
+pub fn Parser.open(mut p: Parser, move context: Context) -> Scope {
+    let scope = Scope { used: p.used, start: p.at }
+    p.push_context(move context)
+    scope
+}
+
+pub fn Parser.close(mut p: Parser, scope: Scope, found: bool) {
+    if found { return p.pop_context() }
+    if p.used == scope.used {
+        p.pop_context()
+        p.error = p.merged(p.error, Failure { at: scope.start, known: true })
+    }
+}
+
+/// ShellCheck's `withContext`. The context stays on the stack if `body` fails after
+/// consuming, which is how it ends up in the message.
+@inline
+pub fn Parser.in_context<T>(
+    mut p: Parser,
+    move context: Context,
+    body: (mut Parser) -> Option<T> from { body },
+) -> Option<T> {
+    let scope = p.open(move context)
+    let result = body(mut p)
+    p.close(scope, result.is_some())
+    result
+}
+
+/// ShellCheck's `called`: says what `body` parses, for messages.
+@inline
+pub fn Parser.called<T>(mut p: Parser, name: str, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
+    let scope = p.open(.Name { at: p.at, name: name.clone() })
+    let result = body(mut p)
+    p.close(scope, result.is_some())
+    result
+}
+
+/// ShellCheck's `subParse`: runs `body` on other input, then continues here.
+@inline
+pub fn Parser.within<T>(mut p: Parser, window: Window, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
+    let index = p.index
+    let end = p.end
+    let at = p.at
+    p.index = window.from
+    p.end = window.to
+    p.at = window.at
+    p.error = p.followed(p.error, Failure { at: p.at })
+    let result = body(mut p)
+    if result is .Some(_) {
+        p.index = index
+        p.end = end
+        p.at = at
+        p.error = p.followed(p.error, Failure { at: p.at })
+    }
+    result
+}
+
+/// ShellCheck's `readStringForParser`: the text `body` would consume, unparsed.
+/// Problems found on the way are forgotten, as it's parsed again later.
+@inline
+pub fn Parser.raw<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<Window> {
+    let mark = p.mark()
+    let outside = p.outside()
+    let before = p.error
+    p.error = Failure { at: p.at }
+    let found = body(mut p) is .Some(_)
+    let to = p.at
+    p.restore(outside)
+    p.reset(mark)
+    if !found {
+        p.error = p.followed(before, p.merged(p.error, Failure { at: p.at, known: true }))
+        return .None
+    }
+    p.error = p.followed(before, Failure { at: p.at })
+    while p.at != to && !p.at_end() { p.advance() }
+    .Some(Window { from: mark.index, to: p.index, at: mark.at })
+}
+
+/// ShellCheck's `forgetOnFailure`: like `attempt`, but it also forgets problems.
+@inline
+pub fn Parser.forgetting<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
+    let outside = p.outside()
+    let trial = p.begin()
+    let result = body(mut p)
+    p.end_attempt(trial, result.is_some())
+    if result is .None {
+        p.restore(outside)
+        p.error = p.merged(p.error, Failure { at: p.at, known: true })
+    }
+    result
+}
+
+/// Whether `body` matches here, for a problem to report. Consumes nothing.
+@inline
+pub fn Parser.sees_ahead<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> bool {
+    let trial = p.begin()
+    let found = body(mut p) is .Some(_)
+    if found { p.end_ahead(trial, true) } else { p.end_attempt(trial, false) }
+    found
+}
+
+/// ShellCheck's `tryWithErrors`: like `attempt`, but a failure is reported as a
+/// syntax error of its own. For code in backticks and in arguments of `trap`.
+@inline
+pub fn Parser.with_errors<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
+    let mark = p.mark()
+    let before = p.error
+    let context = p.context
+    p.error = Failure { at: p.at }
+    let result = body(mut p)
+    if result is .Some(_) {
+        // ShellCheck reads one more character to have consumed something.
+        if mark.index < mark.end {
+            p.used = mark.used + 1
+            p.error = Failure { at: p.at }
+        } else {
+            p.used = mark.used
+            p.error = p.followed(before, Failure { at: mark.at, known: true })
+        }
+        return result
+    }
+    p.problems.push(p.syntax_error())
+    p.problems.append_move(p.context_notes())
+    p.context = context
+    p.reset(mark)
+    p.error = p.followed(before, Failure { at: p.at, known: true })
+    .None
+}
+
+/// What to report for the current error.
+pub fn Parser.syntax_error(p: Parser) -> Note {
+    let message = p.message(p.error.message)
+    if message != "" { message.push(".") }
+    Note {
+        range: Range { start: p.error.at, end: p.error.at },
+        severity: .Error,
+        code: 1072,
+        message: "$message Fix any mentioned problems and try again.",
+    }
+}
+
+/// Says in what the current error is, from the two innermost named contexts.
+pub fn Parser.context_notes(p: Parser) -> Vec<Note> {
+    let out: Vec<Note> = []
+    p.each_context { context =>
+        if context is .Name { at, name } {
+            let range = Range { start: at, end: at }
+            if out.is_empty() {
+                let message = "Couldn't parse this $name. Fix to allow more checks."
+                out.push(Note { range, severity: .Error, code: 1073, message })
+            } else {
+                let message = "The mentioned syntax error was in this $name."
+                out.push(Note { range, severity: .Info, code: 1009, message })
+            }
+        }
+        out.len() < 2
+    }
+    out
+}

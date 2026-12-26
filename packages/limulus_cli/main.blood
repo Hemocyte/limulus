@@ -1,0 +1,190 @@
+/// The `limulus` program. It takes the same flags as `shellcheck` and prints the same.
+namespace limulus_cli
+
+priv const VERSION: str = "0.1.0" // x-release-please-version
+
+// Exit statuses. When scripts have different ones, the worst counts.
+priv const FOUND: u8 = 1
+priv const FAILED: u8 = 2
+
+priv fn worse(a: u8, b: u8) -> u8 {
+    if rank(b) > rank(a) { b } else { a }
+}
+
+priv fn rank(status: u8) -> u8 {
+    match status {
+        0 => 0
+        FOUND => 1
+        UNSUPPORTED => 2
+        BAD_SYNTAX => 3
+        _ => 4
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        match try start() {
+            .Ok(status) => status
+            // Nobody reads the output any more, for example in `limulus x | head`.
+            .Err(_) => FAILED
+        }
+    }
+}
+
+priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let arguments: Vec<str> = []
+    for part in (std.sys.Env.var("SHELLCHECK_OPTS") ?? "").split(" ") {
+        if !part.is_empty() { arguments.push(part.clone()) }
+    }
+    arguments.append_cloned(std.os.args())
+    let line = read_flags(arguments)
+    if line.errors != "" {
+        std.sys.Stdio.eprintln("${line.errors}\n${usage()}")
+        return BAD_SYNTAX
+    }
+    match move decide(line.flags) {
+        .Version => {
+            say("Limulus - shell script analysis tool, a port of ShellCheck\nversion: $VERSION\nlicense: GNU General Public License, version 3\nwebsite: https://github.com/mschieller/limulus\n")?
+            0
+        }
+        .Help => {
+            say("${usage()}\n")?
+            0
+        }
+        .ListOptional => {
+            say(optional_checks())?
+            0
+        }
+        .Refused { message, status } => {
+            std.sys.Stdio.eprintln(message)
+            status
+        }
+        .Run(settings) => run(settings, line.files)?
+    }
+}
+
+priv fn optional_checks() -> str {
+    let out = ""
+    let checks = limulus.optional_checks()
+    checks.sort_by { a, b => a.name.cmp(b.name) }
+    for c in checks {
+        out.push("name:    ${c.name}\n")
+        out.push("id:      ${std.text.join(["SC$x" for x in c.codes], ", ")}\n")
+        out.push("wiki:    ${std.text.join(["${formats.WIKI}SC$x" for x in c.codes], ", ")}\n")
+        out.push("desc:    ${c.description}\nexample: ${c.positive}\nfix:     ${c.negative}\n\n")
+    }
+    out
+}
+
+/// The files in a list, one per line.
+priv fn listed_files(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let name = editorconfig.trimmed_text(line)
+        if name != "" && !name.starts_with("#") { out.push(name) }
+    }
+    out
+}
+
+priv fn run(settings: Settings, named: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let files: Vec<str> = []
+    let input_used = false
+    for list in settings.files_from {
+        // Not through `Disk`, since a list isn't a script.
+        let lists = Disk.new(settings, [])
+        lists.input_used = input_used
+        if list == "-" { input_used = true }
+        match move lists.read(list) {
+            .Ok(text) => files.append_move(listed_files(text))
+            .Err(why) => {
+                std.sys.Stdio.eprintln("Could not read file list: $list: ${why.replace("openBinaryFile", "openFile")}")
+                return FAILED
+            }
+        }
+    }
+    files.append_cloned(named)
+    if settings.files_from.is_empty() && files.is_empty() {
+        std.sys.Stdio.eprintln("No files specified.\n\n${usage()}")
+        return BAD_SYNTAX
+    }
+    let format: Option<formats.Format> = .None
+    for f in formats.NAMES {
+        if f.0 == settings.format { format = .Some(f.1) }
+    }
+    let .Some(chosen) = format else {
+        std.sys.Stdio.eprintln("Unknown format ${settings.format}\nSupported formats:")
+        for f in formats.NAMES { std.sys.Stdio.eprintln("  ${f.0}") }
+        return UNSUPPORTED
+    }
+    let formatter = formats.Formatter.new(chosen, use_color(settings.color), settings.wiki_links)
+    let disk = Disk.new(settings, files)
+    disk.input_used = input_used
+    say(formatter.header())?
+    let status: u8 = 0
+    let next: u64 = 0
+    while next < files.len() {
+        // `quiet` stops at the first finding, so it doesn't look ahead.
+        let jobs = read_batch(mut disk, settings.check, files, next, if chosen is .Quiet { 0 } else { BATCH_BYTES })
+        next += jobs.len()
+        check_all(mut disk, mut jobs)
+        for job in jobs {
+            if job.warnings != "" { std.sys.Stdio.write_err_bytes(std.bytes.of_str(job.warnings))? }
+            let output = match job.text {
+                .Ok(text) => {
+                    status = worse(status, status_for(job.findings))
+                    let contents = disk.contents_for(job.file, text, job.findings)
+                    formatter.checked(formats.Checked { file: job.file.clone(), findings: job.findings.clone(), contents })
+                }
+                .Err(why) => {
+                    status = worse(status, FAILED)
+                    formatter.failed(job.file, why)
+                }
+            }
+            if output.err != "" { std.sys.Stdio.write_err_bytes(std.bytes.of_str(output.err))? }
+            say(output.out)?
+            if output.exit is .Some(now) { return now }
+        }
+    }
+    let output = formatter.footer()
+    if output.err != "" { std.sys.Stdio.write_err_bytes(std.bytes.of_str(output.err))? }
+    say(output.out)?
+    if disk.config_failed { FAILED } else { status }
+}
+
+/// The text of the files with findings, which some formats show.
+priv fn Disk.contents_for(mut d: Disk, file: str, text: str, findings: Vec<limulus.Finding>) -> Map<str, Result<str, str>>
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    let out: Map<str, Result<str, str>> = Map.new()
+    for f in findings {
+        if out.contains(f.file) { continue }
+        let content: Result<str, str> = if f.file == file { .Ok(text.clone()) } else { d.read(f.file) }
+        out.insert(f.file.clone(), content)
+    }
+    out
+}
+
+priv fn status_for(findings: Vec<limulus.Finding>) -> u8 {
+    for f in findings {
+        if f.code == 1134 && f.file.ends_with(".editorconfig") { return UNSUPPORTED }
+    }
+    if findings.is_empty() { 0 } else { FOUND }
+}
+
+priv fn use_color(color: Color) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    match color {
+        .Always => true
+        .Never => false
+        .Auto => {
+            let term = std.sys.Env.var("TERM") ?? ""
+            std.sys.Stdio.is_tty(1) && term != "" && term != "dumb"
+        }
+    }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if text != "" { std.sys.Stdio.write_out(std.bytes.of_str(text))? }
+}

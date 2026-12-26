@@ -1,0 +1,173 @@
+/// Command names that are probably meant as something else.
+namespace checks
+
+priv fn has_equals(s: analysis.Script, id: shell.NodeId) -> bool { s.kind(id) is .Literal(text) && text.contains("=") }
+
+pub fn check_equals_in_command(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .SimpleCommand { assignments, words } = s.kind(id) else { return }
+    if words.is_empty() { return }
+    let command = words[0]
+    let .Word(parts) = s.kind(command) else { return }
+    let at: u64 = 0
+    while at < parts.len() && !has_equals(s, parts[at]) { at += 1 }
+    if at == parts.len() { return }
+    let leading = parts[..at].to_vec()
+    // The parser gives + and = as separate literals.
+    if at > 0 && s.kind(parts[at - 1]) is .Literal("+") { leading.truncate(at - 1) }
+    let part = parts[at]
+    let text = s.tree.only_literal(part)
+    if leading.is_empty() {
+        // There's SC2215 for these.
+        if text.starts_with("-") { return }
+        if text.starts_with("=") {
+            if assignments.is_empty() && words.len() == 1 && is_conflict_marker(s, command) {
+                out.error(id, 2273, "Sequence of ===s found. Merge conflict or intended as a commented border?")
+            } else if text.starts_with("===") {
+                out.error(id, 2274, "Command name starts with ===. Intended as a commented border?")
+            } else {
+                out.error(command, 2275, "Command name starts with =. Bad line break?")
+            }
+            return
+        }
+    }
+    if text.contains("==") {
+        out.error(command, 2272, "Command name contains ==. For comparison, use [ \"$$var\" = value ].")
+        return
+    }
+    if leading.len() == 1 && text.starts_with("=") && s.kind(leading[0]) is .Parameter { braced, content } {
+        check_assignment_to_expansion(s, command, leading[0], braced, s.tree.simplified(content), mut out)
+        return
+    }
+    let name = shell.before(text, "=")
+    if leading.is_empty() {
+        if name != "" && name.len() <= 2 && all_digits(name) {
+            if name == "0" {
+                check_assignment_to_0(s, part, [s.replace_start(part, 1, "BASH_ARGV0")], mut out)
+            } else {
+                out.error(part, 2270, "To assign positional parameters, use 'set -- first second ..' (or use [ ] to compare).")
+            }
+            return
+        }
+        if is_digit(first_char(name)) && only_variable_chars(name) && !all_digits(name) {
+            out.error(command, 2282, "Variable names can't start with numbers, so this is interpreted as a command.")
+            return
+        }
+    } else if may_be_variable_name(s, leading) && only_variable_chars(name) {
+        out.error(command, 2271, INDIRECTION.clone())
+        return
+    }
+    out.error(command, 2276, GENERIC.clone())
+}
+
+priv const INDIRECTION: str = "For indirection, use arrays, declare \"var$$n=value\", or (for sh) read/eval."
+
+priv const GENERIC: str = "This is interpreted as a command name containing '='. Bad assignment or comparison?"
+
+priv fn only_variable_chars(text: str) -> bool {
+    for c: u32 in text.chars() { if !shell.is_variable_char(c) { return false } }
+    true
+}
+
+/// Whether it's only ===s, like what Git leaves in a conflict.
+priv fn is_conflict_marker(s: analysis.Script, id: shell.NodeId) -> bool {
+    let .Some(text) = s.tree.unquoted_literal(id) else { return false }
+    for c: u32 in text.chars() { if c != '=' { return false } }
+    text.len() >= 4 && text.len() <= 12
+}
+
+/// Whether these could be a name with expansions in it.
+priv fn may_be_variable_name(s: analysis.Script, parts: Vec<shell.NodeId>) -> bool {
+    let name = ""
+    for p in parts {
+        if s.tree.is_quotes(p) || s.tree.will_become_multiple(p) { return false }
+        let .Some(text) = s.tree.literal_with(p, { _ => .Some("x") }) else { return false }
+        name.push(text)
+    }
+    shell.is_variable_name(name)
+}
+
+/// `${foo[x]}=42` and `$foo=42`, where `text` is what's in the braces. Without braces,
+/// the parser has already reported most of them with SC1066.
+priv fn check_assignment_to_expansion(
+    s: analysis.Script,
+    command: shell.NodeId,
+    id: shell.NodeId,
+    braced: bool,
+    text: str,
+    mut out: analysis.Notes,
+) {
+    let modifier = shell.braced_modifier(text)
+    if text == "" || text.starts_with("#") {
+        out.error(command, 2276, GENERIC.clone())
+    } else if text == "0" {
+        check_assignment_to_0(s, id, [s.replace(id, "BASH_ARGV0")], mut out)
+    } else if all_digits(text) {
+        out.error(id, 2270, "To assign positional parameters, use 'set -- first second ..' (or use [ ] to compare).")
+    } else if shell.is_variable_name(text)
+        || (shell.braced_reference(text) != "" && modifier.starts_with("[") && modifier.ends_with("]"))
+    {
+        let changes: Vec<analysis.Change> = if braced { [s.replace_start(id, 2, ""), s.replace_end(id, 1, "")] } else { [s.replace_start(id, 1, "")] }
+        out.with_fix(.Error, id, 2281, "Don't use ${if braced { "$${}" } else { "$$" }} on the left side of assignments.", changes)
+    } else {
+        out.error(id, 2271, INDIRECTION.clone())
+    }
+}
+
+priv fn check_assignment_to_0(s: analysis.Script, id: shell.NodeId, fix: Vec<analysis.Change>, mut out: analysis.Notes) {
+    match s.dialect {
+        .Bash => out.with_fix(.Error, id, 2277, "Use BASH_ARGV0 to assign to $$0 in bash (or use [ ] to compare).", fix.clone())
+        .Ksh => out.error(id, 2278, "$$0 can't be assigned in Ksh (but it does reflect the current function).")
+        .Dash => out.error(id, 2279, "$$0 can't be assigned in Dash. This becomes a command name.")
+        .BusyboxSh => out.error(id, 2279, "$$0 can't be assigned in Busybox Ash. This becomes a command name.")
+        .Sh => out.error(id, 2280, "$$0 can't be assigned this way, and there is no portable alternative.")
+    }
+}
+
+pub fn check_second_arg_is_comparison(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .SimpleCommand { words, .. } = s.kind(id) else { return }
+    if words.len() < 2 { return }
+    let .Some(text) = s.tree.leading_unquoted(words[1]) else { return }
+    // `echo ======` and such are fine.
+    if text.starts_with("====") { return }
+    if text.starts_with("+=") {
+        out.error(id, 2285, "Remove spaces around += to assign (or quote '+=' if literal).")
+    } else if text.starts_with("==") {
+        out.error(id, 2284, "Use [ x = y ] to compare values (or quote '==' if literal).")
+    } else if text.starts_with("=") {
+        // Not exactly the place, but this helps for cases like foo =$bar.
+        let place = words[1]
+        if s.kind(place) is .Word(parts) && !parts.is_empty() { place = parts[0] }
+        out.error(place, 2283, "Remove spaces around = to assign (or use [ ] to compare, or quote '=' if literal).")
+    }
+}
+
+pub fn check_command_with_trailing_symbol(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .SimpleCommand { words, .. } = s.kind(id) else { return }
+    if words.is_empty() { return }
+    let command = words[0]
+    let text = s.tree.literal_or(command, "x")
+    // `.` and `:` are commands, and the parser has a warning for the others.
+    if text == "." || text == ":" || text == " " || text == "//" { return }
+    if text == "" {
+        out.error(command, 2286, "This empty string is interpreted as a command name. Double check syntax (or use 'true' as a no-op).")
+        return
+    }
+    let end: u32 = 0
+    for c: u32 in text.chars() { end = c }
+    let last = std.text.from_scalar(end)
+    if last == "/" {
+        out.error(command, 2287, "This is interpreted as a command name ending with '/'. Double check syntax.")
+    } else if "\\.,([{<>}])#\"'% ".contains(last) {
+        let name = match last {
+            " " => "space"
+            "'" => "apostrophe"
+            "\"" => "doublequote"
+            _ => "'$last'"
+        }
+        out.warn(command, 2288, "This is interpreted as a command name ending with $name. Double check syntax.")
+    } else if text.contains("\t") {
+        out.error(command, 2289, "This is interpreted as a command name containing a tab. Double check syntax.")
+    } else if text.contains("\n") {
+        out.error(command, 2289, "This is interpreted as a command name containing a linefeed. Double check syntax.")
+    }
+}

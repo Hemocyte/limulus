@@ -1,0 +1,73 @@
+/// Tests of the library as another program uses it, and with random scripts.
+namespace limulus
+
+priv fn found_in(script: str, options: Options) -> Vec<Finding> {
+    provide { ScriptFiles.Absent } { check(script, options) }
+}
+
+test "a finding has a code, severity, message, position and fix" {
+    let found = found_in("#!/bin/sh\necho $$1\n", Options { filename: "x.sh" })
+    assert found == [Finding {
+        file: "x.sh",
+        start: Place { line: 2, column: 6 },
+        end: Place { line: 2, column: 8 },
+        severity: .Info,
+        code: 2086,
+        message: "Double quote to prevent globbing and word splitting.",
+        fix: .Some(Fix { replacements: [
+            Replacement {
+                file: "x.sh",
+                start: Place { line: 2, column: 6 },
+                end: Place { line: 2, column: 6 },
+                text: "\"",
+                precedence: 7,
+                before: false,
+            },
+            Replacement {
+                file: "x.sh",
+                start: Place { line: 2, column: 8 },
+                end: Place { line: 2, column: 8 },
+                text: "\"",
+                precedence: 7,
+                before: true,
+            },
+        ] }),
+    }]
+}
+
+test "a script nested too deeply gives one finding that says so" {
+    // The default limit is for programs. A test build needs more stack for each level.
+    let parsed = shell.parse_script(std.text.repeat("$$(", 300), shell.ParseOptions { max_depth: 100 })
+    let found = findings(parsed, Options {})
+    assert [f.code for f in found] == [1072]
+    assert found[0].message == "This is nested too deeply for Limulus, so it can't check the script."
+}
+
+test "any script gives findings in order, with positions inside it" {
+    verify.property(seed: 11, trials: 1500) { mut t =>
+        let pieces = ["a", "x=1", " ", " ", "\n", "'", "\"", "`", "$$x", "$$", "(", ")", "{ ", "}", "[ ", " ]", "[[ ", "<<E\n", "\nE\n",
+            " && ", " | ", ";", ";;", "if ", "then ", "fi", "do ", "done", "for x in ", "case ", "esac", "\\", "=", "# ", "$$((", "é",
+            "\t", "\r", "<", ">", "echo ", "read y ", "cd ", "f() { ", "local ", "# shellcheck disable=SC2086\n", "return ", ". ./x"]
+        let script = "#!/bin/bash\n"
+        for _ in 0..t.pick(30) { script.push(pieces[t.pick(pieces.len())]) }
+        let lines = script.split("\n").len().to_u32()
+        let found = found_in(script, Options { optional_checks: ["all"] })
+        let fine = true
+        for i in 0..found.len() {
+            let f: view Finding = found[i]
+            if f.start > f.end || f.start.line < 1 || f.start.column < 1 || f.end.line > lines { fine = false }
+            if f.code < 1000 || f.code > 3999 || f.message.is_empty() { fine = false }
+            if i > 0 && f.start < found[i - 1].start { fine = false }
+        }
+        fine
+    }
+}
+
+test "any bytes give text" {
+    verify.property(seed: 12, trials: 2000) { mut t =>
+        let bytes: Vec<u8> = []
+        for _ in 0..t.pick(12) { bytes.push((if t.pick(2) == 0 { 0x70 + t.pick(8) } else { 0x80 + t.pick(128) }).to_u8()) }
+        let text = decode(bytes)
+        text.len() >= bytes.len() / 4
+    }
+}

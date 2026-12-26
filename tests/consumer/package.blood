@@ -1,0 +1,5 @@
+Package {
+    name: "consumer"
+    entry: "consumer.main"
+    caps: [.Stdio]
+}

@@ -1,0 +1,263 @@
+/// Arithmetic, as in `$((..))`, `((..))`, `let` and array indices.
+namespace shell
+
+pub fn arithmetic(mut p: Parser) -> Option<NodeId> { p.nested(sequence) }
+
+/// Arithmetic allows line ends anywhere, escaped or not.
+priv fn gap(mut p: Parser) -> Option<()> {
+    let c = p.peek()
+    if c != ' ' && c != '\\' && c != '\n' && c != '\t' && c != '\r' && !almost_space(c) {
+        p.refuse<()>()
+        return .Some(())
+    }
+    p.skip_many { p => p.choice(2) { p, i => if i == 0 { whitespace(mut p) } else { p.token("\\\n") } } }
+}
+
+priv fn sequence(mut p: Parser) -> Option<NodeId> {
+    gap(mut p)?
+    let start = p.here()
+    let items = p.optional { p =>
+        p.sep_by1(assignment_expression, { p =>
+            p.char(',')?
+            gap(mut p)
+        })
+    }? ?? []
+    .Some(p.node(start, .ArithSequence(items)))
+}
+
+/// An operator that isn't the start of a longer one.
+priv fn whole_operator(mut p: Parser, text: str) -> Option<()> {
+    p.attempt { p =>
+        p.string(text)?
+        p.not_followed_by { p => p.satisfy { c => among(c, "&|<>=") } }
+    }
+}
+
+/// The operator as a node to fill once its operands are known, and its text.
+@derive(Copy)
+priv struct Pending {
+    id: NodeId
+    /// An index into the operators that were asked for.
+    which: u64
+}
+
+/// The first of `operators` that comes next.
+priv fn operator_of(mut p: Parser, operators: [str]) -> Option<Pending> {
+    let possible = false
+    let c = p.peek()
+    for op in operators {
+        if op.byte(0).to_u64() == c.to_u64() { possible = true }
+    }
+    if !possible { return p.refuse<Pending>() }
+    let start = p.here()
+    let which = p.choice(operators.len()) { p, i =>
+        whole_operator(mut p, operators[i])?
+        .Some(i)
+    }?
+    let id = p.reserve(start)
+    gap(mut p)?
+    .Some(Pending { id, which })
+}
+
+priv const ASSIGNMENTS: [str; 11] = ["=", "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "^=", "|="]
+
+priv fn assignment_expression(mut p: Parser) -> Option<NodeId> {
+    let target = ternary(mut p)?
+    let found = p.optional { p => operator_of(mut p, ASSIGNMENTS) }?
+    let .Some(o) = found else { return .Some(target) }
+    let value = p.nested(assignment_expression)?
+    .Some(p.fill(o.id, .ArithAssignment { op: ASSIGNMENTS[o.which].clone(), target, value }))
+}
+
+priv fn ternary(mut p: Parser) -> Option<NodeId> {
+    let condition = binary(mut p, 0)?
+    let start = p.here()
+    if p.char('?') is .None { return .Some(condition) }
+    gap(mut p)?
+    let yes = p.nested(ternary)?
+    p.char(':')?
+    gap(mut p)?
+    let no = p.nested(ternary)?
+    .Some(p.node(start, .ArithTernary { condition, yes, no }))
+}
+
+/// Binary operators by how loosely they bind. Subtraction is at `ADDITION` too.
+priv const LEVELS: [[str; 4]; 11] = [
+    ["||", "", "", ""],
+    ["&&", "", "", ""],
+    ["|", "", "", ""],
+    ["^", "", "", ""],
+    ["&", "", "", ""],
+    ["==", "!=", "", ""],
+    ["<=", ">=", "<", ">"],
+    ["<<", ">>", "", ""],
+    ["+", "", "", ""],
+    ["*", "/", "%", ""],
+    ["**", "", "", ""],
+]
+priv const COUNTS: [u64; 11] = [1, 1, 1, 1, 1, 2, 4, 2, 1, 3, 1]
+priv const ADDITION: u64 = 8
+
+priv fn binary(mut p: Parser, level: u64) -> Option<NodeId> {
+    if level == LEVELS.len() { return negated(mut p) }
+    let left = binary(mut p, level + 1)?
+    while p.optional({ p => binary_operator(mut p, level) })? is .Some(o) {
+        let right = binary(mut p, level + 1)?
+        let op = if o.which == COUNTS[level] { "-" } else { LEVELS[level][o.which].clone() }
+        left = p.fill(o.id, .ArithBinary { op, left, right })
+    }
+    .Some(left)
+}
+
+priv fn binary_operator(mut p: Parser, level: u64) -> Option<Pending> {
+    let operators: [str; 4] = LEVELS[level]
+    if level != ADDITION || p.peek() != '-' { return operator_of(mut p, operators[..COUNTS[level]]) }
+    let id = minus(mut p)?
+    .Some(Pending { id, which: COUNTS[level] })
+}
+
+priv const TESTS: [str; 6] = ["lt", "gt", "le", "ge", "eq", "ne"]
+priv const TEST_SYMBOLS: [str; 6] = ["<", ">", "<=", ">=", "==", "!="]
+
+/// Subtraction, which warns if it looks like `-lt` and its kind.
+priv fn minus(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    whole_operator(mut p, "-")?
+    if among(p.peek(), "lgen") {
+        let _ = p.optional { p =>
+            let i = p.ahead { p =>
+                p.choice(TESTS.len()) { p, i =>
+                    p.attempt { p =>
+                        p.string(TESTS[i])?
+                        spacing1(mut p)?
+                        .Some(i)
+                    }
+                }
+            }?
+            p.problem_at(start.at, .Error, 1106,
+                "In arithmetic contexts, use ${TEST_SYMBOLS[i]} instead of -${TESTS[i]}")
+            .Some(())
+        }?
+    }
+    let id = p.reserve(start)
+    gap(mut p)?
+    .Some(id)
+}
+
+priv fn negated(mut p: Parser) -> Option<NodeId> {
+    let c = p.peek()
+    if c != '!' && c != '~' { return signed(mut p) }
+    let start = p.here()
+    p.advance()
+    let id = p.reserve(start)
+    gap(mut p)?
+    let operand = p.nested(negated)?
+    .Some(p.fill(id, .ArithUnary { op: std.text.from_scalar(c), operand }))
+}
+
+priv fn signed(mut p: Parser) -> Option<NodeId> {
+    p.choice(2) { p, i => if i == 0 { sign(mut p) } else { incremented(mut p) } }
+}
+
+priv fn sign(mut p: Parser) -> Option<NodeId> {
+    let c = p.peek()
+    if c != '+' && c != '-' { return p.refuse<NodeId>() }
+    let start = p.here()
+    p.attempt { p =>
+        p.char(c)?
+        p.not_followed_by { p => p.char(c) }?
+        gap(mut p)
+    }?
+    let id = p.reserve(start)
+    gap(mut p)?
+    let operand = incremented(mut p)?
+    .Some(p.fill(id, .ArithUnary { op: std.text.from_scalar(c), operand }))
+}
+
+/// `++` or `--`, as an index into `STEPS`.
+priv fn step_operator(mut p: Parser) -> Option<Pending> {
+    let start = p.here()
+    let which: u64 = if p.sees("--") { 1 } else { 0 }
+    p.token(STEPS[which])?
+    let id = p.reserve(start)
+    gap(mut p)?
+    .Some(Pending { id, which })
+}
+
+priv const STEPS: [str; 2] = ["++", "--"]
+
+priv fn incremented(mut p: Parser) -> Option<NodeId> {
+    p.choice(2) { p, i =>
+        if i == 1 {
+            let o = step_operator(mut p)?
+            let operand = term(mut p)?
+            return .Some(p.fill(o.id, .ArithUnary { op: "${STEPS[o.which]}|", operand }))
+        }
+        let operand = term(mut p)?
+        gap(mut p)?
+        let found = p.optional(step_operator)?
+        if found is .Some(o) {
+            return .Some(p.fill(o.id, .ArithUnary { op: "|${STEPS[o.which]}", operand }))
+        }
+        .Some(operand)
+    }
+}
+
+priv fn term(mut p: Parser) -> Option<NodeId> {
+    let start = p.here()
+    if p.peek() == '(' {
+        p.advance()
+        let inner = p.nested(sequence)?
+        p.char(')')?
+        let id = p.node(start, .ArithGroup(inner))
+        gap(mut p)?
+        return .Some(id)
+    }
+    if variable_start(p.peek()) {
+        let name = variable_name(mut p)?
+        let indices = p.many { p =>
+            let start = p.here()
+            p.char('[')?
+            let input = p.raw(arithmetic)?
+            p.char(']')?
+            p.indexed = true
+            .Some(p.node(start, .RawIndex(input)))
+        }?
+        let id = p.node(start, .ArithVariable { name, indices })
+        gap(mut p)?
+        return .Some(id)
+    }
+    let parts = p.many1(expansion_part)?
+    let id = p.node(start, .ArithExpansion(parts))
+    gap(mut p)?
+    .Some(id)
+}
+
+priv fn expansion_part(mut p: Parser) -> Option<NodeId> {
+    let able: u32 = match p.peek() {
+        '\'' => 0b100_0001
+        '"' => 0b100_0010
+        '$' => 0b100_0100
+        '{' => 0b100_1000
+        '`' | 0xb4 => 0b101_0000
+        '#' => 0b110_0000
+        _ => 0b100_0000
+    }
+    p.nested { p =>
+        p.choice_among(7, able) { p, i =>
+            match i {
+                0 => single_quoted(mut p)
+                1 => double_quoted(mut p)
+                2 => dollar(mut p)
+                3 => p.attempt(brace_expansion)
+                4 => backticks(mut p, false)
+                5 => {
+                    let start = p.here()
+                    p.char('#')?
+                    .Some(p.node(start, .Literal("#")))
+                }
+                _ => normal_literal(mut p, "+-*/=%^,]?:")
+            }
+        }
+    }
+}

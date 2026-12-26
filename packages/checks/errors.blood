@@ -1,0 +1,276 @@
+/// Exit codes, `set -e` and code that never runs.
+namespace checks
+
+/// The commands of a node whose status isn't that of the node.
+priv fn not_returned(s: analysis.Script, id: shell.NodeId) -> Vec<shell.NodeId> {
+    match s.kind(id) {
+        .Script { commands, .. } | .Subshell(commands) => but_last(commands)
+        .BraceGroup(commands) => {
+            if s.parent(id) is .Some(p) && s.tree.is_function(p) { but_last(commands) } else { commands.clone() }
+        }
+        .While { condition, body } | .Until { condition, body } => {
+            let out = but_last(condition)
+            out.append_cloned(body)
+            out
+        }
+        .For { body, .. } | .ArithFor { body, .. } => body.clone()
+        .If { branches, otherwise } => {
+            let out: Vec<shell.NodeId> = []
+            for b in branches {
+                out.append_move(but_last(b.condition))
+                out.append_cloned(b.body)
+            }
+            out.append_cloned(otherwise)
+            out
+        }
+        _ => []
+    }
+}
+
+priv fn but_last(ids: Vec<shell.NodeId>) -> Vec<shell.NodeId> {
+    if ids.is_empty() { [] } else { ids[..ids.len() - 1].to_vec() }
+}
+
+pub fn check_useless_bang(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    if !s.settings.errexit { return }
+    for c in not_returned(s, id) {
+        let at = c
+        while s.kind(at) is .Annotated { command, .. } { at = command }
+        let .Negated { command } = s.kind(at) else { continue }
+        if s.is_condition(at) { continue }
+        out.with_fix(.Info, at, 2251, "This ! is not on a condition and skips errexit. Use `&& exit 1` instead, or make sure $$? is checked.", [
+            s.replace_start(at, 1, ""),
+            s.replace_end(command, 0, " && exit 1"),
+        ])
+    }
+}
+
+/// Whether `set -e` or the like is somewhere in a node.
+priv fn sets_errexit(s: analysis.Script, id: shell.NodeId) -> bool {
+    for n in s.inside(id) {
+        if !(s.kind(n) is .SimpleCommand { .. }) { continue }
+        let name = s.tree.command_name(n) ?? ""
+        if name != "set" && name != "shopt" { continue }
+        if name == "set" && s.tree.has_flag(n, "e") { return true }
+        if s.tree.oversimplify(n).contains("errexit") && s.tree.has_flag(n, if name == "set" { "o" } else { "s" }) { return true }
+    }
+    false
+}
+
+priv fn is_condition_of(branches: Vec<shell.Branch>, id: shell.NodeId) -> bool {
+    branches.any { b => b.condition.contains(id) }
+}
+
+pub fn check_set_e_suppressed(s: analysis.Script, mut out: analysis.Notes) {
+    if !s.settings.errexit { return }
+    let functions = defined(s)
+    if functions.is_empty() { return }
+    for id in s.nodes {
+        let .SimpleCommand { words, .. } = s.kind(id) else { continue }
+        if words.is_empty() { continue }
+        let word = words[0]
+        let .Some(name) = s.tree.unquoted_literal(word) else { continue }
+        if !functions.contains(name) { continue }
+        let path = s.path(word)
+        for i in 1..path.len() {
+            let child = path[i - 1]
+            let what = match s.kind(path[i]) {
+                .Negated { .. } => "a ! condition"
+                .AndIf { left, .. } if left == child => "an && condition"
+                .OrIf { left, .. } if left == child => "an || condition"
+                .If { branches, .. } if is_condition_of(branches, child) => "an 'if' condition"
+                .Until { condition, .. } if condition.contains(child) => "an 'until' condition"
+                .While { condition, .. } if condition.contains(child) => "a 'while' condition"
+                .CommandSubstitution(_) | .Backticks(_) => {
+                    if !s.settings.inherit_errexit && !sets_errexit(s, path[i]) {
+                        out.info(word, 2311, "Bash implicitly disabled set -e for this function invocation because it's inside a command substitution. Add set -e; before it or enable inherit_errexit.")
+                    }
+                    continue
+                }
+                _ => continue
+            }
+            out.info(word, 2310, "This function is invoked in $what so set -e will be disabled. Invoke separately if failures should cause the script to exit.")
+        }
+    }
+}
+
+/// The nodes whose exit codes something hides, by the node that hides them.
+priv fn masked_in(s: analysis.Script, t: shell.Tree, id: shell.NodeId, simple: Vec<bool>) -> Vec<shell.NodeId> {
+    match t.kind(id) {
+        .ArithCommand { inner } | .Condition { inner, .. } | .HereString { word: inner } => [inner]
+        .Array { items } => but_last_simple(items, simple)
+        .DoubleQuoted(parts) | .Word(parts) => but_last_simple(parts, simple)
+        .HereDoc { parts, .. } => parts.clone()
+        .Pipeline { commands, .. } => if s.settings.pipefail { [] } else { but_last_simple(commands, simple) }
+        .ProcessSubstitution { commands, .. } => commands.clone()
+        .SimpleCommand { assignments, words } => {
+            if words.is_empty() { return but_last_simple(assignments, simple) }
+            let out = assignments.clone()
+            out.append_move(words[1..].to_vec())
+            out
+        }
+        _ => []
+    }
+}
+
+/// The nodes with a simple command in them, except the last.
+priv fn but_last_simple(ids: Vec<shell.NodeId>, simple: Vec<bool>) -> Vec<shell.NodeId> {
+    but_last([id for id in ids if simple[id.index]])
+}
+
+pub fn check_extra_masked_returns(s: analysis.Script, mut out: analysis.Notes) {
+    let simple: Vec<bool> = Vec.filled(s.tree.nodes.len(), false)
+    for i in 0..s.nodes.len() {
+        let id = s.nodes[s.nodes.len() - 1 - i]
+        if s.kind(id) is .SimpleCommand { .. } { simple[id.index] = true }
+        if simple[id.index] && s.parent(id) is .Some(p) { simple[p.index] = true }
+    }
+    // `time foo` counts as `foo`.
+    let t = s.tree.clone()
+    for id in s.nodes {
+        let .SimpleCommand { assignments, words } = s.kind(id) else { continue }
+        if words.is_empty() || (s.tree.command_basename(id) ?? "") != "time" { continue }
+        t.nodes[id.index].kind = .SimpleCommand { assignments: assignments.clone(), words: words[1..].to_vec() }
+    }
+    let masked: Vec<bool> = Vec.filled(s.tree.nodes.len(), false)
+    for id in s.nodes {
+        for root in masked_in(s, t, id, simple) {
+            // Everything in it is masked too then.
+            if masked[root.index] { continue }
+            for n in t.walk_from(root) {
+                masked[n.index] = true
+                let relevant = match t.kind(n) {
+                    .SimpleCommand { words, .. } => !words.is_empty()
+                    .Condition { .. } => true
+                    _ => false
+                }
+                if !relevant || is_harmless(t, n) || is_checked_elsewhere(s, n) || is_masked_on_purpose(s, n) { continue }
+                out.info(n, 2312, "Consider invoking this command separately to avoid masking its return value (or use '|| true' to ignore).")
+            }
+        }
+    }
+}
+
+priv fn is_harmless(t: shell.Tree, id: shell.NodeId) -> bool {
+    t.command_basename(id) is .Some(name) && shell.one_of(name, ["echo", "basename", "dirname", "printf", "set", "shopt"])
+}
+
+priv fn is_masked_on_purpose(s: analysis.Script, id: shell.NodeId) -> bool {
+    let path = s.path(id)
+    for i in 0..path.len() - 1 {
+        let .OrIf { right, .. } = s.kind(path[i]) else { continue }
+        let .Pipeline { commands, .. } = s.kind(right) else { continue }
+        if commands.len() != 1 || !(s.kind(commands[0]) is .Redirected { .. }) { continue }
+        if s.tree.command_basename(commands[0]) is .Some(name) && (name == "true" || name == ":" || name == "echo") { return true }
+    }
+    false
+}
+
+priv fn is_checked_elsewhere(s: analysis.Script, id: shell.NodeId) -> bool {
+    let path = s.path(id)
+    for i in 1..path.len() {
+        let .Some(command) = s.tree.command(path[i]) else { continue }
+        let .Some(name) = s.tree.command_basename(command) else { continue }
+        // `local -r x=$(false)` is left out of SC2155 on purpose.
+        if name == "local" && s.tree.has_flag(command, "r") { continue }
+        if shell.one_of(name, shell.data.DECLARING_COMMANDS) { return true }
+    }
+    false
+}
+
+pub fn check_bats_test_does_not_use_negation(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .BatsTest { body, .. } = s.kind(id) else { return }
+    let .BraceGroup(commands) = s.kind(body) else { return }
+    if commands.is_empty() { return }
+    let last = commands[commands.len() - 1]
+    for c in commands {
+        let .Negated { command } = s.kind(c) else { continue }
+        // The same command earlier counts as the last too.
+        let is_last = s.tree.same(c, last)
+        if condition_in(s, command) is .Some(_) {
+            if is_last {
+                out.style(c, 2315, "In Bats, ! will not fail the test if it is not the last command anymore. Fold the `!` into the conditional!")
+            } else {
+                out.error(c, 2315, "In Bats, ! does not cause a test failure. Fold the `!` into the conditional!")
+            }
+        } else if is_last {
+            out.with_fix(.Style, c, 2314, "In Bats, ! will not fail the test if it is not the last command anymore. Use `run ! ` (on Bats >= 1.5.0) instead.", [
+                s.replace_start(c, 0, "run "),
+            ])
+        } else {
+            out.with_fix(.Error, c, 2314, "In Bats, ! does not cause a test failure. Use 'run ! ' (on Bats >= 1.5.0) instead.", [
+                s.replace_start(c, 0, "run "),
+            ])
+        }
+    }
+}
+
+priv fn is_sourced(s: analysis.Script, id: shell.NodeId) -> bool { s.path(id).any { p => s.kind(p) is .SourceCommand { .. } } }
+
+priv fn is_unreachable(s: analysis.Script, id: shell.NodeId) -> bool {
+    let .Some(flow) = s.flow else { return false }
+    flow.before(id) is .Some(moment) && !moment.reachable()
+}
+
+priv fn is_uncalled_function(s: analysis.Script, id: shell.NodeId) -> bool {
+    s.kind(id) is .Function { body, .. } && is_unreachable(s, body)
+}
+
+pub fn check_command_is_unreachable(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .Pipeline { .. } => {
+            if !is_unreachable(s, id) || is_sourced(s, id) { return }
+            for p in s.path(id)[1..] { if is_unreachable(s, p) || is_uncalled_function(s, p) { return } }
+            out.info(id, 2317, "Command appears to be unreachable. Check usage (or ignore if invoked indirectly).")
+        }
+        .Function { .. } => {
+            if !is_uncalled_function(s, id) || is_sourced(s, id) { return }
+            for p in s.path(id)[1..] { if is_uncalled_function(s, p) { return } }
+            out.info(id, 2329, "This function is never invoked. Check usage (or ignored if invoked indirectly).")
+        }
+        _ => ()
+    }
+}
+
+priv fn is_status(s: analysis.Script, id: shell.NodeId) -> bool {
+    s.kind(id) is .Parameter { content, .. } && (s.tree.literal(content) ?? "") == "?"
+}
+
+pub fn check_overwritten_exit_code(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    if !is_status(s, id) { return }
+    let .Some(flow) = s.flow else { return }
+    let .Some(moment) = flow.before(id) else { return }
+    let sources = flow.exits(moment)
+    if sources.is_empty() { return }
+    let conditions = !sources.any({ c => !is_test(s, c) })
+    let printing = !sources.any({ c => !is_printing(s, c) })
+    if !conditions && !printing { return }
+    // An assignment is fine unless the condition looked at $? too.
+    if s.path(id).any({ p => s.kind(p) is .Assignment { .. } })
+        && !sources.any({ c => s.inside(c).any({ n => n != id && is_status(s, n) }) })
+    {
+        return
+    }
+    // If nothing depends on the condition, its own status is probably what's meant.
+    // This tells `x; [ $? -gt 0 ] && exit $?` from `[ cond ]; exit $?`.
+    if conditions && sources.any({ c => !flow.always_follows(id, c) }) {
+        out.warn(id, 2319, "This $$? refers to a condition, not a command. Assign to a variable to avoid it being overwritten.")
+    }
+    if printing {
+        out.warn(id, 2320, "This $$? refers to echo/printf, not a previous command. Assign to variable to avoid it being overwritten.")
+    }
+}
+
+priv fn is_test(s: analysis.Script, id: shell.NodeId) -> bool {
+    match s.kind(id) {
+        .Condition { .. } => true
+        .SimpleCommand { .. } => s.is_unqualified_command(id, "test")
+        _ => false
+    }
+}
+
+priv fn is_printing(s: analysis.Script, id: shell.NodeId) -> bool {
+    // If it writes somewhere, that's probably what to check.
+    if s.closest_command(id) is .Some(c) && s.kind(c) is .Redirected { redirections, .. } && !redirections.is_empty() { return false }
+    s.tree.command_basename(id) is .Some(name) && (name == "echo" || name == "printf")
+}

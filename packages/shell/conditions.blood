@@ -1,0 +1,398 @@
+/// What stands in `[ ]` and `[[ ]]`.
+namespace shell
+
+pub fn condition(mut p: Parser) -> Option<NodeId> {
+    p.called("test expression") { p =>
+        let start = p.here()
+        let double = p.sees("[[")
+        p.string(if double { "[[" } else { "[" })?
+        let at = p.at
+        let space = all_spacing(mut p)?
+        if !space.any {
+            let which = if double { "[[ and before the ]]" } else { "[ and before the ]" }
+            p.problem_in(Range { start: start.at, end: at }, .Error, 1035, "You need a space after the $which.")
+        }
+        if !double && space.lines {
+            p.problem_at(at, .Error, 1080, "You need \\ before line feeds to break lines in [ ].")
+        }
+        let inner = p.choice(2) { p, i =>
+            if i == 0 {
+                command_as_test(mut p)
+                return p.nested { p => test_conditions(mut p, double) }
+            }
+            if !space.any { return p.zero<NodeId>() }
+            p.ahead { p => p.char(']') }?
+            .Some(p.node(start, .TestEmpty(double)))
+        }?
+        let close_at = p.at
+        let closed_double = p.sees("]]")
+        if !closed_double && p.peek() != ']' {
+            return p.fail<NodeId>("Expected test to end here (don't wrap commands in []/[[]])")
+        }
+        p.string(if closed_double { "]]" } else { "]" })?
+        let id = p.node(start, .Condition { double, closed_double, inner })
+        if double && !closed_double {
+            p.problem_at(close_at, .Error, 1033,
+                "Test expression was opened with double [[ but closed with single ]. Make sure they match.")
+        }
+        if !double && closed_double {
+            p.problem_at(start.at, .Error, 1034,
+                "Test expression was opened with single [ but closed with double ]]. Make sure they match.")
+        }
+        let _ = spacing(mut p)
+        .Some(id)
+    }
+}
+
+/// `[ grep foo ]`
+priv fn command_as_test(mut p: Parser) {
+    let _ = p.attempt { p =>
+        p.ahead { p =>
+            let at = p.at
+            let name = variable_name(mut p)?
+            spacing1(mut p)?
+            if one_of(name, shell.data.COMMON_COMMANDS) {
+                p.problem_at(at, .Warning, 1014,
+                    "Use 'if cmd; then ..' to check exit code, or 'if [[ $$(cmd) == .. ]]' to check output.")
+            }
+            .Some(())
+        }
+    }
+}
+
+priv fn test_spacing(mut p: Parser, double: bool, required: bool) -> Option<()> {
+    let at = p.at
+    let space = all_spacing(mut p)?
+    if required && !space.any { p.problem_at(at, .Error, 1035, "You are missing a required space here.") }
+    if !double && space.lines {
+        p.problem_at(at, .Error, 1080, "When breaking lines in [ ], you need \\ before the linefeed.")
+    }
+    .Some(())
+}
+
+/// Terms joined by `&&` or `-a`. ShellCheck gives these the lower precedence.
+priv fn test_conditions(mut p: Parser, double: bool) -> Option<NodeId> {
+    let left = test_alternatives(mut p, double)?
+    while p.optional({ p => connective(mut p, double, "&&", "-a") })? is .Some(found) {
+        let right = test_alternatives(mut p, double)?
+        left = p.fill(found.0, .TestAnd { double, op: found.1.clone(), left, right })
+    }
+    .Some(left)
+}
+
+priv fn test_alternatives(mut p: Parser, double: bool) -> Option<NodeId> {
+    let left = test_term(mut p, double)?
+    while p.optional({ p => test_or(mut p, double) })? is .Some(found) {
+        let right = test_term(mut p, double)?
+        left = p.fill(found.0, .TestOr { double, op: found.1.clone(), left, right })
+    }
+    .Some(left)
+}
+
+priv fn test_or(mut p: Parser, double: bool) -> Option<(NodeId, str)> {
+    test_arithmetic(mut p, double)
+    connective(mut p, double, "||", "-o")
+}
+
+priv fn connective(mut p: Parser, double: bool, symbol: str, flag: str) -> Option<(NodeId, str)> {
+    p.choice(2) { p, i =>
+        let op = if i == 0 { symbol.clone() } else { flag.clone() }
+        if unicode_dash(p.peek()) { let _ = p.ahead(dash) }
+        let start = p.here()
+        p.token(op)?
+        let id = p.reserve(start)
+        test_spacing(mut p, double, i == 1)?
+        .Some((id, op))
+    }
+}
+
+priv fn unicode_dash(c: u32) -> bool {
+    c == 0x58a || c == 0x5be || (c >= 0x2010 && c <= 0x2015) || c == 0xfe63 || c == 0xff0d
+}
+
+/// `-`, or one of the dashes a word processor makes of it.
+priv fn dash(mut p: Parser) -> Option<()> {
+    let at = p.at
+    if !unicode_dash(p.peek()) { return p.char('-') }
+    p.advance()
+    p.problem_at(at, .Error, 1100, "This is a unicode dash. Delete and retype as ASCII minus.")
+    .Some(())
+}
+
+/// Warns about math in a test.
+priv fn test_arithmetic(mut p: Parser, double: bool) {
+    let c = p.peek()
+    if c == '+' || c == '*' || c == '/' || c == '%' || p.sees("- ") {
+        let instead = if double { "[[ $$((i/2+7)) -ge 18 ]]" } else { "[ $$((i/2+7)) -ge 18 ]" }
+        p.problem(.Error, 1076, "Trying to do math? Use e.g. $instead.")
+    } else {
+        let _ = p.refuse<()>()
+    }
+}
+
+/// `body`, possibly escaped by a backslash or quotes, as `[` needs for `(` and `<`.
+priv fn plain_or_escaped(mut p: Parser, body: (mut Parser) -> Option<str> from { body }) -> Option<str> {
+    p.choice(2) { p, i => if i == 0 { test_escaped(mut p, body) } else { body(mut p) } }
+}
+
+priv fn test_escaped(mut p: Parser, body: (mut Parser) -> Option<str> from { body }) -> Option<str> {
+    p.attempt { p =>
+        let c = p.satisfy { c => c == '\\' || c == '\'' || c == '"' }?
+        let text = body(mut p)?
+        if c != '\\' { p.char(c)? }
+        let special = text.contains("<") || text.contains(">") || text.contains("(") || text.contains(")")
+        .Some(if special { "\\$text" } else { text })
+    }
+}
+
+/// A parser for exactly `text`.
+priv fn exactly(mut p: Parser, text: str) -> Option<str> {
+    p.string(text)?
+    .Some(text.clone())
+}
+
+priv fn test_term(mut p: Parser, double: bool) -> Option<NodeId> {
+    let id = p.choice(2) { p, i =>
+        if i == 0 { test_not(mut p, double) } else { test_expression(mut p, double) }
+    }?
+    test_spacing(mut p, double, false)?
+    .Some(id)
+}
+
+priv fn test_not(mut p: Parser, double: bool) -> Option<NodeId> {
+    p.not_followed_by { p =>
+        let _ = test_escaped(mut p, { p => exactly(mut p, "!") })?
+        test_spacing(mut p, double, true)?
+        p.choice(shell.data.BINARY_TEST_OPS.len()) { p, i => p.token(shell.data.BINARY_TEST_OPS[i]) }
+    }?
+    let start = p.here()
+    if double {
+        p.char('!')?
+    } else {
+        let _ = p.attempt { p => plain_or_escaped(mut p, { p => exactly(mut p, "!") }) }?
+    }
+    let id = p.reserve(start)
+    test_spacing(mut p, double, true)?
+    let operand = test_expression(mut p, double)?
+    .Some(p.fill(id, .TestUnary { double, op: "!", operand }))
+}
+
+priv fn test_expression(mut p: Parser, double: bool) -> Option<NodeId> {
+    p.choice(3) { p, i =>
+        match i {
+            0 => p.nested { p => test_group(mut p, double) }
+            1 => test_unary(mut p, double)
+            _ => test_binary(mut p, double)
+        }
+    }
+}
+
+priv fn test_group(mut p: Parser, double: bool) -> Option<NodeId> {
+    let start = p.here()
+    let open = p.attempt { p => plain_or_escaped(mut p, { p => exactly(mut p, "(") }) }?
+    group_parenthesis(mut p, start.at, double, open == "(")
+    test_spacing(mut p, double, !double)?
+    let inner = test_conditions(mut p, double)?
+    let close_at = p.at
+    let close = plain_or_escaped(mut p, { p => exactly(mut p, ")") })?
+    let id = p.node(start, .TestGroup { double, inner })
+    test_spacing(mut p, double, !double)?
+    group_parenthesis(mut p, close_at, double, close == ")")
+    .Some(id)
+}
+
+priv fn group_parenthesis(mut p: Parser, at: Position, double: bool, plain: bool) {
+    if !double && plain {
+        p.problem_at(at, .Error, 1028,
+            "In [..] you have to escape \\( \\) or preferably combine [..] expressions.")
+    }
+    if double && !plain { p.problem_at(at, .Error, 1029, "In [[..]] you shouldn't escape ( or ).") }
+}
+
+/// `-f` and the like.
+priv fn flag(mut p: Parser) -> Option<str> {
+    p.attempt { p =>
+        dash(mut p)?
+        if !unicode.is_letter(p.peek()) || p.at_end() { return p.fail<str>("Expected a test operator") }
+        let name = p.take_while1(unicode.is_letter)?
+        .Some("-$name")
+    }
+}
+
+priv fn test_unary(mut p: Parser, double: bool) -> Option<NodeId> {
+    let (id, op) = p.attempt { p =>
+        let start = p.here()
+        let op = flag(mut p)?
+        let id = p.reserve(start)
+        test_spacing(mut p, double, true)?
+        .Some((id, op))
+    }?
+    let at = p.at
+    let operand = p.choice(2) { p, i =>
+        if i == 0 { return p.attempt { p => test_word(mut p, double) } }
+        p.problem_at(at, .Error, 1019, "Expected this to be an argument to the unary condition.")
+        p.fail<NodeId>("Expected an argument for the unary operator")
+    }?
+    .Some(p.fill(id, .TestUnary { double, op, operand }))
+}
+
+priv fn test_word(mut p: Parser, double: bool) -> Option<NodeId> {
+    p.not_followed_by { p =>
+        p.attempt { p =>
+            let _ = spacing(mut p)
+            p.char(']')
+        }
+    }?
+    let id = word(mut p)?
+    let last = last_literal(p.tree.nodes, id)
+    if last.ends_with("]") && !is_array_index(p.tree.nodes, id) && !only_literal(p.tree.nodes, id).contains("[") {
+        let bracket = if double { "]]" } else { "]" }
+        p.problem(.Error, 1020, "You need a space before the $bracket.")
+        return p.fail<NodeId>("Missing space before ]")
+    }
+    if !double && last.ends_with(")") {
+        p.problem(.Error, 1021, "You need a space before the \\)")
+        return p.fail<NodeId>("Missing space before )")
+    }
+    let _ = spacing(mut p)
+    .Some(id)
+}
+
+/// Whether a word's second part is the `[` of an index like `$a[1]`.
+priv fn is_array_index(nodes: Vec<Node>, id: NodeId) -> bool {
+    if nodes[id.index].kind is .Word(parts) && parts.len() > 1 {
+        if nodes[parts[1].index].kind is .Literal(text) { return text == "[" }
+    }
+    false
+}
+
+/// The text of a word's last part if that's literal.
+priv fn last_literal(nodes: Vec<Node>, id: NodeId) -> str {
+    if nodes[id.index].kind is .Word(parts) && !parts.is_empty() {
+        if nodes[parts[parts.len() - 1].index].kind is .Literal(text) { return text.clone() }
+    }
+    ""
+}
+
+priv const COMPARISONS: [str; 8] = ["==", "!=", "<=", ">=", "=~", ">", "<", "="]
+
+priv fn test_operator(mut p: Parser) -> Option<str> {
+    p.choice(3) { p, i =>
+        match i {
+            0 => p.attempt { p =>
+                let name = flag(mut p)?
+                if name == "-a" || name == "-o" { return p.fail<str>("Unexpected operator") }
+                .Some(name)
+            }
+            1 => p.choice(COMPARISONS.len()) { p, i =>
+                p.token(COMPARISONS[i])?
+                .Some(COMPARISONS[i].clone())
+            }
+            _ => p.fail<str>("Expected comparison operator (don't wrap commands in []/[[]])")
+        }
+    }
+}
+
+priv fn test_binary(mut p: Parser, double: bool) -> Option<NodeId> {
+    let start = p.here()
+    if p.peek() == '[' {
+        let instead = if double { "[[..]], use ( .. )." } else { "[..], use \\( ..\\)." }
+        p.problem(.Error, 1026, "If grouping expressions inside $instead")
+    }
+    let left = test_word(mut p, double)?
+    let id = p.reserve(start)
+    let operator_at = p.at
+    let regex = p.sees("=~") || p.sees("~=")
+    let found = p.optional { p =>
+        p.attempt { p =>
+            test_arithmetic(mut p, double)
+            let from = p.here()
+            let op = plain_or_escaped(mut p, test_operator)?
+            let id = p.reserve(from)
+            test_spacing(mut p, double, true)?
+            .Some((id, op))
+        }
+    }?
+    if found is .Some(o) {
+        let right = p.choice(2) { p, i =>
+            if i == 0 { return if regex { regex_word(mut p) } else { test_word(mut p, double) } }
+            if !regex { p.problem_at(operator_at, .Error, 1027, "Expected another argument for this operator.") }
+            p.zero<NodeId>()
+        }
+        let .Some(r) = right else {
+            return .None
+        }
+        return .Some(p.fill(o.0, .TestBinary { double, op: o.1.clone(), left, right: r }))
+    }
+    trailing_operator(mut p, left)
+    .Some(p.fill(id, .TestWord { double, word: left }))
+}
+
+/// `[ $a= b ]`
+priv fn trailing_operator(mut p: Parser, id: NodeId) {
+    let text = last_literal(p.tree.nodes, id)
+    let last = if p.kind(id) is .Word(parts) && !parts.is_empty() { parts[parts.len() - 1] } else { return }
+    if p.kind(last) is .Literal(_) {
+        for op in shell.data.BINARY_TEST_OPS {
+            if text.ends_with(op) {
+                p.problem_on(last, .Error, 1108, "You need a space before and after the $op .")
+                return
+            }
+        }
+    }
+}
+
+priv fn regex_word(mut p: Parser) -> Option<NodeId> {
+    p.called("regex") { p =>
+        let start = p.here()
+        let parts = p.many1(regex_part)?
+        let id = p.node(start, .Word(parts))
+        let _ = spacing(mut p)
+        .Some(id)
+    }
+}
+
+priv fn regex_part(mut p: Parser) -> Option<NodeId> {
+    p.nested { p =>
+        p.choice(6) { p, i =>
+            let start = p.here()
+            match i {
+                0 => regex_group(mut p)
+                1 => single_quoted(mut p)
+                2 => double_quoted(mut p)
+                3 => dollar_expression(mut p)
+                4 => {
+                    let window = p.raw { p => normal_literal(mut p, "( ") }?
+                    .Some(p.node(start, .Literal(p.window_text(window))))
+                }
+                _ => {
+                    let c = p.satisfy { c => among(c, "|?*@!+{}[]$$") }?
+                    .Some(p.node(start, .Literal(std.text.from_scalar(c))))
+                }
+            }
+        }
+    }
+}
+
+priv fn regex_group(mut p: Parser) -> Option<NodeId> {
+    p.called("regex grouping") { p =>
+        let start = p.here()
+        p.char('(')?
+        let parts: Vec<NodeId> = [p.node(start, .Literal("("))]
+        parts.append_move(p.many { p =>
+            p.choice(2) { p, i =>
+                if i == 0 { return regex_part(mut p) }
+                let from = p.here()
+                let text = ""
+                p.until1({ p => generic_character(mut p, mut text) }, { p =>
+                    p.satisfy { c => among(c, "'\\\"$$`()") }
+                })?
+                .Some(p.node(from, .Literal(text)))
+            }
+        }?)
+        let close = p.here()
+        p.char(')')?
+        parts.push(p.node(close, .Literal(")")))
+        .Some(p.node(start, .Word(parts)))
+    }
+}

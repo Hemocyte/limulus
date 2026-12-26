@@ -1,0 +1,214 @@
+/// Character classes, white space and comments.
+namespace shell
+
+pub fn among(c: u32, set: str) -> bool {
+    if c < 128 && !set.is_empty() {
+        for i in 0..set.len() {
+            if set.byte(i) == c.to_u8() { return true }
+        }
+        return false
+    }
+    for x: u32 in set.chars() {
+        if x == c { return true }
+    }
+    false
+}
+
+pub fn digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+pub fn variable_start(c: u32) -> bool { c == '_' || unicode.is_cased(c) }
+
+pub fn variable_char(c: u32) -> bool { variable_start(c) || digit(c) }
+
+/// Unicode spaces ShellCheck takes for a space.
+pub fn almost_space(c: u32) -> bool {
+    c == 0xa0 || (c >= 0x2002 && c <= 0x2009) || c == 0x200b || c == 0x202f
+}
+
+/// Haskell's `isSpace`.
+pub fn is_space(c: u32) -> bool {
+    c == ' ' || (c >= 9 && c <= 13) || (c >= 0x2000 && c <= 0x200a) || among(c, "\u{a0}\u{1680}\u{202f}\u{205f}\u{3000}")
+}
+
+/// `text` without white space at its end, as Haskell sees it.
+pub fn without_space_at_end(text: str) -> str {
+    let end: u64 = 0
+    let at: u64 = 0
+    for c: u32 in text.chars() {
+        at += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x1_0000 { 3 } else { 4 }
+        if !is_space(c) { end = at }
+    }
+    text[..end].clone()
+}
+
+pub fn line_space(c: u32) -> bool { c == ' ' || c == '\t' || almost_space(c) }
+
+pub fn unicode_single_quote(c: u32) -> bool { c == 0x2018 || c == 0x2019 }
+
+pub fn unicode_double_quote(c: u32) -> bool { c == 0x201c || c == 0x201d || c == 0x2033 || c == 0x2036 }
+
+pub fn quotable_char(c: u32) -> bool { c == 0xa0 || among(c, "|&;<>()\\ '\t\n\r\"$$`") }
+
+/// A character that makes a quote before it look like it belongs elsewhere.
+pub fn suspect_after_quote(c: u32) -> bool { variable_char(c) || c == '%' }
+
+pub fn carriage_return(mut p: Parser) -> Option<()> {
+    let at = p.at
+    p.char('\r')?
+    p.problem_at(at, .Error, 1017, "Literal carriage return. Run script through tr -d '\\r' .")
+    .Some(())
+}
+
+/// A Unicode space, which counts as an ordinary one with a warning.
+pub fn unicode_space(mut p: Parser) -> Option<()> {
+    if !almost_space(p.peek()) { return p.refuse<()>() }
+    p.note(.Error, 1018, "This is a unicode space. Delete and retype it.")
+    p.advance()
+    .Some(())
+}
+
+/// A line end, after which the bodies of pending here documents are read.
+pub fn linefeed(mut p: Parser) -> Option<()> {
+    if p.peek() == '\r' { carriage_return(mut p)? }
+    p.char('\n')?
+    read_here_docs(mut p)
+}
+
+pub fn line_whitespace(mut p: Parser) -> Option<()> {
+    let c = p.peek()
+    if c == ' ' || c == '\t' {
+        p.advance()
+        return .Some(())
+    }
+    unicode_space(mut p)
+}
+
+/// Any number of spaces and tabs. Answers whether there were any.
+pub fn line_whitespaces(mut p: Parser) -> bool {
+    let from = p.index
+    p.skip_while { c => c == ' ' || c == '\t' }
+    while almost_space(p.peek()) {
+        unicode_space(mut p)
+        p.skip_while { c => c == ' ' || c == '\t' }
+    }
+    p.index > from
+}
+
+pub fn whitespace(mut p: Parser) -> Option<()> {
+    let c = p.peek()
+    if c == '\r' { return carriage_return(mut p) }
+    if line_space(c) { return line_whitespace(mut p) }
+    linefeed(mut p)
+}
+
+/// What there was of white space.
+@derive(Copy, Eq, Show)
+pub struct Space {
+    pub any: bool = false
+    pub lines: bool = false
+}
+
+/// Spaces, escaped line ends and a comment. Answers whether there were spaces.
+pub fn spacing(mut p: Parser) -> bool {
+    let found = false
+    while true {
+        if line_whitespaces(mut p) {
+            found = true
+        } else if p.sees("\\\n") {
+            p.string("\\\n")
+            if line_whitespaces(mut p) { found = true }
+            let _ = p.optional { p =>
+                if comment(mut p)? {
+                    p.problem(.Error, 1143, "This backslash is part of a comment and does not continue the line.")
+                }
+                .Some(())
+            }
+        } else {
+            break
+        }
+    }
+    if p.peek() == '#' { let _ = p.optional(comment) }
+    found
+}
+
+pub fn spacing1(mut p: Parser) -> Option<()> {
+    if spacing(mut p) { return .Some(()) }
+    p.fail<()>("Expected whitespace")
+}
+
+/// Spacing over any number of lines.
+pub fn all_spacing(mut p: Parser) -> Option<Space> {
+    let found = Space { any: spacing(mut p) }
+    while p.optional(linefeed)? is .Some(_) {
+        found = Space { any: true, lines: true }
+        let _ = spacing(mut p)
+    }
+    .Some(found)
+}
+
+pub fn all_spacing1(mut p: Parser) -> Option<()> {
+    if all_spacing(mut p)?.any { return .Some(()) }
+    p.fail<()>("Expected whitespace")
+}
+
+/// `# shellcheck`
+pub fn directive_prefix(mut p: Parser) -> Option<()> {
+    p.char('#')?
+    let _ = line_whitespaces(mut p)
+    p.string("shellcheck")
+}
+
+/// A comment to the end of the line, unless it's a ShellCheck directive. Answers
+/// whether it ends with a backslash.
+pub fn comment(mut p: Parser) -> Option<bool> {
+    if p.peek() != '#' { return p.refuse<bool>() }
+    let plain = before_comment_text(p, 0) is .Some(steps) && p.count_steps(steps)
+    if !plain { p.unexpecting("shellcheck annotation", directive_prefix)? }
+    any_comment(mut p)
+}
+
+/// How many steps `directive_prefix` takes to fail on the comment `ahead` places further.
+/// `.None` if it may not fail, or do more than that.
+priv fn before_comment_text(p: Parser, ahead: u64) -> Option<u64> {
+    let text = p.past_blanks(p.index + ahead + 1) - p.index
+    let c = p.peek_at(text)
+    if c == 's' && p.peek_at(text + 1) == 'h' || almost_space(c) { return .None }
+    .Some(text - ahead)
+}
+
+/// Whether the word after line ends, blank lines and comments isn't `word`. Counts the
+/// steps that it takes the parser to find out. Also false if only the parser can tell.
+pub fn no_word_after_lines(mut p: Parser, word: str) -> bool {
+    if p.awaits_docs() { return false }
+    let steps: u64 = 0
+    let ahead: u64 = 0
+    while p.peek_at(ahead) == '\n' {
+        let next = p.past_blanks(p.index + ahead + 1) - p.index
+        steps += next - ahead
+        ahead = next
+        if p.peek_at(ahead) == '#' {
+            let .Some(more) = before_comment_text(p, ahead) else { return false }
+            let from = ahead
+            while p.peek_at(ahead) != '\n' && p.peek_at(ahead) != '\r' && p.peek_at(ahead) != END { ahead += 1 }
+            steps += more + ahead - from
+        }
+    }
+    let c = p.peek_at(ahead)
+    if c == '\\' || c == '\r' || c == '|' || c == '&' || almost_space(c) || starts_with_word(p, ahead, word) {
+        return false
+    }
+    p.count_steps(steps)
+}
+
+pub fn any_comment(mut p: Parser) -> Option<bool> {
+    p.char('#')?
+    p.skip_while { c => c != '\r' && c != '\n' }
+    .Some(p.chars[p.index - 1] == '\\')
+}
+
+pub fn variable_name(mut p: Parser) -> Option<str> {
+    let from = p.index
+    p.satisfy(variable_start)?
+    p.skip_while(variable_char)
+    .Some(p.text(from, p.index))
+}

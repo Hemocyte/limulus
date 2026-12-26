@@ -1,0 +1,221 @@
+/// Functions and their arguments.
+namespace checks
+
+/// The functions by name, with the first definition of each.
+priv fn defined(s: analysis.Script) -> Map<str, shell.NodeId> {
+    let out: Map<str, shell.NodeId> = Map.new()
+    for id in s.nodes {
+        if s.kind(id) is .Function { name, .. } && !out.contains(name) { out.insert(name.clone(), id) }
+    }
+    out
+}
+
+pub fn check_functions_used_externally(s: analysis.Script, mut out: analysis.Notes) {
+    let known = defined(s)
+    let aliases: Map<str, shell.NodeId> = Map.new()
+    for id in s.nodes {
+        let .SimpleCommand { words, .. } = s.kind(id) else { continue }
+        if words.len() < 2 || !s.is_unqualified_command(id, "alias") { continue }
+        for i in 1..words.len() {
+            let text = s.tree.only_literal(words[i])
+            if !text.contains("=") { continue }
+            let name = shell.before(text, "=")
+            if !aliases.contains(name) { aliases.insert(name, words[i]) }
+        }
+    }
+    for item in aliases.entries() { if !known.contains(item.0) { known.insert(item.0.clone(), item.1) } }
+    if known.is_empty() { return }
+    for id in s.nodes {
+        let .SimpleCommand { words, .. } = s.kind(id) else { continue }
+        let (.Some(path), word) = s.tree.command_name_and_word(id, false) else { continue }
+        let from: u64 = 0
+        while from < words.len() && words[from] != word { from += 1 }
+        from += 1
+        let name = shell.basename(path)
+        match name {
+            "chroot" | "screen" | "sudo" | "doas" | "run0" | "xargs" | "tmux" => from = after_flags(s, words, from)
+            "timeout" | "ssh" => from = after_flags(s, words, from) + 1
+            "find" => {
+                while from < words.len() && !shell.one_of(s.tree.only_literal(words[from]), ["-exec", "-execdir", "-ok", "-okdir"]) {
+                    from += 1
+                }
+                from += 1
+            }
+            _ => continue
+        }
+        if from >= words.len() { continue }
+        let .Some(text) = s.tree.unquoted_literal(words[from]) else { continue }
+        let .Some(definition) = known.lookup(text) else { continue }
+        out.warn(words[from], 2033, "Shell functions can't be passed to external commands. Use separate script or sh -c.")
+        out.info(definition, 2032, "This function can't be invoked via $name${line_of(s, word)}")
+    }
+}
+
+priv fn after_flags(s: analysis.Script, words: Vec<shell.NodeId>, from: u64) -> u64 {
+    let i = from
+    while i < words.len() && s.tree.only_literal(words[i]).starts_with("-") { i += 1 }
+    i
+}
+
+/// The end of a message that mentions another place.
+priv fn line_of(s: analysis.Script, id: shell.NodeId) -> str { " on line ${s.tree.range(id).start.line}." }
+
+pub fn check_function_declarations(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Function { keyword, parentheses, .. } = s.kind(id) else { return }
+    if !keyword { return }
+    match s.dialect {
+        .Bash => ()
+        .Ksh => if parentheses {
+            out.error(id, 2111, "ksh does not allow 'function' keyword and '()' at the same time.")
+        }
+        _ => if parentheses {
+            out.warn(id, 2112, "'function' keyword is non-standard. Delete it.")
+        } else {
+            out.warn(id, 2113, "'function' keyword is non-standard. Use 'foo()' instead of 'function foo'.")
+        }
+    }
+}
+
+priv fn is_positional(name: str) -> bool {
+    name == "*" || name == "@" || name == "#" || (name != "0" && name != "" && all_digits(name))
+}
+
+/// Whether a function uses its arguments, and doesn't set them itself.
+priv fn uses_arguments(s: analysis.Script, function: shell.NodeId, body: shell.NodeId) -> bool {
+    let uses = false
+    for event in s.events_in(body) {
+        match event {
+            .Assignment { name, .. } => if is_positional(name) { return false }
+            .Reference { place, name, .. } => {
+                if uses || !is_positional(name) || has_default(s, place) { continue }
+                for p in s.path(place) {
+                    // A `Script` is a sourced file.
+                    if !(s.kind(p) is .Function { .. } | .Script { .. }) { continue }
+                    uses = p == function
+                    break
+                }
+            }
+            _ => ()
+        }
+    }
+    uses
+}
+
+/// Whether it's like `${1-x}` or `${1:-x}`.
+priv fn has_default(s: analysis.Script, id: shell.NodeId) -> bool {
+    let .Parameter { braced, content } = s.kind(id) else { return false }
+    if !braced { return false }
+    let modifier = shell.braced_modifier(s.tree.simplified(content))
+    let c = first_char(without_prefix(modifier, ":"))
+    // `::` has a second colon, which is no default.
+    c == '-' || c == '+' || c == '?'
+}
+
+pub fn check_unpassed_in_functions(s: analysis.Script, mut out: analysis.Notes) {
+    let functions: Map<str, shell.NodeId> = Map.new()
+    for id in s.nodes {
+        if s.kind(id) is .Function { name, body, .. } && uses_arguments(s, id, body) { functions.insert(name.clone(), id) }
+    }
+    if functions.is_empty() { return }
+    let calls: Vec<(str, shell.NodeId)> = []
+    let passed: Set<str> = Set.new()
+    for id in s.nodes {
+        let .SimpleCommand { words, .. } = s.kind(id) else { continue }
+        if words.is_empty() { continue }
+        let .Some(name) = s.tree.literal(words[0]) else { continue }
+        if !functions.contains(name) { continue }
+        if words.len() > 1 { passed.insert(name.clone()) }
+        calls.push((name, id))
+    }
+    for call in calls {
+        let (name, id) = call
+        let .Some(function) = functions.lookup(name) else { continue }
+        // Turning off SC2120 at the function turns off both.
+        if passed.contains(name) || s.disables(function, 2120) { continue }
+        out.info(id, 2119, "Use ${shell.escape_for_message(name)} \"$$@\" if function's $$1 should mean script's $$1.")
+        out.warn(function, 2120, "$name references arguments, but none are ever passed.")
+    }
+}
+
+priv fn is_in_bats_test(s: analysis.Script, id: shell.NodeId) -> bool { s.path(id).any { p => s.kind(p) is .BatsTest { .. } } }
+
+pub fn check_use_before_definition(s: analysis.Script, mut out: analysis.Notes) {
+    let .Some(flow) = s.flow else { return }
+    let functions: Map<str, Vec<shell.NodeId>> = Map.new()
+    for id in s.nodes {
+        let .Function { name, .. } = s.kind(id) else { continue }
+        let all = functions.lookup(name) ?? []
+        all.push(id)
+        functions.insert(name.clone(), all)
+    }
+    if functions.is_empty() { return }
+    for id in s.nodes {
+        let .SimpleCommand { words, .. } = s.kind(id) else { continue }
+        if words.is_empty() { continue }
+        let .Some(name) = s.tree.literal(words[0]) else { continue }
+        let .Some(definitions) = functions.lookup(name) else { continue }
+        // Bats loads the whole file before it runs a test, so all of them have the
+        // functions outside of tests.
+        if is_in_bats_test(s, id) && definitions.any({ d => !is_in_bats_test(s, d) }) { continue }
+        // Every definition has to be later: one whose order isn't known, such as in a
+        // function that nothing visibly calls, may already have run.
+        if definitions.any({ d => !flow.always_follows(d, id) }) { continue }
+        // If one was defined before, this is another definition.
+        if definitions.any({ d => flow.always_follows(id, d) }) { continue }
+        out.error(id, 2218, "This function is only defined later. Move the definition up.")
+    }
+}
+
+pub fn check_alias_used_in_same_parsing_unit(s: analysis.Script, mut out: analysis.Notes) {
+    let aliases: Map<str, shell.NodeId> = Map.new()
+    let last: Option<shell.NodeId> = .None
+    for list in s.tree.command_sequences(s.tree.root) {
+        for c in list {
+            // A command on the line where the last one ended is parsed with it.
+            if last is .Some(l) && s.tree.range(l).end.line != s.tree.range(c).start.line { aliases = Map.new() }
+            last = .Some(c)
+            for id in s.inside(c) { check_alias_use(s, id, mut aliases, mut out) }
+        }
+    }
+}
+
+priv fn check_alias_use(s: analysis.Script, id: shell.NodeId, mut aliases: Map<str, shell.NodeId>, mut out: analysis.Notes) {
+    let .SimpleCommand { words, .. } = s.kind(id) else { return }
+    if words.is_empty() { return }
+    let .Some(name) = s.tree.unquoted_literal(words[0]) else { return }
+    if name == "alias" {
+        for i in 1..words.len() {
+            let text = s.tree.literal_or(words[i], "-")
+            let defines = shell.before(text, "=")
+            if text.contains("=") && shell.is_variable_name(defines) && !aliases.contains(defines) { aliases.insert(defines, words[i]) }
+        }
+        return
+    }
+    if name.contains("/") { return }
+    let .Some(alias) = aliases.lookup(name) else { return }
+    if is_sourced(s, id) || s.disables(alias, 2262) { return }
+    out.warn(alias, 2262, "This alias can't be defined and used in the same parsing unit. Use a function instead.")
+    out.info(id, 2263, "Since they're in the same parsing unit, this command will not refer to the previously mentioned alias.")
+}
+
+pub fn check_blatant_recursion(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Function { name, body, .. } = s.kind(id) else { return }
+    let lists = s.tree.command_sequences(body)
+    if lists.len() != 1 || lists[0].is_empty() { return }
+    let at = lists[0][0]
+    while true {
+        match s.kind(at) {
+            .Background { command } | .KshCoprocess { command } => at = command
+            .AndIf { left, .. } | .OrIf { left, .. } => at = left
+            _ => break
+        }
+    }
+    let .Pipeline { commands, .. } = s.kind(at) else { return }
+    for c in commands {
+        let (.Some(invoked), word) = s.tree.command_name_and_word(c, true) else { continue }
+        if invoked != name { continue }
+        out.with_fix(.Error, word, 2264, "This function unconditionally re-invokes itself. Missing 'command'?", [
+            s.replace_start(word, 0, "command "),
+        ])
+    }
+}

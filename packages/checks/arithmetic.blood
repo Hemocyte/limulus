@@ -1,0 +1,97 @@
+/// Arithmetic.
+namespace checks
+
+priv fn has_floating_point(s: analysis.Script) -> bool { s.dialect is .Ksh }
+
+pub fn check_div_before_mult(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .ArithBinary { op, left, right } = s.kind(id) else { return }
+    if op != "*" || has_floating_point(s) { return }
+    if s.kind(left) is .ArithBinary { op: inner, right: divisor, .. } && inner == "/" && !s.tree.same(divisor, right) {
+        out.info(left, 2017, "Increase precision by replacing a/b*c with a*c/b.")
+    }
+}
+
+pub fn check_arithmetic_deref(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .ArithExpansion(parts) = s.kind(id) else { return }
+    if parts.len() != 1 { return }
+    let .Parameter { content, .. } = s.kind(parts[0]) else { return }
+    let text = s.tree.simplified(content)
+    if text == "" || is_digit(first_char(text)) { return }
+    for c: u32 in text.chars() { for special: u32 in "/.:#%?*@$$-!+=^,".chars() { if c == special { return } } }
+    for p in s.path(id) {
+        match s.kind(p) {
+            .ArithCommand { .. } | .DollarArithmetic { .. } | .ArithFor { .. } | .Assignment { .. } => {
+                out.style(parts[0], 2004, "$$/$${} is unnecessary on arithmetic variables.")
+                return
+            }
+            .SimpleCommand { .. } => return
+            _ => ()
+        }
+    }
+}
+
+pub fn check_arithmetic_bad_octal(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    if !(s.kind(id) is .ArithExpansion(_)) { return }
+    let .Some(text) = s.tree.literal(id) else { return }
+    // ^0[0-7]*[8-9]
+    for line in text.split("\n") {
+        if !line.starts_with("0") { continue }
+        for c: u32 in line.chars() {
+            if c == '8' || c == '9' {
+                out.error(id, 2080, "Numbers with leading 0 are considered octal.")
+                return
+            }
+            if !is_digit(c) { break }
+        }
+    }
+}
+
+pub fn check_unnecessary_arithmetic_expansion_index(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Assignment { indices, .. } = s.kind(id) else { return }
+    if indices.len() != 1 { return }
+    let .ArithSequence(items) = s.kind(indices[0]) else { return }
+    if items.len() != 1 { return }
+    let .ArithExpansion(parts) = s.kind(items[0]) else { return }
+    if parts.len() != 1 || !(s.kind(parts[0]) is .DollarArithmetic { .. }) { return }
+    out.with_fix(.Style, parts[0], 2321, "Array indices are already arithmetic contexts. Prefer removing the $$(( and )).", [
+        s.replace_start(parts[0], 3, ""),
+        s.replace_end(parts[0], 2, ""),
+    ])
+}
+
+pub fn check_unnecessary_parens(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .DollarArithmetic { inner } => check_leading_group(s, inner, "$$(( (x) )) is the same as $$(( x ))", mut out)
+        .ArithCommand { inner } => check_leading_group(s, inner, "(( (x) )) is the same as (( x ))", mut out)
+        .ArithFor { start, condition, step, .. } => {
+            for part in [start, condition, step] {
+                check_leading_group(s, part, "for (((x); (y); (z))) is the same as for ((x; y; z))", mut out)
+            }
+        }
+        .Assignment { indices, .. } => {
+            if indices.len() == 1 { check_leading_group(s, indices[0], "a[(x)] is the same as a[x]", mut out) }
+        }
+        .ArithGroup { inner } => {
+            if group_in(s, inner) is .Some(group) {
+                out.with_fix(.Style, group, 2322, "In arithmetic contexts, ((x)) is the same as (x). Prefer only one layer of parentheses.",
+                    without_parentheses(s, group))
+            }
+        }
+        _ => ()
+    }
+}
+
+/// The parentheses around all of an expression.
+priv fn group_in(s: analysis.Script, id: shell.NodeId) -> Option<shell.NodeId> {
+    let .ArithSequence(items) = s.kind(id) else { return .None }
+    if items.len() == 1 && s.kind(items[0]) is .ArithGroup { .. } { .Some(items[0]) } else { .None }
+}
+
+priv fn check_leading_group(s: analysis.Script, id: shell.NodeId, why: str, mut out: analysis.Notes) {
+    let .Some(group) = group_in(s, id) else { return }
+    out.with_fix(.Style, group, 2323, "$why. Prefer not wrapping in additional parentheses.", without_parentheses(s, group))
+}
+
+priv fn without_parentheses(s: analysis.Script, id: shell.NodeId) -> Vec<analysis.Change> {
+    [s.replace_start(id, 1, ""), s.replace_end(id, 1, "")]
+}

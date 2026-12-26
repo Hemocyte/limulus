@@ -1,0 +1,165 @@
+/// `grep`, `tr` and `expr`.
+namespace checks
+
+pub fn check_tr(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    for word in c.arguments() {
+        // [ab] often becomes '[ab]' and then 'ab'.
+        if s.tree.is_glob(word) {
+            out.warn(word, 2060, "Quote parameters to tr to prevent glob expansion.")
+            continue
+        }
+        let .Some(text) = s.tree.literal(word) else { continue }
+        if text == "a-z" {
+            out.info(word, 2018, "Use '[:lower:]' to support accents and foreign alphabets.")
+            continue
+        }
+        if text == "A-Z" {
+            out.info(word, 2019, "Use '[:upper:]' to support accents and foreign alphabets.")
+            continue
+        }
+        if !text.starts_with("-") && !text.contains("[:") && has_duplicate_letters(text) {
+            out.info(word, 2020, "tr replaces sets of chars, not words (mentioned due to duplicates).")
+        }
+        if !text.starts_with("[:") && !text.starts_with("[=") && text.starts_with("[") && text.ends_with("]")
+            && text.len() > 2 && !text.contains("*")
+        {
+            out.info(word, 2021, "Don't use [] around classes in tr, it replaces literal square brackets.")
+        }
+    }
+}
+
+priv fn has_duplicate_letters(text: str) -> bool {
+    let seen: Set<u32> = Set.new()
+    for c: u32 in text.chars() { if unicode.is_letter(c) && !seen.insert(c) { return true } }
+    false
+}
+
+pub fn check_grep_re(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let words = c.arguments()
+    let at: u64 = 0
+    while at < words.len() {
+        let text = s.tree.literal_or(words[at], "_")
+        if text == "--" || text == "-e" || text == "--regex" {
+            at += 1
+            break
+        }
+        // The regular expression comes later.
+        if !text.starts_with("-") || text.starts_with("--regex=") { break }
+        at += 1
+    }
+    if at >= words.len() { return }
+    let word = words[at]
+    if s.tree.is_glob(word) { out.warn(word, 2062, "Quote the grep pattern so the shell won't interpret it.") }
+    if c.flags(s).any({ f => shell.one_of(f.name, [
+        "fixed-strings", "F", "include", "exclude", "exclude-dir", "o", "only-matching",
+    ]) }) {
+        return
+    }
+    let text = s.tree.simplified(word)
+    if analysis.is_confused_glob_regex(text) {
+        out.warn(word, 2063, "Grep uses regex, but this looks like a glob.")
+        return
+    }
+    let found = starred_letter(text)
+    if found == "" { return }
+    out.info(word, 2022, "Note that unlike globs, $found* here matches '$found$found$found' but not '${word_with(found)}'.")
+}
+
+/// The first letter or digit before a `*`, if nothing else makes it look like a regular
+/// expression.
+priv fn starred_letter(text: str) -> str {
+    let out = ""
+    let last: u32 = 0
+    for c: u32 in text.chars() {
+        if "][^$$+\\".contains(std.text.from_scalar(c)) { return "" }
+        if c == '*' && last != 0 && last != '\n' {
+            if !is_letter(last) && !(last >= '1' && last <= '9') { return "" }
+            if out == "" { out = std.text.from_scalar(last) }
+        }
+        last = c
+    }
+    out
+}
+
+priv fn word_with(first: str) -> str {
+    for word in shell.data.SAMPLE_WORDS { if word.starts_with(first) { return word.clone() } }
+    for word in shell.data.SAMPLE_WORDS {
+        if word[..1].upper() == first { return "$first${word[1..]}" }
+    }
+    "${first}test"
+}
+
+/// `grep -q` and others that stop early, which can break a pipe under `pipefail`.
+pub fn check_grep_sends_pipefail(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    if !s.settings.pipefail { return }
+    let rules = shell.OptRules {
+        spec: "cilLnoqsvwxhHrRbaEFGPe:f:m:A:B:C:d:D:",
+        long: ["regexp:", "file:", "max-count:", "after-context:", "before-context:", "context:", "directories:", "devices:"],
+        any_long: true,
+    }
+    let options = s.tree.opts(rules, c.arguments()) ?? []
+    let quiet = options.any({ o => o.name == "q" || o.name == "quiet" })
+    // BSD's `grep -L` doesn't stop early, but GNU's does.
+    if !quiet && !options.any({ o => o.name == "m" || o.name == "max-count" || o.name == "L" }) { return }
+    let path = s.path(c.id)
+    if path.len() < 3 { return }
+    let .Pipeline { commands, .. } = s.kind(path[2]) else { return }
+    if commands.is_empty() || commands[0] == path[1] || !commands.contains(path[1]) { return }
+    if !quiet && !s.settings.errexit && !s.is_condition(path[1]) { return }
+    out.warn(c.id, 2337, "In pipefail mode, the exit code of grep -q/-m/-L is subject to a race. Use a non-pipe input like '< <(cmd)' or '<<<' instead.")
+}
+
+pub fn check_deprecated_egrep(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    out.info(c.place(s), 2196, "egrep is non-standard and deprecated. Use grep -E instead.")
+}
+
+pub fn check_deprecated_fgrep(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    out.info(c.place(s), 2197, "fgrep is non-standard and deprecated. Use grep -F instead.")
+}
+
+pub fn check_expr(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let words = c.arguments()
+    // These are hard to do without expr, or have better suggestions.
+    if !words.any({ w => shell.one_of(s.tree.literal(w) ?? "", [
+        ":", "<", ">", "<=", ">=", "match", "length", "substr", "index",
+    ]) }) {
+        out.style(c.place(s), 2003, "expr is antiquated. Consider rewriting this using $$((..)), $${} or [[ ]].")
+    }
+    if words.is_empty() { return }
+    if words.len() == 3 {
+        check_expr_operator(s, words[0], mut out)
+        let op = s.tree.word_parts(words[1])
+        if op.len() != 1 { return }
+        if s.kind(op[0]) is .Glob("*") {
+            out.error(words[1], 2304, "* must be escaped to multiply: \\*. Modern $$((x * y)) avoids this issue.")
+        } else if s.kind(op[0]) is .Literal(":") && s.tree.is_glob(words[2]) {
+            out.warn(words[2], 2305, "Quote regex argument to expr to avoid it expanding as a glob.")
+        }
+        return
+    }
+    if words.len() == 1 && !s.tree.will_split(words[0]) {
+        out.warn(words[0], 2307, "'expr' expects 3+ arguments but sees 1. Make sure each operator/operand is a separate argument, and escape <>&|.")
+        return
+    }
+    check_expr_operator(s, words[0], mut out)
+    if words.len() == 2 && s.tree.only_literal(words[0]) != "length" && !s.tree.will_split(words[0])
+        && !s.tree.will_split(words[1])
+    {
+        out.warn(c.id, 2307, "'expr' expects 3+ arguments, but sees 2. Make sure each operator/operand is a separate argument, and escape <>&|.")
+        return
+    }
+    for w in words[1..] {
+        if s.tree.is_glob(w) { out.warn(w, 2306, "Escape glob characters in arguments to expr to avoid pathname expansion.") }
+    }
+}
+
+priv fn check_expr_operator(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let message = match s.tree.literal(id) ?? "" {
+        "match" => "'expr match' has unspecified results. Prefer 'expr str : regex'."
+        "length" => "'expr length' has unspecified results. Prefer $${#var}."
+        "substr" => "'expr substr' has unspecified results. Prefer 'cut' or $${var#???}."
+        "index" => "'expr index' has unspecified results. Prefer x=$${var%%[chars]*}; $$(($${#x}+1))."
+        _ => return
+    }
+    out.info(id, 2308, message)
+}

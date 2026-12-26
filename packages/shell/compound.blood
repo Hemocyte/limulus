@@ -1,0 +1,553 @@
+/// Loops, conditionals, groups and functions.
+namespace shell
+
+/// The alternatives of `compound` that can start with a character, as bits. A function
+/// can start with nearly anything.
+priv fn compounds_from(c: u32) -> u32 {
+    match c {
+        '{' => 1 << 10 | 1 << 0
+        '(' => 1 << 10 | 1 << 1 | 1 << 2
+        'w' | 'W' => 1 << 10 | 1 << 3
+        'u' | 'U' => 1 << 10 | 1 << 4
+        'i' | 'I' => 1 << 10 | 1 << 5
+        'f' | 'F' => 1 << 10 | 1 << 6
+        's' | 'S' => 1 << 10 | 1 << 7
+        'c' | 'C' => 1 << 10 | 1 << 8
+        '@' => 1 << 10 | 1 << 9
+        _ => 1 << 10
+    }
+}
+
+pub fn compound(mut p: Parser) -> Option<NodeId> {
+    let inner = p.nested { p =>
+        p.choice_among(11, compounds_from(p.peek())) { p, i =>
+            if i == 1 && p.peek_at(1) != '(' { return p.refuse<NodeId>() }
+            match i {
+                0 => brace_group(mut p)
+                1 => ambiguous(mut p, arithmetic_command, subshell, 1105,
+                    "Shells disambiguate (( differently or not at all. For subshell, add spaces around ( . For ((, fix parsing errors.")
+                2 => subshell(mut p)
+                3 => while_loop(mut p)
+                4 => until_loop(mut p)
+                5 => conditional(mut p)
+                6 => for_loop(mut p)
+                7 => select_loop(mut p)
+                8 => case_command(mut p)
+                9 => bats_test(mut p)
+                _ => function(mut p)
+            }
+        }
+    }?
+    let redirections = p.many(redirection)?
+    let id = redirected(mut p, inner, redirections)
+    let _ = p.optional { p =>
+        p.ahead { p =>
+            p.not_followed_by { p =>
+                p.choice(2) { p, i =>
+                    if i == 0 { return any_keyword(mut p) }
+                    keyword(mut p, "{")?
+                    .Some(())
+                }
+            }?
+            let start = p.at
+            let _ = p.many1(word)?
+            p.problem_in(Range { start, end: p.at }, .Error, 1141,
+                "Unexpected tokens after compound command. Bad redirection or missing ;/&&/||/|?")
+            .Some(())
+        }
+    }?
+    .Some(id)
+}
+
+priv fn arithmetic_command(mut p: Parser) -> Option<NodeId> {
+    p.called("((..)) command") { p =>
+        let start = p.here()
+        p.token("((")?
+        let inner = arithmetic(mut p)?
+        p.string("))")?
+        let id = p.node(start, .ArithCommand(inner))
+        let _ = spacing(mut p)
+        .Some(id)
+    }
+}
+
+priv fn subshell(mut p: Parser) -> Option<NodeId> {
+    p.called("explicit subshell") { p =>
+        let start = p.here()
+        p.char('(')?
+        let commands = command_list(mut p)?
+        let _ = all_spacing(mut p)?
+        if p.char(')') is .None { return p.fail<NodeId>("Expected ) closing the subshell") }
+        let id = p.node(start, .Subshell(commands))
+        let _ = spacing(mut p)
+        .Some(id)
+    }
+}
+
+priv fn brace_group(mut p: Parser) -> Option<NodeId> {
+    p.called("brace group") { p =>
+        let start = p.here()
+        p.char('{')?
+        let spaced = p.optional(all_spacing1)? is .Some(_)
+        // `{(` is fine.
+        if !spaced && p.peek() != '(' && !p.at_end() {
+            p.problem(.Error, 1054, "You need a space after the '{'.")
+        }
+        if p.peek() == '}' {
+            p.problem(.Error, 1055, "You need at least one command here. Use 'true;' as a no-op.")
+        }
+        let commands = command_list(mut p)?
+        if p.char('}') is .None {
+            p.problem(.Error, 1056, "Expected a '}'. If you have one, try a ; or \\n in front of it.")
+            return p.fail<NodeId>("Missing '}'")
+        }
+        let id = p.node(start, .BraceGroup(commands))
+        let _ = spacing(mut p)
+        .Some(id)
+    }
+}
+
+// Conditionals
+
+/// What ends a clause of an `if`.
+priv fn clause_end(mut p: Parser) -> Option<()> {
+    let words = ["fi", "elif", "else"]
+    p.choice(3) { p, i =>
+        keyword(mut p, words[i])?
+        .Some(())
+    }
+}
+
+/// The commands after `then` or `else`.
+priv fn clause(mut p: Parser, name: str, code: u32) -> Option<Vec<NodeId>> {
+    unwanted_semicolon(mut p, code, "Semicolons directly after '$name' are not allowed. Just remove it.")
+    let _ = all_spacing(mut p)?
+    if p.sees_ahead(clause_end) {
+        p.problem(.Error, 1048, "Can't have empty $name clauses (use 'true' as a no-op).")
+    }
+    command_list(mut p)
+}
+
+priv fn conditional(mut p: Parser) -> Option<NodeId> {
+    p.called("if expression") { p =>
+        let start = p.here()
+        let branches: Vec<Branch> = [first_branch(mut p)?]
+        branches.append_move(p.many(elif_branch)?)
+        let otherwise = p.optional(else_clause)? ?? []
+        if keyword(mut p, "fi") is .None {
+            p.problem_at(start.at, .Error, 1046, "Couldn't find 'fi' for this 'if'.")
+            p.problem(.Error, 1047, "Expected 'fi' matching previously mentioned 'if'.")
+            return p.fail<NodeId>("Expected 'fi'")
+        }
+        .Some(p.node(start, .If { branches, otherwise }))
+    }
+}
+
+priv fn missing_then(mut p: Parser, at: Position, name: str) {
+    if p.sees_ahead(clause_end) {
+        p.problem_at(at, .Error, 1049, "Did you forget the 'then' for this '$name'?")
+    }
+}
+
+priv fn first_branch(mut p: Parser) -> Option<Branch> {
+    let at = p.at
+    keyword(mut p, "if")?
+    let condition = command_list(mut p)?
+    missing_then(mut p, at, "if")
+    p.called("then clause") { p =>
+        if keyword(mut p, "then") is .None {
+            p.problem(.Error, 1050, "Expected 'then'.")
+            return p.fail<Branch>("Expected 'then'")
+        }
+        let body = clause(mut p, "then", 1051)?
+        .Some(Branch { condition: condition.clone(), body })
+    }
+}
+
+priv fn elif_branch(mut p: Parser) -> Option<Branch> {
+    p.called("elif clause") { p =>
+        let at = p.at
+        keyword(mut p, "elif")?
+        let condition = command_list(mut p)?
+        missing_then(mut p, at, "elif")
+        keyword(mut p, "then")?
+        .Some(Branch { condition, body: clause(mut p, "then", 1052)? })
+    }
+}
+
+priv fn else_clause(mut p: Parser) -> Option<Vec<NodeId>> {
+    p.called("else clause") { p =>
+        let at = p.at
+        keyword(mut p, "else")?
+        if p.sees_ahead({ p => keyword(mut p, "if") }) {
+            p.problem_at(at, .Error, 1075,
+                "Use 'elif' instead of 'else if' (or put 'if' on new line if nesting).")
+        }
+        clause(mut p, "else", 1053)
+    }
+}
+
+// Loops
+
+/// `do ..; done`. `loop_at` is where the loop's own keyword is.
+priv fn do_group(mut p: Parser, loop_at: Range) -> Option<Vec<NodeId>> {
+    if p.sees_ahead({ p => keyword(mut p, "done") }) {
+        p.problem_in(loop_at, .Error, 1057, "Did you forget the 'do' for this loop?")
+    }
+    let .Some(extent) = keyword(mut p, "do") else {
+        p.problem(.Error, 1058, "Expected 'do'.")
+        return p.fail<Vec<NodeId>>("Expected 'do'")
+    }
+    unwanted_semicolon(mut p, 1059,
+        "Semicolon is not allowed directly after 'do'. You can just delete it.")
+    let _ = all_spacing(mut p)?
+    if p.sees_ahead({ p => keyword(mut p, "done") }) {
+        p.problem_in(extent.range(), .Error, 1060, "Can't have empty do clauses (use 'true' as a no-op).")
+    }
+    let body = command_list(mut p)?
+    if keyword(mut p, "done") is .None {
+        p.problem_in(extent.range(), .Error, 1061, "Couldn't find 'done' for this 'do'.")
+        p.problem(.Error, 1062, "Expected 'done' matching previously mentioned 'do'.")
+        return p.fail<Vec<NodeId>>("Expected 'done'")
+    }
+    if p.sees("<(") {
+        p.problem(.Error, 1142,
+            "Use 'done < <(cmd)' to redirect from process substitution (currently missing one '<').")
+    }
+    .Some(body)
+}
+
+priv fn while_loop(mut p: Parser) -> Option<NodeId> {
+    p.called("while loop") { p =>
+        let start = p.here()
+        let word = keyword(mut p, "while")?
+        let condition = command_list(mut p)?
+        let body = do_group(mut p, word.range())?
+        .Some(p.node(start, .While { condition, body }))
+    }
+}
+
+priv fn until_loop(mut p: Parser) -> Option<NodeId> {
+    p.called("until loop") { p =>
+        let start = p.here()
+        let word = keyword(mut p, "until")?
+        let condition = command_list(mut p)?
+        let body = do_group(mut p, word.range())?
+        .Some(p.node(start, .Until { condition, body }))
+    }
+}
+
+/// A loop's body, for which `for` also takes braces.
+priv fn loop_body(mut p: Parser, loop_at: Range) -> Option<Vec<NodeId>> {
+    p.choice(2) { p, i =>
+        if i == 1 { return do_group(mut p, loop_at) }
+        let group = brace_group(mut p)?
+        if p.kind(group) is .BraceGroup(commands) { .Some(commands.clone()) } else { .None }
+    }
+}
+
+priv fn for_loop(mut p: Parser) -> Option<NodeId> {
+    p.called("for loop") { p =>
+        let word = keyword(mut p, "for")?
+        let id = p.node_between(word.start, word.end, .Placeholder)
+        let _ = spacing(mut p)
+        p.choice(2) { p, i =>
+            let kind = if i == 0 { arithmetic_for(mut p, word.range()) } else { plain_for(mut p, word.range()) }
+            .Some(p.fill(id, move kind?))
+        }
+    }
+}
+
+priv fn arithmetic_for(mut p: Parser, loop_at: Range) -> Option<Kind> {
+    p.called("arithmetic for condition") { p =>
+        delimiter(mut p, '(', "Missing second '(' to start arithmetic for ((;;)) loop")?
+        let start = arithmetic(mut p)?
+        p.char(';')?
+        let _ = spacing(mut p)
+        let condition = arithmetic(mut p)?
+        p.char(';')?
+        let _ = spacing(mut p)
+        let step = arithmetic(mut p)?
+        let _ = spacing(mut p)
+        delimiter(mut p, ')', "Missing second ')' to terminate 'for ((;;))' loop condition")?
+        let _ = spacing(mut p)
+        let _ = p.optional { p =>
+            sequential_separator(mut p)?
+            let _ = spacing(mut p)
+            .Some(())
+        }?
+        let body = loop_body(mut p, loop_at)?
+        .Some(.ArithFor { start, condition, step, body })
+    }
+}
+
+/// `((` or `))`, with a warning about spaces between them.
+priv fn delimiter(mut p: Parser, c: u32, missing: str) -> Option<()> {
+    p.char(c)?
+    let start = p.at
+    let spaced = spacing(mut p)
+    let end = p.at
+    if p.char(c) is .None {
+        p.problem_at(start, .Error, 1137, missing.clone())
+        return p.fail<()>("")
+    }
+    if spaced {
+        let both = if c == '(' { "((" } else { "))" }
+        p.problem_in(Range { start, end }, .Error, 1138, "Remove spaces between $both in arithmetic for loop.")
+    }
+    .Some(())
+}
+
+priv fn plain_for(mut p: Parser, loop_at: Range) -> Option<Kind> {
+    if p.peek() == '$' {
+        p.problem(.Error, 1086, "Don't use $$ on the iterator name in for loops.")
+        p.advance()
+    }
+    let name = variable_name(mut p)?
+    let _ = p.optional(all_spacing)?
+    let words = p.choice(2) { p, i =>
+        if i == 0 { return loop_words(mut p) }
+        let _ = p.optional(sequential_separator)?
+        .Some([])
+    }?
+    let body = loop_body(mut p, loop_at)?
+    .Some(.For { name, words, body })
+}
+
+priv fn select_loop(mut p: Parser) -> Option<NodeId> {
+    p.called("select loop") { p =>
+        let word = keyword(mut p, "select")?
+        let id = p.node_between(word.start, word.end, .Placeholder)
+        let _ = spacing(mut p)
+        let name = variable_name(mut p)?
+        let _ = spacing(mut p)
+        let words = p.choice(2) { p, i =>
+            if i == 0 { return loop_words(mut p) }
+            sequential_separator(mut p)?
+            .Some([])
+        }?
+        let body = do_group(mut p, word.range())?
+        .Some(p.fill(id, .Select { name, words, body }))
+    }
+}
+
+priv fn keyword_in(mut p: Parser) -> Option<()> {
+    keyword(mut p, "in")?
+    misplaced_directive(mut p)
+}
+
+/// `in a b c` and what ends it.
+priv fn loop_words(mut p: Parser) -> Option<Vec<NodeId>> {
+    keyword_in(mut p)?
+    let words = p.until(command_word, { p =>
+        p.choice(3) { p, i =>
+            match i {
+                0 => {
+                    semicolon(mut p)?
+                    .Some(())
+                }
+                1 => linefeed(mut p)
+                _ => {
+                    keyword(mut p, "do")?
+                    .Some(())
+                }
+            }
+        }
+    })?
+    p.choice(2) { p, i =>
+        if i == 0 {
+            p.ahead { p => keyword(mut p, "do") }?
+            p.note(.Error, 1063, "You need a line feed or semicolon before the 'do'.")
+            return .Some(())
+        }
+        let _ = p.optional(semicolon)?
+        let _ = all_spacing(mut p)?
+        .Some(())
+    }?
+    .Some(words)
+}
+
+// Case
+
+priv fn case_command(mut p: Parser) -> Option<NodeId> {
+    p.called("case expression") { p =>
+        let start = p.here()
+        keyword(mut p, "case")?
+        let subject = word(mut p)?
+        let _ = all_spacing(mut p)?
+        let opened = p.optional(keyword_in)?
+        if opened is .None { return p.fail<NodeId>("Expected 'in'") }
+        line_break(mut p)?
+        let items = p.many(case_item)?
+        if keyword(mut p, "esac") is .None {
+            return p.fail<NodeId>("Expected 'esac' to close the case statement")
+        }
+        .Some(p.node(start, .Case { word: subject, items }))
+    }
+}
+
+priv fn case_item(mut p: Parser) -> Option<CaseItem> {
+    p.called("case item") { p =>
+        p.not_followed_by { p => keyword(mut p, "esac") }?
+        if p.sees_ahead(directive_prefix) {
+            p.problem(.Error, 1124,
+                "ShellCheck directives are only valid in front of complete commands like 'case' statements, not individual case branches.")
+        }
+        let _ = p.optional { p => operator(mut p, "(") }?
+        let _ = spacing(mut p)
+        let patterns = p.sep_by1({ p =>
+            let id = pattern_word(mut p)?
+            let _ = spacing(mut p)
+            .Some(id)
+        }, { p =>
+            p.char('|')?
+            let _ = spacing(mut p)
+            .Some(())
+        })?
+        if operator(mut p, ")") is .None {
+            p.problem(.Error, 1085, "Did you forget to move the ;; after extending this case item?")
+            return p.fail<CaseItem>("Expected ) to open a new case item")
+        }
+        line_break(mut p)?
+        let body = p.choice(2) { p, i =>
+            if i == 1 { return command_list(mut p) }
+            p.ahead(case_end)?
+            .Some([])
+        }?
+        if p.sees_ahead({ p => operator(mut p, ")") }) {
+            p.problem(.Error, 1074, "Did you forget the ;; after the previous case item?")
+        }
+        let end = case_end(mut p)?
+        line_break(mut p)?
+        .Some(CaseItem { patterns, body, end })
+    }
+}
+
+// Functions and the like
+
+/// `@test "name" {`, from the bats test runner.
+priv fn bats_test(mut p: Parser) -> Option<NodeId> {
+    p.called("bats @test") { p =>
+        let start = p.here()
+        p.token("@test ")?
+        let _ = spacing(mut p)
+        let line = p.attempt { p => p.ahead { p => p.take_while1 { c => c != '\n' } } }?
+        // The name is what comes before the last ` {`.
+        let name = ""
+        let brace = line.rfind(" {") ?? 0
+        if brace > 0 { name = without_space_at_end(line[..brace]) }
+        p.string(name)?
+        let _ = spacing(mut p)
+        let body = brace_group(mut p)?
+        .Some(p.node(start, .BatsTest { name, body }))
+    }
+}
+
+struct Signature {
+    keyword: bool
+    parentheses: bool
+    name: str
+}
+
+priv fn function_start(c: u32) -> bool { variable_char(c) || among(c, ":+?-./^@,") }
+
+priv fn function(mut p: Parser) -> Option<NodeId> {
+    if no_signature(p) is .Some(to) && p.fails_at(to) { return .None }
+    p.called("function") { p =>
+        let start = p.here()
+        let s = p.attempt { p =>
+            p.choice(2) { p, i => if i == 0 { with_keyword(mut p) } else { p.attempt(without_keyword) } }
+        }?
+        let _ = all_spacing(mut p)?
+        if p.peek() != '{' && p.peek() != '(' {
+            p.problem(.Error, 1064, "Expected a { to open the function definition.")
+        }
+        let body = p.choice(2) { p, i => if i == 0 { brace_group(mut p) } else { subshell(mut p) } }?
+        .Some(p.node(start, .Function { keyword: s.keyword, parentheses: s.parentheses, name: s.name.clone(), body }))
+    }
+}
+
+/// Where a function's signature fails, if a glance at what's after the name shows that.
+/// It does for nearly every command.
+priv fn no_signature(p: Parser) -> Option<u64> {
+    if !function_start(p.peek()) { return .Some(p.index) }
+    let ahead: u64 = 1
+    while function_start(p.peek_at(ahead)) || p.peek_at(ahead) == '#' { ahead += 1 }
+    if p.sees("function") || (ahead == 4 && p.sees("time")) { return .None }
+    let to = p.past_blanks(p.index + ahead)
+    let c = p.peek_at(to - p.index)
+    if c == '(' || c == '\\' || c == '#' || almost_space(c) { .None } else { .Some(to) }
+}
+
+priv fn with_keyword(mut p: Parser) -> Option<Signature> {
+    if p.peek() != 'f' { return p.refuse<Signature>() }
+    p.attempt { p =>
+        p.string("function")?
+        whitespace(mut p)
+    }?
+    let _ = spacing(mut p)
+    let name = p.take_while1 { c => function_start(c) || among(c, "[]*=!") }?
+    let spaced = spacing(mut p)
+    let parentheses = p.optional(empty_parentheses)? is .Some(_)
+    if !parentheses && !spaced && (p.peek() == '{' || p.peek() == '(') {
+        p.problem(.Error, 1095, "You need a space or linefeed between the function name and body.")
+    }
+    .Some(Signature { keyword: true, parentheses, name })
+}
+
+priv fn without_keyword(mut p: Parser) -> Option<Signature> {
+    let from = p.index
+    p.satisfy(function_start)?
+    p.skip_while { c => function_start(c) || c == '#' }
+    let name = p.text(from, p.index)
+    if name == "time" { return p.zero<Signature>() }
+    let _ = spacing(mut p)
+    empty_parentheses(mut p)?
+    .Some(Signature { keyword: false, parentheses: true, name })
+}
+
+/// `()`, with a warning about anything in it.
+priv fn empty_parentheses(mut p: Parser) -> Option<()> {
+    operator(mut p, "(")?
+    let _ = spacing(mut p)
+    if operator(mut p, ")") is .Some(_) { return .Some(()) }
+    p.problem(.Error, 1065,
+        "Trying to declare parameters? Don't. Use () and refer to params as $$1, $$2..")
+    p.skip_while { c => c != '\n' && c != ')' && c != '{' }
+    operator(mut p, ")")?
+    .Some(())
+}
+
+pub fn coprocess(mut p: Parser) -> Option<NodeId> {
+    if p.peek() != 'c' { return p.refuse<NodeId>() }
+    p.called("coproc") { p =>
+        let start = p.here()
+        p.attempt { p =>
+            p.string("coproc")?
+            spacing1(mut p)
+        }?
+        let kind = p.choice(2) { p, i =>
+            if i == 0 { return p.attempt(compound_coprocess) }
+            let from = p.here()
+            let command = simple_command(mut p)?
+            .Some(.Coprocess { name: .None, body: p.node(from, .CoprocessBody(command)) })
+        }?
+        .Some(p.node(start, move kind))
+    }
+}
+
+priv fn compound_coprocess(mut p: Parser) -> Option<Kind> {
+    p.not_followed_by { p => assignment(mut p, true) }?
+    p.choice(2) { p, i =>
+        p.attempt { p =>
+            let name: Option<NodeId> = .None
+            if i == 1 {
+                name = .Some(word(mut p)?)
+                let _ = spacing(mut p)
+            }
+            let from = p.here()
+            let command = compound(mut p)?
+            .Some(.Coprocess { name, body: p.node(from, .CoprocessBody(command)) })
+        }
+    }
+}

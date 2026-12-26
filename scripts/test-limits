@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Runs Limulus on scripts that are nested very deeply, very long or very ambiguous, to show
+that it never crashes and always finishes."""
+import pathlib, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+import programs
+
+MOST_SECONDS = 20
+# What opens each level, what's inside and what closes it.
+NESTED = {
+    "$( )": ("$(", "ls", ")"), "( )": ("( ", "ls", " )"), "{ }": ("{ ", "ls", "; }"), '"$( )"': ('"$(', "ls", ')"'),
+    "if condition": ("if ", "true", "; then ls; fi"), "then": ("if true; then ", "ls", "; fi"),
+    "else": ("if a; then b; else ", "ls", "; fi"), "while": ("while true; do ", "ls", "; done"),
+    "for": ("for x in y; do ", "ls", "; done"), "case": ("case x in x) ", "ls", ";; esac"),
+    "function": ("f() { ", "ls", "; }"), "$(( ))": ("echo $((", "1", "))"), "[[ ]]": ("[[ $(", "ls", ") ]]"),
+    "${ }": ("echo ${x:-", "y", "}"), '"${ }"': ('echo "${x:-', "y", '}"'), "<( )": ("cat <(", "ls", ")"),
+    "@( )": ("echo @(", "a", ")"), "array": ("x=( $(", "ls", ") )"), "&&": ("a && ( ", "ls", " )"),
+    "|": ("a | ( ", "ls", " )"), "!": ("! ( ", "ls", " )"), "coproc": ("coproc { ", "ls", "; }"),
+    "index": ("echo ${x[", "1", "]}"), "braces": ("echo {a,", "b", "}"), "${ ;}": ("${ ", "ls", "; }"),
+    "<<<": ("cat <<< $(", "ls", ")"), "x=": ("x=$(", "ls", ") y"), "$[ ]": ("echo $[", "1", "]"),
+    "backticks": ("`", "ls", "`"), "only $(": ("$(", "", ""), "only (": ("(", "", ""), "only {": ("{ ", "", ""),
+    "only [[ (": ("[[ (", "", ""), "only $((": ("$((", "", ""), "ambiguous $((": ("$((", "a", ") )"),
+}
+INSIDE = {
+    "arithmetic ( )": ("echo $(( ", "(", "1", ")", " ))"), "arithmetic ?:": ("echo $(( ", "1?", "1", ":1", " ))"),
+    "arithmetic -": ("echo $(( ", "- ", "1", "", " ))"), "condition ( )": ("[[ ", "( ", "a", " )", " ]]"),
+    "condition !": ("[[ ", "! ", "a", "", " ]]"), "regex ( )": ("[[ a =~ ", "(", "a", ")", " ]]"),
+}
+LONG = {
+    "lines": "echo $x\n" * 50_000, "one line": "echo " + "$x " * 50_000, "one word": "echo " + "$x" * 30_000,
+    "one string": "echo '" + "a b\n" * 200_000 + "'", "comments": "# comment\n" * 100_000,
+    "pipes": "a" + " | a" * 10_000, "and": "a" + " && a" * 10_000, "elif": "if a; then b; " + "elif c; then d; " * 10_000 + "fi", "or in [[": "[[ a" + " || a" * 10_000 + " ]]",
+    "nested and": "( " * 200 + "a" + (" && a" * 3000 + " )") * 200, "semicolons": "a;" * 50_000,
+    "functions": "".join(f"f{i}() {{ f{i - 1}; x{i}=$1; }}\n" for i in range(3000)) + "f2999\n",
+    "variables": "".join(f"x{i}=$x{i // 2}\n" for i in range(20_000)),
+    "branches": "".join(f"if [ $x{i} ]; then y{i}=1; else z=$y{i}; fi\n" for i in range(5000)),
+    "here documents": "cat <<E\n$x\nE\n" * 10_000, "sum": "echo $((" + "1+" * 10_000 + "1))",
+    "loops": "".join(f"while read x{i}; do y=$x{i}; done\n" for i in range(5000)),
+    "quotes": "'\"" * 20_000, "backslashes": "\\" * 50_000, "NUL": "\0" * 50_000, "dollars": "$" * 50_000,
+    "braces of braces": "echo " + "{a,b}" * 2000, "array": "x=(" + "$a " * 30_000 + ")",
+}
+
+
+def texts():
+    for name, (open_, inside, close) in NESTED.items():
+        for n in 20, 100, 300, 3000, 20_000:
+            yield f"{name} x {n}", open_ * n + inside + close * n
+    for name, (start, open_, inside, close, end) in INSIDE.items():
+        for n in 100, 300, 3000, 20_000:
+            yield f"{name} x {n}", start + open_ * n + inside + close * n + end
+    yield from LONG.items()
+
+
+def run(job):
+    name, text = job
+    start = time.monotonic()
+    try:
+        done = subprocess.run([programs.LIMULUS, "--norc", "-o", "all", "-f", "quiet", "-"], input=f"#!/bin/bash\n{text}\n".encode(),
+                              capture_output=True, env=programs.ENV, timeout=MOST_SECONDS)
+        problem = "" if done.returncode in (0, 1) and not done.stderr else f"status {done.returncode} {done.stderr[:200]!r}"
+    except subprocess.TimeoutExpired:
+        problem = f"more than {MOST_SECONDS} s"
+    return time.monotonic() - start, name, problem
+
+
+def main():
+    if "--no-build" not in sys.argv:
+        programs.build()
+    with ThreadPoolExecutor(programs.WORKERS) as pool:
+        results = list(pool.map(run, texts()))
+    wrong = [(name, problem) for _, name, problem in results if problem]
+    for name, problem in wrong:
+        print(f"{name}: {problem}")
+    took = sorted(results, reverse=True)[:4]
+    print("slowest:", ", ".join(f"{name} {seconds:.1f} s" for seconds, name, _ in took))
+    print(f"{len(results)} extreme scripts, {len(wrong)} fail")
+    return 1 if wrong else 0
+
+
+sys.exit(main())

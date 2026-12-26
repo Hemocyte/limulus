@@ -1,0 +1,50 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkShebangParameters1" { check_finds("checkShebangParameters", "#!/usr/bin/env bash -x\necho cow") }
+
+test "prop_checkShebangParameters2" { check_finds_nothing("checkShebangParameters", "#! /bin/sh  -l ") }
+
+test "prop_checkShebangParameters3" { check_finds_nothing("checkShebangParameters", "#!/usr/bin/env -S bash -x\necho cow") }
+
+test "prop_checkShebangParameters4" {
+    check_finds_nothing("checkShebangParameters", "#!/usr/bin/env --split-string bash -x\necho cow")
+}
+
+test "prop_checkShebang1" { check_finds_nothing("checkShebang", "#!/usr/bin/env bash -x\necho cow") }
+
+test "prop_checkShebang2" { check_finds_nothing("checkShebang", "#! /bin/sh  -l ") }
+
+test "prop_checkShebang3" { check_finds("checkShebang", "ls -l") }
+
+test "prop_checkShebang4" { check_finds_nothing("checkShebang", "#shellcheck shell=sh\nfoo") }
+
+test "prop_checkShebang5" { check_finds("checkShebang", "#!/usr/bin/env ash") }
+
+test "prop_checkShebang6" { check_finds_nothing("checkShebang", "#!/usr/bin/env ash\n# shellcheck shell=dash\n") }
+
+test "prop_checkShebang7" { check_finds_nothing("checkShebang", "#!/usr/bin/env ash\n# shellcheck shell=sh\n") }
+
+test "prop_checkShebang8" { check_finds("checkShebang", "#!bin/sh\ntrue") }
+
+test "prop_checkShebang9" { check_finds_nothing("checkShebang", "# shellcheck shell=sh\ntrue") }
+
+test "prop_checkShebang10" {
+    check_finds_nothing("checkShebang", "#!foo\n# shellcheck shell=sh ignore=SC2239\ntrue")
+}
+
+test "prop_checkShebang11" { check_finds("checkShebang", "#!/bin/sh/\ntrue") }
+
+test "prop_checkShebang12" { check_finds("checkShebang", "#!/bin/sh/ -xe\ntrue") }
+
+test "prop_checkShebang13" { check_finds_nothing("checkShebang", "#!/bin/busybox sh") }
+
+test "prop_checkShebang14" { check_finds_nothing("checkShebang", "#!/bin/busybox sh\n# shellcheck shell=sh\n") }
+
+test "prop_checkShebang15" { check_finds_nothing("checkShebang", "#!/bin/busybox sh\n# shellcheck shell=dash\n") }
+
+test "prop_checkShebang16" { check_finds_nothing("checkShebang", "#!/bin/busybox ash") }
+
+test "prop_checkShebang17" { check_finds_nothing("checkShebang", "#!/bin/busybox ash\n# shellcheck shell=dash\n") }
+
+test "prop_checkShebang18" { check_finds_nothing("checkShebang", "#!/bin/busybox ash\n# shellcheck shell=sh\n") }

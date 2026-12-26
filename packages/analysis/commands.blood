@@ -1,0 +1,242 @@
+/// The steps of simple commands, some of which set variables or exit.
+namespace analysis
+
+/// `name` is what the command is called, if it's known.
+priv fn command_steps(
+    t: shell.Tree,
+    mut g: Graph,
+    id: shell.NodeId,
+    assignments: Vec<shell.NodeId>,
+    words: [shell.NodeId],
+    name: Option<str>,
+    a: Around,
+) -> Steps {
+    let rest: [shell.NodeId] = words[1..]
+    match name ?? "" {
+        "exit" => {
+            let before = begin_command(t, mut g, assignments, words, a)
+            let exit = g.step(if a.exit == NOWHERE { .UnresolvedExit } else { .ResolvedExit })
+            if a.exit != NOWHERE { g.link(exit, a.exit, .Exit) }
+            let after = g.step(.Unreachable)
+            g.end_command(before, Steps { first: exit, last: after }, assignments)
+        }
+        "return" => {
+            let before = begin_command(t, mut g, assignments, words, a)
+            let step = g.none()
+            g.link(step.last, a.return_to, .Flow)
+            let after = g.step(.Unreachable)
+            g.end_command(before, Steps { first: step.first, last: after }, assignments)
+        }
+        "declare" | "local" | "typeset" | "readonly" => declare(t, mut g, id, rest, name == Option<str>.Some("readonly"), a)
+        "unset" | "printf" | "wait" | "mapfile" | "readarray" | "read" | "DEFINE_boolean" | "DEFINE_float"
+            | "DEFINE_integer" | "DEFINE_string" => {
+            let before = begin_command(t, mut g, assignments, words, a)
+            let effects = match name ?? "" {
+                "unset" => unset_effects(t, mut g, rest)
+                "printf" => printf_effects(t, mut g, rest)
+                "wait" => wait_effects(t, mut g, rest)
+                "mapfile" | "readarray" => mapfile_effects(t, mut g, id, rest)
+                "read" => read_effects(t, mut g, id, rest)
+                _ => define_effects(t, mut g, rest)
+            }
+            let run = g.single(.Effects(effects))
+            let all = g.end_command(before, run, assignments)
+            let status = g.single(exit_code(id))
+            g.then(all, status)
+        }
+        "builtin" if !rest.is_empty() => {
+            command_steps(t, mut g, id, assignments, rest, t.literal(rest[0]), a)
+        }
+        "command" if !rest.is_empty() => other_command(t, mut g, id, assignments, rest, t.literal(rest[0]), a)
+        _ => other_command(t, mut g, id, assignments, words, name, a)
+    }
+}
+
+priv fn other_command(
+    t: shell.Tree,
+    mut g: Graph,
+    id: shell.NodeId,
+    assignments: Vec<shell.NodeId>,
+    words: [shell.NodeId],
+    name: Option<str>,
+    a: Around,
+) -> Steps {
+    let before = begin_command(t, mut g, assignments, words, a)
+    let known: Option<u32> = if name is .Some(n) { .Some(g.name(n)) } else { .None }
+    let run = g.single(.Execute { name: known })
+    let status = g.single(exit_code(id))
+    let run = g.then(run, status)
+    g.end_command(before, run, assignments)
+}
+
+/// Expands the words and does the assignments before a command.
+priv fn begin_command(
+    t: shell.Tree,
+    mut g: Graph,
+    assignments: Vec<shell.NodeId>,
+    words: [shell.NodeId],
+    a: Around,
+) -> Steps {
+    let out = sequence(t, mut g, words, a)
+    for x in assignments {
+        let next = assignment(t, mut g, x, .Some(.Prefix), a)
+        out = g.then(out, next)
+    }
+    out
+}
+
+/// Links what comes before a command to it, and drops the assignments before it.
+priv fn Graph.end_command(mut g: Graph, before: Steps, run: Steps, assignments: Vec<shell.NodeId>) -> Steps {
+    let all = g.then(before, run)
+    if assignments.is_empty() { return all }
+    let drop = g.single(.DropPrefixAssignments)
+    g.then(all, drop)
+}
+
+priv fn has(options: Vec<shell.Opt>, name: str) -> bool { options.any { o => o.name == name } }
+
+priv fn unset_effects(t: shell.Tree, mut g: Graph, words: [shell.NodeId]) -> Vec<Effect> {
+    let options = t.gnu_opts("vfn", words) ?? [shell.Opt { name: "", flag: w, value: w } for w in words]
+    let variable = has(options, "n") || has(options, "v") || !has(options, "f")
+    let function = !has(options, "n") && !has(options, "v")
+    let out: Vec<Effect> = []
+    for o in options {
+        if o.name != "" { continue }
+        if t.literal(o.flag) is .Some(name) { out.push(.Undefine { name: g.name(name), variable, function }) }
+    }
+    out
+}
+
+priv fn printf_effects(t: shell.Tree, mut g: Graph, words: [shell.NodeId]) -> Vec<Effect> {
+    let .Some(options) = t.bsd_opts("v:", words) else { return [] }
+    set_by_flag(t, mut g, options, "v", .Text)
+}
+
+priv fn wait_effects(t: shell.Tree, mut g: Graph, words: [shell.NodeId]) -> Vec<Effect> {
+    set_by_flag(t, mut g, t.generic_opts(words), "p", .Integer)
+}
+
+/// Sets the variable that the first flag called `flag` names.
+priv fn set_by_flag(t: shell.Tree, mut g: Graph, options: Vec<shell.Opt>, flag: str, move value: Value) -> Vec<Effect> {
+    for o in options {
+        if o.name != flag { continue }
+        let .Some(name) = t.literal(o.value) else { return [] }
+        return [write(g.name(name), value)]
+    }
+    []
+}
+
+priv fn mapfile_effects(t: shell.Tree, mut g: Graph, id: shell.NodeId, words: [shell.NodeId]) -> Vec<Effect> {
+    let found: Option<str> = .None
+    if t.gnu_opts(shell.data.FLAGS_FOR_MAPFILE[0], words) is .Some(options) {
+        for o in options {
+            if o.name == "" {
+                found = t.literal(o.value)
+                break
+            }
+        }
+    }
+    if found is .None {
+        for i in 0..words.len() {
+            let name = t.literal(words[words.len() - 1 - i]) ?? ""
+            if shell.is_variable_name(name) {
+                found = .Some(name)
+                break
+            }
+        }
+    }
+    [write(g.name(found ?? "MAPFILE"), .Array)]
+}
+
+priv fn read_effects(t: shell.Tree, mut g: Graph, id: shell.NodeId, words: [shell.NodeId]) -> Vec<Effect> {
+    if t.gnu_opts(shell.data.FLAGS_FOR_READ[0], words) is .Some(options) {
+        for o in options {
+            if o.name == "a" {
+                let .Some(name) = t.literal(o.value) else { return [] }
+                return [write(g.name(name), .Array)]
+            }
+        }
+        let out: Vec<Effect> = []
+        for o in options {
+            if o.name == "" && t.literal(o.flag) is .Some(name) { out.push(write(g.name(name), .Text)) }
+        }
+        return out
+    }
+    // The literal words at the end.
+    let names: Vec<str> = []
+    for i in 0..words.len() {
+        let .Some(name) = t.literal(words[words.len() - 1 - i]) else { break }
+        names.push(name)
+    }
+    if names.is_empty() { names.push("REPLY") }
+    names.reverse()
+    let array = t.generic_opts(words).any { o => o.name == "a" }
+    let out: Vec<Effect> = []
+    for name in names { out.push(write(g.name(name), if array { .Array } else { .Text })) }
+    out
+}
+
+/// `DEFINE_string` and the like, from shflags.
+priv fn define_effects(t: shell.Tree, mut g: Graph, words: [shell.NodeId]) -> Vec<Effect> {
+    if words.len() < 2 { return [] }
+    let name = t.literal(words[1]) ?? ""
+    if shell.is_variable_name(name) { [write(g.name(name), .Text)] } else { [] }
+}
+
+/// `declare` and its kind. Assigns first and sets the properties after that.
+priv fn declare(t: shell.Tree, mut g: Graph, id: shell.NodeId, words: [shell.NodeId], readonly_command: bool, a: Around) -> Steps {
+    let options = t.generic_opts(words)
+    let local = a.in_function && !readonly_command
+    let scope: Option<Scope> = if has(options, "g") { .Some(.Global) } else if local { .Some(.Local) } else { .None }
+    let added: u32 = 0
+    if has(options, "a") || has(options, "A") { added |= ARRAY }
+    if has(options, "i") { added |= INTEGER }
+    if has(options, "x") { added |= EXPORT }
+    if has(options, "A") { added |= ASSOCIATIVE }
+    if (has(options, "r") || readonly_command) && !has(options, "f") && !has(options, "F") { added |= READONLY }
+    let removed: u32 = 0
+    for w in words {
+        let text = t.literal(w) ?? ""
+        if !text.starts_with("+") { continue }
+        if text.contains("i") { removed |= INTEGER }
+        if text.contains("e") { removed |= EXPORT }
+    }
+
+    let evaluated: Vec<shell.NodeId> = []
+    let assigned: Vec<Effect> = []
+    let adding: Vec<Effect> = []
+    let removing: Vec<Effect> = []
+    for w in words {
+        if t.kind(w) is .Assignment { append, name, indices, value } {
+            evaluated.append_cloned(indices)
+            evaluated.push(value)
+            let name = g.name(name)
+            let parts: Vec<ValuePart> = if append { [.Variable(name)] } else { [] }
+            push_parts(t, mut g, value, mut parts)
+            assigned.push(.Write { scope, name, value: .Computed(parts) })
+            if added != 0 { adding.push(.SetProperties { scope, name, properties: added }) }
+            // ShellCheck takes away the added ones.
+            if removed != 0 { removing.push(.UnsetProperties { scope, name, properties: added }) }
+            continue
+        }
+        evaluated.push(w)
+        let text = t.literal_or(w, "\u{0}")
+        let assigns = text.contains("=") && shell.is_variable_name(shell.before(text, "="))
+        let name = if assigns { shell.before(text, "=") } else { text.clone() }
+        if !shell.is_variable_name(name) { continue }
+        let known = !text.contains("\u{0}")
+        let at = g.name(name)
+        if assigns {
+            let value: Value = if known { .Computed([.Literal(text[name.len() + 1..].clone())]) } else { .Text }
+            assigned.push(.Write { scope, name: at, value })
+        }
+        adding.push(.SetProperties { scope, name: at, properties: added })
+        removing.push(.UnsetProperties { scope, name: at, properties: removed })
+    }
+    let before = sequence(t, mut g, evaluated, a)
+    let assigned = g.single(.Effects(assigned))
+    let adding = if adding.is_empty() { g.none() } else { g.single(.Effects(adding)) }
+    let removing = if removing.is_empty() { g.none() } else { g.single(.Effects(removing)) }
+    let status = g.single(exit_code(id))
+    g.chain([before, assigned, adding, removing, status])
+}

@@ -1,0 +1,261 @@
+/// Assignments.
+namespace checks
+
+pub fn check_assign_ate_command(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .SimpleCommand { assignments, words } = s.kind(id) else { return }
+    if assignments.len() != 1 { return }
+    let .Assignment { value, .. } = s.kind(assignments[0]) else { return }
+    // Whether what looks like the command was meant as an argument.
+    if !words.is_empty() && (s.tree.is_glob(words[0]) || s.tree.is_unquoted_flag(words[0])) {
+        out.error(id, 2037, "To assign the output of a command, use var=$$(cmd) .")
+        return
+    }
+    if s.tree.unquoted_literal(value) is .Some(name) && shell.one_of(name, shell.data.COMMON_COMMANDS) {
+        out.warn(id, 2209, "Use var=$$(command) to assign output (or quote to assign string).")
+    }
+}
+
+pub fn check_arithmetic_op_command(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .SimpleCommand { assignments, words } = s.kind(id) else { return }
+    if assignments.len() != 1 || words.is_empty() { return }
+    let .Some(op) = s.tree.glob_or_literal(words[0]) else { return }
+    if op == "+" || op == "-" || op == "*" || op == "/" {
+        out.warn(words[0], 2099, "Use $$((..)) for arithmetics, e.g. i=$$((i $op 2))")
+    }
+}
+
+pub fn check_wrong_arithmetic_assignment(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .SimpleCommand { assignments, words } = s.kind(id) else { return }
+    if assignments.len() != 1 || !words.is_empty() { return }
+    let .Assignment { value, .. } = s.kind(assignments[0]) else { return }
+    let .Word(parts) = s.kind(value) else { return }
+    let text = ""
+    for p in parts {
+        match s.kind(p) {
+            .Literal(t) | .Glob(t) => text.push(t)
+            _ => return
+        }
+    }
+    // ^([_a-zA-Z][_a-zA-Z0-9]*)([+*-]).+$, where a line is enough
+    for line in text.split("\n") {
+        let name = ""
+        let op = ""
+        for c: u32 in line.chars() {
+            if op != "" {
+                if is_assigned(s, name) {
+                    out.warn(value, 2100, "Use $$((..)) for arithmetics, e.g. i=$$((i $op 2))")
+                }
+                return
+            }
+            if shell.is_variable_char(c) && (name != "" || shell.is_variable_start(c)) {
+                std.text.push_scalar(mut name, c)
+            } else if name != "" && (c == '+' || c == '*' || c == '-') {
+                std.text.push_scalar(mut op, c)
+            } else {
+                break
+            }
+        }
+    }
+}
+
+/// Whether anything in the script sets or tests a variable.
+priv fn is_assigned(s: analysis.Script, variable: str) -> bool {
+    s.events.any { e => e is .Assignment { name, .. } && name == variable }
+}
+
+pub fn check_array_as_string(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Assignment { value, .. } = s.kind(id) else { return }
+    if s.tree.will_concatenate(value) {
+        out.warn(value, 2124, "Assigning an array to a string! Assign as array, or use * instead of @ to concatenate.")
+    } else if s.tree.will_become_multiple(value) {
+        out.warn(value, 2125, "Brace expansions and globs are literal in assignments. Quote it or use an array.")
+    }
+}
+
+pub fn check_array_without_index(s: analysis.Script, mut out: analysis.Notes) {
+    let arrays: Set<str> = Set.new()
+    if s.dialect is .Bash { for name in shell.data.ARRAY_VARIABLES { arrays.insert(name.clone()) } }
+    for event in s.events {
+        match event {
+            .Reference { place, .. } => {
+                let .Parameter { content, .. } = s.kind(place) else { continue }
+                if s.tree.literal(content) is .Some(name) && arrays.contains(name) {
+                    out.warn(place, 2128, "Expanding an array without an index only gives the first element.")
+                }
+            }
+            .Assignment { place, name, array, .. } => {
+                let indexed = false
+                if s.kind(place) is .Assignment { append, name: variable, indices, .. } {
+                    if indices.is_empty() && !array {
+                        if !arrays.contains(variable) { continue }
+                        if append {
+                            out.warn(place, 2179, "Use array+=(\"item\") to append items to an array.")
+                        } else {
+                            out.warn(place, 2178, "Variable was used as an array but is now assigned a string.")
+                        }
+                        continue
+                    }
+                    indexed = !indices.is_empty()
+                }
+                if array || indexed { arrays.insert(name.clone()) } else { arrays.remove(name) }
+            }
+            _ => ()
+        }
+    }
+}
+
+pub fn check_commarrays(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Array(items) = s.kind(id) else { return }
+    if items.any({ i => literal_in(s, i).contains(",") }) {
+        out.warn(id, 2054, "Use spaces, not commas, to separate array elements.")
+    }
+}
+
+priv fn literal_in(s: analysis.Script, id: shell.NodeId) -> str {
+    match s.kind(id) {
+        .ArrayElement { value, .. } => literal_in(s, value)
+        .Word(parts) => {
+            let all = ""
+            for p in parts { all.push(literal_in(s, p)) }
+            all
+        }
+        .Literal(text) => text.clone()
+        _ => ""
+    }
+}
+
+pub fn check_ps1_assignments(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Assignment { name, value, .. } = s.kind(id) else { return }
+    if name != "PS1" { return }
+    let text = s.tree.simplified(value)
+    if !text.contains("\\") && !text.contains("\u{1b}") { return }
+    // What's enclosed is fine.
+    let rest = replaced(text, "\\\\\\[.*\\\\\\]", "")
+    if matches(rest, "\\\\x1[Bb]|\\\\e|\u{1b}|\\\\033") {
+        out.info(value, 2025, "Make sure all escape sequences are enclosed in \\[..\\] to prevent line wrapping issues")
+    }
+}
+
+/// The value of an assignment `PATH=..`.
+priv fn path_value(s: analysis.Script, id: shell.NodeId) -> Option<shell.NodeId> {
+    let .Assignment { append, name, indices, value } = s.kind(id) else { return .None }
+    if append || name != "PATH" || !indices.is_empty() { return .None }
+    .Some(value)
+}
+
+pub fn check_overriding_path(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .SimpleCommand { assignments, words } = s.kind(id) else { return }
+    if !words.is_empty() { return }
+    for a in assignments {
+        let .Some(value) = path_value(s, a) else { continue }
+        let text = s.tree.simplified(value)
+        if text.contains("/bin") || text.contains("/sbin") || text.contains(":") { continue }
+        if text.contains("/") || s.tree.is_literal(value) {
+            out.warn(a, 2123, "PATH is the shell search path. Use another name.")
+        }
+    }
+}
+
+pub fn check_tilde_in_path(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Some(value) = path_value(s, id) else { return }
+    let .Word(parts) = s.kind(value) else { return }
+    if parts.any({ p => s.tree.is_quotes(p) && s.tree.only_literal(p).contains("~") }) {
+        out.warn(id, 2147, "Literal tilde in PATH works poorly across programs.")
+    }
+}
+
+pub fn check_suspicious_ifs(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Assignment { name, indices, value, .. } = s.kind(id) else { return }
+    if name != "IFS" || !indices.is_empty() { return }
+    let .Some(text) = s.tree.literal(value) else { return }
+    let modern = analysis.supports_arrays(s.dialect)
+    if text == "\\n" || text == "\\t" {
+        let instead = match (text.clone(), modern) {
+            ("\\n", true) => "$$'\\n'"
+            ("\\n", false) => "'<literal linefeed here>'"
+            (_, true) => "$$'\\t'"
+            _ => "\"$$(printf '\\t')\""
+        }
+        out.warn(value, 2141, "This backslash is literal. Did you mean IFS=$instead ?")
+        return
+    }
+    let what = if text.contains("\\") {
+        "a literal backslash"
+    } else if text.contains("n") {
+        "the literal letter 'n'"
+    } else if text.contains("t") {
+        "the literal letter 't'"
+    } else {
+        return
+    }
+    out.warn(value, 2141, "This IFS value contains $what. For tabs/linefeeds/escapes, use $$'..', literal, or printf.")
+}
+
+pub fn check_array_assignment_indices(s: analysis.Script, mut out: analysis.Notes) {
+    // Only looked for when there's an array that may be one.
+    let associative: Option<Vec<str>> = .None
+    for id in s.nodes {
+        let .Assignment { name, indices, value, .. } = s.kind(id) else { continue }
+        if !indices.is_empty() { continue }
+        let .Array(items) = s.kind(value) else { continue }
+        for item in items {
+            match s.kind(item) {
+                .ArrayElement { value: element, .. } => {
+                    if s.kind(element) is .Literal("") {
+                        out.warn(element, 2192, "This array element has no value. Remove spaces after = or use \"\" for empty string.")
+                    }
+                }
+                .Word(parts) => {
+                    let found = false
+                    for p in parts {
+                        let .Literal(text) = s.kind(p) else { continue }
+                        if !text.contains("=") || !all_digits(shell.before(text, "=")) { continue }
+                        found = true
+                        out.with_fix(.Warning, p, 2191, "The = here is literal. To assign by index, use ( [index]=value ) with no spaces. To keep as literal, quote it.",
+                            s.surround(p, "\""))
+                    }
+                    if found { continue }
+                    if associative is .None { associative = .Some(s.tree.associative_arrays(s.tree.root)) }
+                    if associative is .Some(names) && names.contains(name) {
+                        out.warn(item, 2190, "Elements in associative arrays need index, e.g. array=( [index]=value ) .")
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+}
+
+pub fn check_assign_to_self(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .SimpleCommand { assignments, words } = s.kind(id) else { return }
+    if !words.is_empty() { return }
+    for a in assignments {
+        let .Assignment { append, name, indices, value } = s.kind(a) else { continue }
+        if append || !indices.is_empty() { continue }
+        let parts = s.tree.word_parts(value)
+        if parts.len() != 1 { continue }
+        if s.kind(parts[0]) is .Parameter { content, .. } && s.tree.literal(content) is .Some(used) && used == name {
+            out.info(a, 2269, "This variable is assigned to itself, so the assignment does nothing.")
+        }
+    }
+}
+
+pub fn check_plus_equals_number(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Assignment { append, name, value, .. } = s.kind(id) else { return }
+    if !append { return }
+    let .Some(flow) = s.flow else { return }
+    let .Some(moment) = flow.before(id) else { return }
+    let numeric = false
+    if s.tree.unquoted_literal(value) is .Some(text) {
+        numeric = (text != "" && all_digits(text)) || may_be_number(flow, moment, text)
+    } else if s.kind(value) is .Word(parts) && parts.len() == 1 && s.tree.unmodified_parameter(parts[0]) is .Some(used) {
+        numeric = may_be_number(flow, moment, used)
+    }
+    if !numeric { return }
+    if flow.variable(moment, name) is .Some(v) && v.may_have(analysis.INTEGER) { return }
+    out.warn(id, 2324, "var+=1 will append, not increment. Use (( var += 1 )), typeset -i var, or quote number to silence.")
+}
+
+priv fn may_be_number(flow: analysis.Flow, moment: analysis.Moment, name: str) -> bool {
+    flow.variable(moment, name) is .Some(v) && v.may_be_number()
+}

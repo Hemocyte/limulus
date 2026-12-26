@@ -1,0 +1,220 @@
+/// `# shellcheck key=value` comments, and the same without the prefix in
+/// `.shellcheckrc`.
+namespace shell
+
+pub fn directives(mut p: Parser) -> Option<Vec<Directive>> {
+    if p.peek() != '#' {
+        p.refuse<()>()
+        return .Some([])
+    }
+    let out: Vec<Directive> = []
+    let _ = p.many { p =>
+        let found = directive_line(mut p)?
+        let _ = p.optional(all_spacing)?
+        out.append_cloned(found)
+        .Some(())
+    }?
+    .Some(out)
+}
+
+pub fn directive_line(mut p: Parser) -> Option<Vec<Directive>> {
+    p.called("shellcheck directive") { p =>
+        p.attempt(directive_prefix)?
+        if !line_whitespaces(mut p) { return .None }
+        settings(mut p, true)
+    }
+}
+
+/// Everything in `.shellcheckrc`.
+pub fn config_directives(mut p: Parser) -> Option<Vec<Directive>> {
+    let out: Vec<Directive> = []
+    config_gap(mut p)?
+    let _ = p.many { p =>
+        out.append_cloned(settings(mut p, false)?)
+        config_gap(mut p)
+    }?
+    p.eof()?
+    .Some(out)
+}
+
+priv fn config_gap(mut p: Parser) -> Option<()> {
+    let _ = p.many { p =>
+        p.choice(2) { p, i =>
+            if i == 0 { return all_spacing1(mut p) }
+            any_comment(mut p)?
+            .Some(())
+        }
+    }?
+    .Some(())
+}
+
+/// The settings on a line. Some are only allowed in `.shellcheckrc`.
+priv fn settings(mut p: Parser, sandboxed: bool) -> Option<Vec<Directive>> {
+    let out: Vec<Directive> = []
+    let _ = p.many1 { p =>
+        out.append_move(setting(mut p, sandboxed)?)
+        .Some(())
+    }?
+    let _ = p.optional(any_comment)?
+    p.choice(2) { p, i =>
+        if i == 1 {
+            p.note(.Error, 1125, "Invalid key=value pair? Ignoring the rest of this directive starting here.")
+            let _ = p.take_while { c => c != '\n' }
+        }
+        linefeed_or_end(mut p)
+    }?
+    let _ = line_whitespaces(mut p)
+    .Some(out)
+}
+
+/// Text in quotes, as a window on what's inside.
+priv fn quoted_value(mut p: Parser) -> Option<Window> {
+    let quote = p.satisfy { c => c == '"' || c == '\'' }?
+    let at = p.at
+    let from = p.index
+    let _ = p.take_while1 { c => c != quote && c != '\n' }?
+    let to = p.index
+    if p.char(quote) is .None { return p.fail<Window>("Missing terminating quote for directive.") }
+    .Some(Window { from, to, at })
+}
+
+/// A path or a name up to a space, or in quotes.
+priv fn text_value(mut p: Parser) -> Option<str> {
+    if p.peek() == '"' || p.peek() == '\'' {
+        let window = quoted_value(mut p)?
+        return .Some(p.window_text(window))
+    }
+    p.take_while1 { c => c != ' ' && c != '\n' }
+}
+
+/// ShellCheck's `plainOrQuoted` for something that `accept` finds.
+@inline
+priv fn plain_or_quoted<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
+    let quoted = p.peek() == '"' || p.peek() == '\''
+    let index = p.index
+    let end = p.end
+    let at = p.at
+    if quoted {
+        let window = quoted_value(mut p)?
+        index = p.index
+        at = p.at
+        p.index = window.from
+        p.end = window.to
+        p.at = window.at
+    }
+    let result = body(mut p)?
+    if quoted {
+        p.index = index
+        p.end = end
+        p.at = at
+    }
+    .Some(result)
+}
+
+priv fn setting(mut p: Parser, sandboxed: bool) -> Option<Vec<Directive>> {
+    let key_at = p.at
+    let key = p.take_while1 { c => unicode.is_letter(c) || c == '-' }?
+    if p.char('=') is .None { return p.fail<Vec<Directive>>("Expected '=' after directive key") }
+    let at = p.at
+    let out: Vec<Directive> = []
+    match key {
+        "disable" => {
+            let window = Window { from: p.index, to: p.index, at }
+            if p.peek() == '"' || p.peek() == '\'' {
+                // The quotes are gone by the time ShellCheck looks at the codes.
+                window = quoted_value(mut p)?
+                window.at = at
+            } else {
+                let _ = p.take_while { c => unicode.is_letter(c) || digit(c) || c == '-' || c == ',' }
+                window.to = p.index
+            }
+            let parsed = p.within(window) { p => p.optional { p => p.attempt(disabled_codes) } }?
+            match move parsed {
+                .Some(codes) => out = codes
+                .None => {
+                    let text = p.window_text(window)
+                    return p.fail<Vec<Directive>>("Unknown disable value '$text'. Expected a code like 'SC2000', or a range like 'SC2000-SC3000', or 'all'.")
+                }
+            }
+        }
+        "enable" => {
+            out = plain_or_quoted(mut p) { p =>
+                let names = p.optional { p =>
+                    p.sep_by1({ p => p.take_while1 { c => unicode.is_letter(c) || c == '-' } }, { p => p.char(',') })
+                }? ?? []
+                let found: Vec<Directive> = []
+                for name in names { found.push(.Enable(name.clone())) }
+                .Some(found)
+            }?
+        }
+        "source" => out.push(.Source(text_value(mut p)?))
+        "source-path" => out.push(.SourcePath(text_value(mut p)?))
+        "shell" => {
+            let name = text_value(mut p)?
+            if shell_for_executable(name) is .None {
+                p.note_at(at, .Error, 1103, "This shell type is unknown. Use e.g. sh or bash.")
+            }
+            out.push(.Shell(name))
+        }
+        "extended-analysis" => {
+            let value = plain_or_quoted(mut p) { p => p.take_while1(unicode.is_letter) }?
+            match value {
+                "true" | "full" => out.push(.ExtendedAnalysis("full"))
+                "false" | "none" => out.push(.ExtendedAnalysis("none"))
+                "local" => out.push(.ExtendedAnalysis("local"))
+                _ => p.note_at(at, .Error, 1146,
+                    "Unknown extended-analysis value. Expected full/local/none (or true/false).")
+            }
+        }
+        "external-sources" => {
+            let value = plain_or_quoted(mut p) { p => p.take_while1(unicode.is_letter) }?
+            match value {
+                "true" => if sandboxed {
+                    p.note_at(at, .Error, 1144,
+                        "external-sources can only be enabled in .shellcheckrc, not in individual files.")
+                } else {
+                    out.push(.ExternalSources(true))
+                }
+                "false" => out.push(.ExternalSources(false))
+                _ => p.note_at(at, .Error, 1145, "Unknown external-sources value. Expected true/false.")
+            }
+        }
+        _ => {
+            p.note_at(key_at, .Warning, 1107, "This directive is unknown. It will be ignored.")
+            p.until({ p => p.satisfy { _ => true } }, whitespace)?
+        }
+    }
+    let _ = line_whitespaces(mut p)
+    .Some(out)
+}
+
+/// `SC1000,2000-3000` or `all`, up to the end.
+priv fn disabled_codes(mut p: Parser) -> Option<Vec<Directive>> {
+    let out = p.optional { p => p.sep_by1(disabled_code, { p => p.char(',') }) }? ?? []
+    p.eof()?
+    .Some(out)
+}
+
+priv fn disabled_code(mut p: Parser) -> Option<Directive> {
+    p.choice(2) { p, i =>
+        if i == 1 {
+            p.string("all")?
+            return .Some(.Disable { from: 0, to: 1_000_000 })
+        }
+        let from = code_number(mut p)?
+        if p.peek() != '-' { return .Some(.Disable { from, to: from + 1 }) }
+        p.advance()
+        .Some(.Disable { from, to: code_number(mut p)? })
+    }
+}
+
+priv fn code_number(mut p: Parser) -> Option<u64> {
+    let _ = p.optional { p => p.string("SC") }?
+    let digits = p.take_while1(digit)?
+    let n: u64 = 0
+    for c: u32 in digits.chars() {
+        // No code is that large, so any other large number does as well.
+        if n < 1_000_000_000 { n = n * 10 + (c - '0').to_u64() }
+    }
+    .Some(n)
+}

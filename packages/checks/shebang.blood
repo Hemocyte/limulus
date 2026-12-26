@@ -1,0 +1,43 @@
+/// The first line.
+namespace checks
+
+/// The script inside its directives.
+priv fn script_node(s: analysis.Script) -> shell.NodeId {
+    let at = s.tree.root
+    while s.kind(at) is .Annotated { command, .. } { at = command }
+    at
+}
+
+pub fn check_shebang_parameters(s: analysis.Script, mut out: analysis.Notes) {
+    let .Script { shebang, .. } = s.kind(script_node(s)) else { return }
+    let line = s.tree.only_literal(shebang)
+    if shell.words_of(line).len() > 2 && !matches(line, "env +(-S|--split-string)") {
+        out.error(shebang, 2096, "On most OS, shebangs can only specify a single parameter.")
+    }
+}
+
+pub fn check_shebang(s: analysis.Script, mut out: analysis.Notes) {
+    let at = s.tree.root
+    while s.kind(at) is .Annotated { directives, command } {
+        if directives.any({ d => d is .Shell { .. } }) { return }
+        at = command
+    }
+    let .Script { shebang, .. } = s.kind(at) else { return }
+    let line = s.tree.only_literal(shebang)
+    if !s.dialect_given {
+        if line == "" {
+            out.error(shebang, 2148, "Tips depend on target shell and yours is unknown. Add a shebang or a 'shell' directive.")
+        }
+        if shell.executable_from_shebang(line) == "ash" {
+            out.warn(shebang, 2187, "Ash scripts will be checked as Dash. Add '# shellcheck shell=dash' to silence.")
+        }
+    }
+    if line == "" { return }
+    if !line.starts_with("/") {
+        out.error(shebang, 2239, "Ensure the shebang uses an absolute path to the interpreter.")
+    }
+    let words = shell.words_of(line)
+    if !words.is_empty() && words[0].ends_with("/") {
+        out.error(shebang, 2246, "This shebang specifies a directory. Ensure the interpreter is a file.")
+    }
+}

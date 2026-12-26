@@ -1,0 +1,36 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace analysis
+
+test "prop_supportedShellsResolve" {
+    for name in ["sh", "bash", "dash", "ksh", "busybox"] { assert shell.shell_for_executable(name) is .Some(_) }
+}
+
+test "prop_determineShell0" { assert dialect_of_script("#!/bin/sh", .None) == .Some(.Sh) }
+
+test "prop_determineShell1" { assert dialect_of_script("#!/usr/bin/env ksh", .None) == .Some(.Ksh) }
+
+test "prop_determineShell2" { assert dialect_of_script("", .None) == .Some(.Bash) }
+
+test "prop_determineShell3" { assert dialect_of_script("#!/bin/sh -e", .None) == .Some(.Sh) }
+
+test "prop_determineShell4" {
+    assert dialect_of_script("#!/bin/ksh\n#shellcheck shell=sh\nfoo", .None) == .Some(.Sh)
+}
+
+test "prop_determineShell5" { assert dialect_of_script("#shellcheck shell=sh\nfoo", .None) == .Some(.Sh) }
+
+test "prop_determineShell6" { assert dialect_of_script("#! /bin/sh", .None) == .Some(.Sh) }
+
+test "prop_determineShell7" { assert dialect_of_script("#! /bin/ash", .None) == .Some(.Dash) }
+
+test "prop_determineShell8" { assert dialect_of_script("#!/bin/sh", .Some(.Ksh)) == .Some(.Sh) }
+
+test "prop_determineShell9" { assert dialect_of_script("#!/bin/env -S dash -x", .None) == .Some(.Dash) }
+
+test "prop_determineShell10" { assert dialect_of_script("#!/bin/env --split-string= dash -x", .None) == .Some(.Dash) }
+
+test "prop_determineShell11" { assert dialect_of_script("#!/bin/busybox sh", .None) == .Some(.BusyboxSh) }
+
+test "prop_determineShell12" { assert dialect_of_script("#!/bin/busybox ash", .None) == .Some(.BusyboxSh) }
+
+test "prop_getVariablesFromLiteral1" { assert names_used("$$foo$${bar//a/b}$$BAZ") == ["foo", "bar", "BAZ"] }

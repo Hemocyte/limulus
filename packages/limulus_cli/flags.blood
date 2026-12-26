@@ -1,0 +1,199 @@
+/// Reads flags the way Haskell's `getOpt` does, which ShellCheck uses: flags and
+/// files in any order, short flags together, and long ones by any unique start.
+namespace limulus_cli
+
+@derive(Copy, Eq)
+priv enum Takes {
+    Nothing
+    /// Only right after the flag, as in `-Calways` or `--color=always`.
+    Maybe
+    Value
+}
+
+priv struct FlagInfo {
+    short: str
+    long: str
+    takes: Takes
+    /// What the help calls the value.
+    value: str
+    help: str
+}
+
+/// A flag by its long name, with its value.
+@derive(Eq, Show)
+pub struct Flag {
+    pub name: str
+    pub value: str = ""
+}
+
+pub struct CommandLine {
+    pub flags: Vec<Flag>
+    pub files: Vec<str>
+    /// What's wrong, one message per line.
+    pub errors: str
+}
+
+priv fn known_flags() -> Vec<FlagInfo> {
+    let formats = std.text.join([f.0.clone() for f in formats.NAMES], ", ")
+    let shells = std.text.join([s.clone() for s in SHELLS], ", ")
+    [
+        info("a", "check-sourced", .Nothing, "", "Include warnings from sourced files"),
+        info("C", "color", .Maybe, "WHEN", "Use color (auto, always, never)"),
+        info("i", "include", .Value, "CODE1,CODE2..", "Consider only given types of warnings"),
+        info("e", "exclude", .Value, "CODE1,CODE2..", "Exclude types of warnings"),
+        info("", "extended-analysis", .Value, "mode",
+            "Perform dataflow analysis: true|local|false (default true; local treats sourced files as boundaries)"),
+        info("f", "format", .Value, "FORMAT", "Output format ($formats)"),
+        info("", "list-optional", .Nothing, "", "List checks disabled by default"),
+        info("", "norc", .Nothing, "", "Don't look for .shellcheckrc and .editorconfig files"),
+        info("", "rcfile", .Value, "RCFILE", "Prefer the specified configuration file over searching for one"),
+        info("o", "enable", .Value, "check1,check2..", "List of optional checks to enable (or 'all')"),
+        info("P", "source-path", .Value, "SOURCEPATHS",
+            "Specify path when looking for sourced files (\"SCRIPTDIR\" for script's dir)"),
+        info("s", "shell", .Value, "SHELLNAME", "Specify dialect ($shells)"),
+        info("S", "severity", .Value, "SEVERITY",
+            "Minimum severity of errors to consider (error, warning, info, style)"),
+        info("V", "version", .Nothing, "", "Print version information"),
+        info("W", "wiki-link-count", .Value, "NUM", "The number of wiki links to show, when applicable"),
+        info("x", "external-sources", .Nothing, "", "Allow 'source' outside of FILES"),
+        info("", "help", .Nothing, "", "Show this usage summary and exit"),
+        info("", "files-from", .Value, "FILE", "Read input files from FILE (one per line, or '-' for stdin)"),
+    ]
+}
+
+priv fn info(short: str, long: str, takes: Takes, value: str, help: str) -> FlagInfo {
+    FlagInfo { short: short.clone(), long: long.clone(), takes, value: value.clone(), help: help.clone() }
+}
+
+priv fn short_column(f: FlagInfo) -> str {
+    if f.short.is_empty() { return "" }
+    match f.takes {
+        .Nothing => "-${f.short}"
+        .Maybe => "-${f.short}[${f.value}]"
+        .Value => "-${f.short} ${f.value}"
+    }
+}
+
+priv fn long_column(f: FlagInfo) -> str {
+    match f.takes {
+        .Nothing => "--${f.long}"
+        .Maybe => "--${f.long}[=${f.value}]"
+        .Value => "--${f.long}=${f.value}"
+    }
+}
+
+priv fn padded(text: str, width: u64) -> str { "$text${std.text.repeat(" ", width - text.len())}" }
+
+pub fn usage() -> str { "Usage: limulus [OPTIONS...] FILES...\n${table(known_flags())}" }
+
+/// The help for some flags, in columns.
+priv fn table(flags: Vec<FlagInfo>) -> str {
+    let short: u64 = 0
+    let long: u64 = 0
+    for f in flags {
+        short = std.num.max(short, short_column(f).len())
+        long = std.num.max(long, long_column(f).len())
+    }
+    let out = ""
+    for f in flags {
+        out.push("  ${padded(short_column(f), short)}  ${padded(long_column(f), long)}  ${f.help}\n")
+    }
+    out
+}
+
+pub fn read_flags(arguments: Vec<str>) -> CommandLine {
+    // These come after the other errors.
+    let unknown = ""
+    let known = known_flags()
+    let out = CommandLine { flags: [], files: [], errors: "" }
+    let i: u64 = 0
+    while i < arguments.len() {
+        let text = arguments[i].clone()
+        i += 1
+        if text == "--" {
+            out.files.append_cloned(arguments.slice(i, arguments.len()))
+            break
+        }
+        if text.starts_with("--") {
+            let name = shell.before(text[2..], "=")
+            let value: Option<str> = .None
+            if name.len() + 2 < text.len() { value = .Some(text[name.len() + 3..].clone()) }
+            let .Some(flag) = long_flag(known, name, mut out.errors, mut unknown) else { continue }
+            match flag.takes {
+                .Nothing => if value is .Some(_) {
+                    out.errors.push("option `--${flag.long}' doesn't allow an argument\n")
+                } else {
+                    out.flags.push(Flag { name: flag.long.clone() })
+                }
+                .Maybe => out.flags.push(Flag { name: flag.long.clone(), value: value ?? "always" })
+                .Value => {
+                    if value is .None && i < arguments.len() {
+                        value = .Some(arguments[i].clone())
+                        i += 1
+                    }
+                    if value is .Some(v) {
+                        out.flags.push(Flag { name: flag.long.clone(), value: v.clone() })
+                    } else {
+                        out.errors.push("option `--${flag.long}' requires an argument ${flag.value}\n")
+                    }
+                }
+            }
+        } else if text.starts_with("-") && text != "-" {
+            let rest = text[1..].clone()
+            while rest != "" {
+                let letter = first_character(rest)
+                rest = rest[letter.len()..].clone()
+                let found: Option<u64> = .None
+                for k in 0..known.len() {
+                    if known[k].short == letter { found = .Some(k) }
+                }
+                let .Some(k) = found else {
+                    unknown.push("unrecognized option `-$letter'\n")
+                    continue
+                }
+                let flag: view FlagInfo = known[k]
+                if flag.takes == Takes.Nothing {
+                    out.flags.push(Flag { name: flag.long.clone() })
+                    continue
+                }
+                let value = rest.clone()
+                rest = ""
+                if value == "" && flag.takes == Takes.Maybe { value = "always" }
+                if value == "" {
+                    if i >= arguments.len() {
+                        out.errors.push("option `-$letter' requires an argument ${flag.value}\n")
+                        break
+                    }
+                    value = arguments[i].clone()
+                    i += 1
+                }
+                out.flags.push(Flag { name: flag.long.clone(), value })
+            }
+        } else {
+            out.files.push(text)
+        }
+    }
+    out.errors.push(unknown)
+    out
+}
+
+priv fn first_character(text: str) -> str {
+    for c: u32 in text.chars() { return std.text.from_scalar(c) }
+    ""
+}
+
+priv fn long_flag(known: Vec<FlagInfo>, name: str, mut errors: str, mut unknown: str) -> Option<FlagInfo> {
+    let starting: Vec<u64> = []
+    for k in 0..known.len() {
+        if known[k].long == name { return .Some(known[k].clone()) }
+        if known[k].long.starts_with(name) { starting.push(k) }
+    }
+    if starting.len() == 1 { return .Some(known[starting[0]].clone()) }
+    if starting.is_empty() {
+        unknown.push("unrecognized option `--$name'\n")
+    } else {
+        let flags = [known[k].clone() for k in starting]
+        errors.push("option `--$name' is ambiguous; could be one of:\n${table(flags)}")
+    }
+    .None
+}

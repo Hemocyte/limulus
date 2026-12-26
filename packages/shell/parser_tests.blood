@@ -1,0 +1,715 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace shell
+
+test "prop_spacing1" { check_ok("spacing", "  \\\n # Comment") }
+
+test "prop_spacing2" { check_ok("spacing", "# We can continue lines with \\") }
+
+test "prop_spacing3" { check_warns("spacing", "   \\\n #  --verbose=true \\") }
+
+test "prop_allspacing" { check_ok("allspacing", "#foo") }
+
+test "prop_allspacing2" { check_ok("allspacing", " #foo\n # bar\n#baz\n") }
+
+test "prop_allspacing3" { check_ok("allspacing", "#foo\n#bar\n#baz\n") }
+
+test "prop_a1" { check_ok("readArithmeticContents", " n++ + ++c") }
+
+test "prop_a2" { check_ok("readArithmeticContents", "$$N*4-(3,2)") }
+
+test "prop_a3" { check_ok("readArithmeticContents", "n|=2<<1") }
+
+test "prop_a4" { check_ok("readArithmeticContents", "n &= 2 **3") }
+
+test "prop_a5" { check_ok("readArithmeticContents", "1 |= 4 && n >>= 4") }
+
+test "prop_a6" { check_ok("readArithmeticContents", " 1 | 2 ||3|4") }
+
+test "prop_a7" { check_ok("readArithmeticContents", "3*2**10") }
+
+test "prop_a8" { check_ok("readArithmeticContents", "3") }
+
+test "prop_a9" { check_ok("readArithmeticContents", "a^!-b") }
+
+test "prop_a10" { check_ok("readArithmeticContents", "! $$?") }
+
+test "prop_a11" { check_ok("readArithmeticContents", "10#08 * 16#f") }
+
+test "prop_a12" { check_ok("readArithmeticContents", "\"$$((3+2))\" + '37'") }
+
+test "prop_a13" { check_ok("readArithmeticContents", "foo[9*y+x]++") }
+
+test "prop_a14" { check_ok("readArithmeticContents", "1+`echo 2`") }
+
+test "prop_a15" { check_ok("readArithmeticContents", "foo[`echo foo | sed s/foo/4/g` * 3] + 4") }
+
+test "prop_a16" { check_ok("readArithmeticContents", "$$foo$$bar") }
+
+test "prop_a17" { check_ok("readArithmeticContents", "i<(0+(1+1))") }
+
+test "prop_a18" { check_ok("readArithmeticContents", "a?b:c") }
+
+test "prop_a19" { check_ok("readArithmeticContents", "\\\n3 +\\\n  2") }
+
+test "prop_a20" { check_ok("readArithmeticContents", "a ? b ? c : d : e") }
+
+test "prop_a21" { check_ok("readArithmeticContents", "a ? b : c ? d : e") }
+
+test "prop_a22" { check_ok("readArithmeticContents", "!!a") }
+
+test "prop_a23" { check_ok("readArithmeticContents", "~0") }
+
+test "prop_readCondition" { check_ok("readCondition", "[ \\( a = b \\) -a \\( c = d \\) ]") }
+
+test "prop_readCondition2" { check_ok("readCondition", "[[ (a = b) || (c = d) ]]") }
+
+test "prop_readCondition3" { check_ok("readCondition", "[[ $$c = [[:alpha:].~-] ]]") }
+
+test "prop_readCondition4" { check_ok("readCondition", "[[ $$c =~ *foo* ]]") }
+
+test "prop_readCondition5" { check_ok("readCondition", "[[ $$c =~ f( ]] )* ]]") }
+
+test "prop_readCondition5a" { check_ok("readCondition", "[[ $$c =~ a(b) ]]") }
+
+test "prop_readCondition5b" { check_ok("readCondition", "[[ $$c =~ f( ($$var ]]) )* ]]") }
+
+test "prop_readCondition6" { check_ok("readCondition", "[[ $$c =~ ^[yY]$$ ]]") }
+
+test "prop_readCondition7" { check_ok("readCondition", "[[ $${line} =~ ^[[:space:]]*# ]]") }
+
+test "prop_readCondition8" { check_ok("readCondition", "[[ $$l =~ ogg|flac ]]") }
+
+test "prop_readCondition9" { check_ok("readCondition", "[ foo -a -f bar ]") }
+
+test "prop_readCondition10" { check_ok("readCondition", "[[\na == b\n||\nc == d ]]") }
+
+test "prop_readCondition10a" { check_ok("readCondition", "[[\na == b  ||\nc == d ]]") }
+
+test "prop_readCondition10b" { check_ok("readCondition", "[[ a == b\n||\nc == d ]]") }
+
+test "prop_readCondition11" { check_ok("readCondition", "[[ a == b ||\n c == d ]]") }
+
+test "prop_readCondition12" { check_warns("readCondition", "[ a == b \n -o c == d ]") }
+
+test "prop_readCondition13" { check_ok("readCondition", "[[ foo =~ ^fo{1,3}$$ ]]") }
+
+test "prop_readCondition14" { check_ok("readCondition", "[ foo '>' bar ]") }
+
+test "prop_readCondition15" { check_ok("readCondition", "[ foo \">=\" bar ]") }
+
+test "prop_readCondition16" { check_ok("readCondition", "[ foo \\< bar ]") }
+
+test "prop_readCondition17" { check_ok("readCondition", "[[ $${file::1} = [-.\\|/\\\\] ]]") }
+
+test "prop_readCondition18" { check_ok("readCondition", "[ ]") }
+
+test "prop_readCondition19" { check_ok("readCondition", "[ '(' x \")\" ]") }
+
+test "prop_readCondition20" { check_ok("readCondition", "[[ echo_rc -eq 0 ]]") }
+
+test "prop_readCondition21" { check_ok("readCondition", "[[ $$1 =~ ^(a\\ b)$$ ]]") }
+
+test "prop_readCondition22" { check_ok("readCondition", "[[ $$1 =~ \\.a\\.(\\.b\\.)\\.c\\. ]]") }
+
+test "prop_readCondition23" { check_ok("readCondition", "[[ -v arr[$$var] ]]") }
+
+test "prop_readCondition25" { check_ok("readCondition", "[[ lex.yy.c -ot program.l ]]") }
+
+test "prop_readCondition26" { check_ok("readScript", "[[ foo ]]\\\n && bar") }
+
+test "prop_readCondition27" { check_not_ok("readConditionCommand", "[[ x ]] foo") }
+
+test "prop_readCondition28" { check_ok("readCondition", "[[ x = [\"$$1\"] ]]") }
+
+test "prop_readCondition29" { check_ok("readCondition", "[[ x = [*] ]]") }
+
+test "prop_readCondition30" { check_ok("readCondition", "[ \\! \\( -e foo -a -e bar \\) ]") }
+
+test "prop_readCondition31" { check_ok("readCondition", "[ '!' = $$x ]") }
+
+test "prop_readCondition32" { check_ok("readCondition", "[ \"!\" = $$x ]") }
+
+test "prop_readCondition33" { check_ok("readCondition", "[ \\! = $$x ]") }
+
+test "prop_readCondition34" { check_warns("readCondition", "[ !x = $$x ]") }
+
+test "prop_readCondition35" { check_warns("readCondition", "[ \\!x = $$x ]") }
+
+test "prop_readCondition36" { check_warns("readCondition", "[ '!'x = $$x ]") }
+
+test "prop_readCondition37" { check_ok("readCondition", "[ '!' x = $$x ]") }
+
+test "prop_readAnnotation1" { check_ok("readAnnotation", "# shellcheck disable=1234,5678\n") }
+
+test "prop_readAnnotation2" { check_ok("readAnnotation", "# shellcheck disable=SC1234 disable=SC5678\n") }
+
+test "prop_readAnnotation3" {
+    check_ok("readAnnotation", "# shellcheck disable=SC1234 source=/dev/null disable=SC5678\n")
+}
+
+test "prop_readAnnotation4" { check_warns("readAnnotation", "# shellcheck cats=dogs disable=SC1234\n") }
+
+test "prop_readAnnotation5" { check_ok("readAnnotation", "# shellcheck disable=SC2002 # All cats are precious\n") }
+
+test "prop_readAnnotation6" { check_ok("readAnnotation", "# shellcheck disable=SC1234 # shellcheck foo=bar\n") }
+
+test "prop_readAnnotation7" { check_ok("readAnnotation", "# shellcheck disable=SC1000,SC2000-SC3000,SC1001\n") }
+
+test "prop_readAnnotation8" { check_ok("readAnnotation", "# shellcheck disable=all\n") }
+
+test "prop_readAnnotation9" { check_ok("readAnnotation", "# shellcheck source='foo bar' source-path=\"baz etc\"\n") }
+
+test "prop_readAnnotation10" {
+    check_ok("readAnnotation", "# shellcheck disable='SC1234,SC2345' enable=\"foo\" shell='bash'\n")
+}
+
+test "prop_readAnnotation11" { check_ok("readAnnotationWithoutPrefix False", "external-sources='true'") }
+
+test "prop_readAnnotation12" { check_ok("readAnnotation", "# shellcheck disable=2034-2036\n") }
+
+test "prop_readAnnotation13" { check_ok("readAnnotation", "# shellcheck disable=all,SC2034\n") }
+
+test "prop_readAnnotation14" { check_refused("readAnnotation", "# shellcheck disable=foo\n") }
+
+test "prop_readAnnotation15" { check_refused("readAnnotation", "# shellcheck disable='foo'\n") }
+
+test "prop_readAnnotation16" { check_refused("readAnnotation", "# shellcheck disable=SC2034-x\n") }
+
+test "prop_readAnnotationBadDisableMessage" {
+    let message = syntax_error("readAnnotation", "# shellcheck disable=foo\n")
+    assert message.contains("Unknown disable value 'foo'")
+    assert !message.contains("Expected '=' after directive key")
+}
+
+test "prop_readAnyComment" { check_ok("readAnyComment", "# Comment") }
+
+test "prop_readNormalWord" { check_ok("readNormalWord", "'foo'\"bar\"{1..3}baz$$(lol)") }
+
+test "prop_readNormalWord2" { check_ok("readNormalWord", "foo**(foo)!!!(@@(bar))") }
+
+test "prop_readNormalWord3" { check_ok("readNormalWord", "foo#") }
+
+test "prop_readNormalWord4" { check_ok("readNormalWord", "$$\"foo\"$$'foo\nbar'") }
+
+test "prop_readNormalWord5" { check_warns("readNormalWord", "$${foo}}") }
+
+test "prop_readNormalWord6" { check_ok("readNormalWord", "foo/{}") }
+
+test "prop_readNormalWord7" { check_ok("readNormalWord", "foo\\\nbar") }
+
+test "prop_readNormalWord8" { check_warns("readSubshell", "(foo\\ \nbar)") }
+
+test "prop_readNormalWord9" { check_ok("readSubshell", "(foo\\ ;\nbar)") }
+
+test "prop_readNormalWord10" { check_warns("readNormalWord", "“hello”") }
+
+test "prop_readNormalWord11" { check_warns("readNormalWord", "‘hello’") }
+
+test "prop_readNormalWord12" { check_warns("readNormalWord", "hello‘") }
+
+test "prop_readProcSub1" { check_ok("readProcSub", "<(echo test | wc -l)") }
+
+test "prop_readProcSub2" { check_ok("readProcSub", "<(  if true; then true; fi )") }
+
+test "prop_readProcSub3" { check_ok("readProcSub", "<( # nothing here \n)") }
+
+test "prop_readSingleQuoted" { check_ok("readSingleQuoted", "'foo bar'") }
+
+test "prop_readSingleQuoted2" { check_warns("readSingleQuoted", "'foo bar\\'") }
+
+test "prop_readSingleQuoted4" { check_warns("readNormalWord", "'it's") }
+
+test "prop_readSingleQuoted5" { check_warns("readSimpleCommand", "foo='bar\ncow 'arg") }
+
+test "prop_readSingleQuoted6" { check_ok("readSimpleCommand", "foo='bar cow 'arg") }
+
+test "prop_readSingleQuoted7" { check_ok("readSingleQuoted", "'foo“bar'") }
+
+test "prop_readSingleQuoted8" { check_warns("readSingleQuoted", "'foo‘bar'") }
+
+test "prop_readBackTicked" { check_ok("readBackTicked False", "`ls *.mp3`") }
+
+test "prop_readBackTicked2" { check_ok("readBackTicked False", "`grep \"\\\"\"`") }
+
+test "prop_readBackTicked3" { check_warns("readBackTicked False", "´grep \"\\\"\"´") }
+
+test "prop_readBackTicked4" { check_ok("readSimpleCommand", "`echo foo\necho bar`") }
+
+test "prop_readBackTicked5" { check_ok("readSimpleCommand", "echo `foo`bar") }
+
+test "prop_readBackTicked6" { check_warns("readSimpleCommand", "echo `foo\necho `bar") }
+
+test "prop_readBackTicked7" { check_ok("readSimpleCommand", "`#inline comment`") }
+
+test "prop_readBackTicked8" { check_ok("readSimpleCommand", "echo `#comment` \\\nbar baz") }
+
+test "prop_readDoubleQuoted" { check_ok("readDoubleQuoted", "\"Hello $$FOO\"") }
+
+test "prop_readDoubleQuoted2" { check_ok("readDoubleQuoted", "\"$$'\"") }
+
+test "prop_readDoubleQuoted3" { check_ok("readDoubleQuoted", "\"‘hello’\"") }
+
+test "prop_readDoubleQuoted4" { check_warns("readSimpleCommand", "\"foo\nbar\"foo") }
+
+test "prop_readDoubleQuoted5" { check_ok("readSimpleCommand", "lol \"foo\nbar\" etc") }
+
+test "prop_readDoubleQuoted6" { check_ok("readSimpleCommand", "echo \"$${ ls; }\"") }
+
+test "prop_readDoubleQuoted7" { check_ok("readSimpleCommand", "echo \"$${ ls;}bar\"") }
+
+test "prop_readDoubleQuoted8" { check_warns("readDoubleQuoted", "\"“hello”\"") }
+
+test "prop_readDoubleQuoted10" { check_ok("readDoubleQuoted", "\"foo\\\\n\"") }
+
+test "prop_readGlob1" { check_ok("readGlob", "*") }
+
+test "prop_readGlob2" { check_ok("readGlob", "[^0-9]") }
+
+test "prop_readGlob3" { check_ok("readGlob", "[a[:alpha:]]") }
+
+test "prop_readGlob4" { check_ok("readGlob", "[[:alnum:]]") }
+
+test "prop_readGlob5" { check_ok("readGlob", "[^[:alpha:]1-9]") }
+
+test "prop_readGlob6" { check_ok("readGlob", "[\\|]") }
+
+test "prop_readGlob7" { check_ok("readGlob", "[^[]") }
+
+test "prop_readGlob8" { check_ok("readGlob", "[*?]") }
+
+test "prop_readGlob9" { check_ok("readGlob", "[!]^]") }
+
+test "prop_readGlob10" { check_ok("readGlob", "[]]") }
+
+test "prop_readExtglob1" { check_ok("readExtglob", "!(*.mp3)") }
+
+test "prop_readExtglob2" { check_ok("readExtglob", "!(*.mp3|*.wmv)") }
+
+test "prop_readExtglob4" { check_ok("readExtglob", "+(foo \\) bar)") }
+
+test "prop_readExtglob5" { check_ok("readExtglob", "+(!(foo *(bar)))") }
+
+test "prop_readExtglob6" { check_ok("readExtglob", "*(((||))|())") }
+
+test "prop_readExtglob7" { check_ok("readExtglob", "*(<>)") }
+
+test "prop_readExtglob8" { check_ok("readExtglob", "@(|*())") }
+
+test "prop_readBraced" { check_ok("readBraced", "{1..4}") }
+
+test "prop_readBraced2" { check_ok("readBraced", "{foo,bar,\"baz lol\"}") }
+
+test "prop_readBraced3" { check_ok("readBraced", "{1,\\},2}") }
+
+test "prop_readBraced4" { check_ok("readBraced", "{1,{2,3}}") }
+
+test "prop_readBraced5" { check_ok("readBraced", "{JP{,E}G,jp{,e}g}") }
+
+test "prop_readBraced6" { check_ok("readBraced", "{foo,bar,$$(($${var}))}") }
+
+test "prop_readBraced7" { check_refused("readBraced", "{}") }
+
+test "prop_readBraced8" { check_refused("readBraced", "{foo}") }
+
+test "prop_readDollarExpression1" { check_ok("readDollarExpression", "$$(((1) && 3))") }
+
+test "prop_readDollarExpression2" { check_warns("readDollarExpression", "$$(((1)) && 3)") }
+
+test "prop_readDollarExpression3" { check_warns("readDollarExpression", "$$((\"$$@\" &); foo;)") }
+
+test "prop_readDollarSingleQuote" { check_ok("readDollarSingleQuote", "$$'foo\\'lol'") }
+
+test "prop_readDollarDoubleQuote" { check_ok("readDollarDoubleQuote", "$$\"hello\"") }
+
+test "prop_readDollarArithmetic" { check_ok("readDollarArithmetic", "$$(( 3 * 4 +5))") }
+
+test "prop_readDollarArithmetic2" { check_ok("readDollarArithmetic", "$$(((3*4)+(1*2+(3-1))))") }
+
+test "prop_readArithmeticExpression" { check_ok("readArithmeticExpression", "((a?b:c))") }
+
+test "prop_readDollarBraceCommandExpansion1" { check_ok("readDollarBraceCommandExpansion", "$${ ls; }") }
+
+test "prop_readDollarBraceCommandExpansion2" { check_ok("readDollarBraceCommandExpansion", "$${\nls\n}") }
+
+test "prop_readDollarBraceCommandExpansion3" { check_ok("readDollarBraceCommandExpansion", "$${|  REPLY=42; }") }
+
+test "prop_readDollarBraced1" { check_ok("readDollarBraced", "$${foo//bar/baz}") }
+
+test "prop_readDollarBraced2" { check_ok("readDollarBraced", "$${foo/'{cow}'}") }
+
+test "prop_readDollarBraced3" { check_ok("readDollarBraced", "$${foo%%$$(echo cow\\})}") }
+
+test "prop_readDollarBraced4" { check_ok("readDollarBraced", "$${foo#\\}}") }
+
+test "prop_readDollarExpansion1" { check_ok("readDollarExpansion", "$$(echo foo; ls\n)") }
+
+test "prop_readDollarExpansion2" { check_ok("readDollarExpansion", "$$(  )") }
+
+test "prop_readDollarExpansion3" { check_ok("readDollarExpansion", "$$( command \n#comment \n)") }
+
+test "prop_readDollarVariable" { check_ok("readDollarVariable", "$$@") }
+
+test "prop_readDollarVariable2" { check_ok("readDollarVariable +1", "$$?!") }
+
+test "prop_readDollarVariable3" { check_warns("readDollarVariable +1", "$$10") }
+
+test "prop_readDollarVariable4" { check_warns("readDollarVariable +3", "$$arr[@]") }
+
+test "prop_readDollarVariable5" { check_warns("readDollarVariable +2", "$$arr[f") }
+
+test "prop_readDollarLonely1" { check_warns("readNormalWord", "\"$$\"var") }
+
+test "prop_readDollarLonely2" { check_warns("readNormalWord", "\"$$\"\"var\"") }
+
+test "prop_readDollarLonely3" { check_ok("readNormalWord", "\"$$\"$$var") }
+
+test "prop_readDollarLonely4" { check_ok("readNormalWord", "\"$$\"*") }
+
+test "prop_readDollarLonely5" { check_ok("readNormalWord", "$$\"str\"") }
+
+test "prop_readHereDoc" { check_ok("readScript", "cat << foo\nlol\ncow\nfoo") }
+
+test "prop_readHereDoc2" { check_refused("readScript", "cat <<- EOF\n  cow\n  EOF") }
+
+test "prop_readHereDoc3" { check_ok("readScript", "cat << foo\n$$\"\nfoo") }
+
+test "prop_readHereDoc4" { check_refused("readScript", "cat << foo\n`\nfoo") }
+
+test "prop_readHereDoc5" { check_ok("readScript", "cat <<- !foo\nbar\n!foo") }
+
+test "prop_readHereDoc6" { check_ok("readScript", "cat << foo\\ bar\ncow\nfoo bar") }
+
+test "prop_readHereDoc7" { check_ok("readScript", "cat << foo\n\\$$(f ())\nfoo") }
+
+test "prop_readHereDoc8" { check_ok("readScript", "cat <<foo>>bar\netc\nfoo") }
+
+test "prop_readHereDoc9" { check_ok("readScript", "if true; then cat << foo; fi\nbar\nfoo\n") }
+
+test "prop_readHereDoc10" { check_ok("readScript", "if true; then cat << foo << bar; fi\nfoo\nbar\n") }
+
+test "prop_readHereDoc11" { check_ok("readScript", "cat << foo $$(\nfoo\n)lol\nfoo\n") }
+
+test "prop_readHereDoc12" { check_ok("readScript", "cat << foo|cat\nbar\nfoo") }
+
+test "prop_readHereDoc13" { check_ok("readScript", "cat <<'#!'\nHello World\n#!\necho Done") }
+
+test "prop_readHereDoc14" { check_warns("readScript", "cat << foo\nbar\nfoo \n") }
+
+test "prop_readHereDoc15" { check_warns("readScript", "cat <<foo\nbar\nfoo bar\nfoo") }
+
+test "prop_readHereDoc16" { check_ok("readScript", "cat <<- ' foo'\nbar\n foo\n") }
+
+test "prop_readHereDoc17" { check_warns("readScript", "cat <<- ' foo'\nbar\n  foo\n foo\n") }
+
+test "prop_readHereDoc18" { check_ok("readScript", "cat <<'\"foo'\nbar\n\"foo\n") }
+
+test "prop_readHereDoc20" { check_warns("readScript", "cat << foo\n  foo\n()\nfoo\n") }
+
+test "prop_readHereDoc21" { check_ok("readScript", "# shellcheck disable=SC1039\ncat << foo\n  foo\n()\nfoo\n") }
+
+test "prop_readHereDoc22" { check_warns("readScript", "cat << foo\r\ncow\r\nfoo\r\n") }
+
+test "prop_readHereDoc23" { check_refused("readScript", "cat << foo \r\ncow\r\nfoo\r\n") }
+
+test "prop_readIoFile" { check_ok("readIoFile", ">> \"$$(date +%YYmmDD)\"") }
+
+test "prop_readIoRedirect" { check_ok("readIoRedirect", "3>&2") }
+
+test "prop_readIoRedirect2" { check_ok("readIoRedirect", "2> lol") }
+
+test "prop_readIoRedirect3" { check_ok("readIoRedirect", "4>&-") }
+
+test "prop_readIoRedirect4" { check_ok("readIoRedirect", "&> lol") }
+
+test "prop_readIoRedirect5" { check_ok("readIoRedirect", "{foo}>&2") }
+
+test "prop_readIoRedirect6" { check_ok("readIoRedirect", "{foo}<&-") }
+
+test "prop_readIoRedirect7" { check_ok("readIoRedirect", "{foo}>&1-") }
+
+test "prop_readHereString" { check_ok("readHereString", "<<< \"Hello $$world\"") }
+
+test "prop_readNewlineList1" { check_ok("readScript", "&> /dev/null echo foo") }
+
+test "prop_readSeparator1" { check_warns("readScript", "a &; b") }
+
+test "prop_readSeparator2" { check_ok("readScript", "a & b") }
+
+test "prop_readSeparator3" { check_warns("readScript", "a &amp; b") }
+
+test "prop_readSeparator4" { check_warns("readScript", "a &gt; file; b") }
+
+test "prop_readSeparator5" { check_warns("readScript", "curl https://example.com/?foo=moo&bar=cow") }
+
+test "prop_readSimpleCommand" { check_ok("readSimpleCommand", "echo test > file") }
+
+test "prop_readSimpleCommand2" { check_ok("readSimpleCommand", "cmd &> file") }
+
+test "prop_readSimpleCommand3" { check_ok("readSimpleCommand", "export foo=(bar baz)") }
+
+test "prop_readSimpleCommand4" { check_ok("readSimpleCommand", "typeset -a foo=(lol)") }
+
+test "prop_readSimpleCommand5" { check_ok("readSimpleCommand", "time if true; then echo foo; fi") }
+
+test "prop_readSimpleCommand6" { check_ok("readSimpleCommand", "time -p ( ls -l; )") }
+
+test "prop_readSimpleCommand7" { check_ok("readSimpleCommand", "\\ls") }
+
+test "prop_readSimpleCommand7b" { check_ok("readSimpleCommand", "\\:") }
+
+test "prop_readSimpleCommand8" { check_warns("readSimpleCommand", "// Lol") }
+
+test "prop_readSimpleCommand9" { check_warns("readSimpleCommand", "/* Lolbert */") }
+
+test "prop_readSimpleCommand10" { check_warns("readSimpleCommand", "/**** Lolbert */") }
+
+test "prop_readSimpleCommand11" { check_ok("readSimpleCommand", "/\\* foo") }
+
+test "prop_readSimpleCommand12" { check_warns("readSimpleCommand", "elsif foo") }
+
+test "prop_readSimpleCommand13" { check_warns("readSimpleCommand", "ElseIf foo") }
+
+test "prop_readSimpleCommand14" { check_warns("readSimpleCommand", "elseif[$$i==2]") }
+
+test "prop_readSimpleCommand15" { check_warns("readSimpleCommand", "trap 'foo\"bar' INT") }
+
+test "prop_readSimpleCommand16" { check_ok("readSimpleCommand", "builtin export foo=(bar baz)") }
+
+test "prop_readSimpleCommand17" { check_ok("readSimpleCommand", "builtin declare -a foo=(bar baz)") }
+
+test "prop_readSimpleCommand18" { check_refused("readSimpleCommand", "builtin echo foo=(bar baz)") }
+
+test "prop_readSimpleCommand19" { check_refused("readSimpleCommand", "echo export foo=(bar baz)") }
+
+test "prop_readPipeline" { check_ok("readPipeline", "! cat /etc/issue | grep -i ubuntu") }
+
+test "prop_readPipeline2" { check_warns("readPipeline", "!cat /etc/issue | grep -i ubuntu") }
+
+test "prop_readPipeline3" { check_ok("readPipeline", "for f; do :; done|cat") }
+
+test "prop_readPipeline4" { check_ok("readPipeline", "! ! true") }
+
+test "prop_readPipeline5" { check_ok("readPipeline", "true | ! true") }
+
+test "prop_readAndOr" { check_ok("readAndOr", "grep -i lol foo || exit 1") }
+
+test "prop_readAndOr1" { check_ok("readAndOr", "# shellcheck disable=1\nfoo") }
+
+test "prop_readAndOr2" { check_ok("readAndOr", "# shellcheck disable=1\n# lol\n# shellcheck disable=3\nfoo") }
+
+test "prop_readTerm" { check_ok("readTerm", "time ( foo; bar; )") }
+
+test "prop_readKshCoprocessAndOr" {
+    let tree = script_tree("#!/bin/ksh\ntrue && echo data |& read -r -p record")
+    let tops = tree.walk().filter { id => tree.kind(id) is .KshCoprocess { .. } }
+    assert tops.len() == 1
+    assert tree.kind(tops[0]) is .KshCoprocess { command } && tree.kind(command) is .AndIf { .. }
+}
+
+test "prop_readKshCoprocessBeforeClosingDelimiter" { check_ok("readScript", "#!/bin/ksh\n{ true|& }") }
+
+test "prop_readIfClause" {
+    check_ok("readIfClause", "if false; then foo; elif true; then stuff; more stuff; else cows; fi")
+}
+
+test "prop_readIfClause2" { check_warns("readIfClause", "if false; then; echo oo; fi") }
+
+test "prop_readIfClause3" { check_warns("readIfClause", "if false; then true; else; echo lol; fi") }
+
+test "prop_readIfClause4" {
+    check_warns("readIfClause", "if false; then true; else if true; then echo lol; fi; fi")
+}
+
+test "prop_readIfClause5" { check_ok("readIfClause", "if false; then true; else\nif true; then echo lol; fi; fi") }
+
+test "prop_readIfClause6" { check_warns("readIfClause", "if true\nthen\nDo the thing\nfi") }
+
+test "prop_readSubshell" { check_ok("readSubshell", "( cd /foo; tar cf stuff.tar * )") }
+
+test "prop_readBraceGroup" { check_ok("readBraceGroup", "{ a; b | c | d; e; }") }
+
+test "prop_readBraceGroup2" { check_warns("readBraceGroup", "{foo;}") }
+
+test "prop_readBraceGroup3" { check_ok("readBraceGroup", "{(foo)}") }
+
+test "prop_readBatsTest1" { check_ok("readBatsTest", "@test 'can parse' {\n  true\n}") }
+
+test "prop_readBatsTest2" { check_ok("readBatsTest", "@test random text !(@*$$Y&! {\n  true\n}") }
+
+test "prop_readBatsTest3" { check_ok("readBatsTest", "@test foo { bar { baz {\n  true\n}") }
+
+test "prop_readBatsTest4" { check_refused("readBatsTest", "@test foo \n{\n true\n}") }
+
+test "prop_readWhileClause" { check_ok("readWhileClause", "while [[ -e foo ]]; do sleep 1; done") }
+
+test "prop_readUntilClause" { check_ok("readUntilClause", "until kill -0 $$PID; do sleep 1; done") }
+
+test "prop_readForClause" { check_ok("readForClause", "for f in *; do rm \"$$f\"; done") }
+
+test "prop_readForClause1" { check_ok("readForClause", "for f in *; { rm \"$$f\"; }") }
+
+test "prop_readForClause3" { check_ok("readForClause", "for f; do foo; done") }
+
+test "prop_readForClause4" { check_ok("readForClause", "for((i=0; i<10; i++)); do echo $$i; done") }
+
+test "prop_readForClause5" { check_ok("readForClause", "for ((i=0;i<10 && n>x;i++,--n))\ndo \necho $$i\ndone") }
+
+test "prop_readForClause6" { check_ok("readForClause", "for ((;;))\ndo echo $$i\ndone") }
+
+test "prop_readForClause7" { check_ok("readForClause", "for ((;;)) do echo $$i\ndone") }
+
+test "prop_readForClause8" { check_ok("readForClause", "for ((;;)) ; do echo $$i\ndone") }
+
+test "prop_readForClause9" { check_ok("readForClause", "for i do true; done") }
+
+test "prop_readForClause10" { check_ok("readForClause", "for ((;;)) { true; }") }
+
+test "prop_readForClause12" { check_warns("readForClause", "for $$a in *; do echo \"$$a\"; done") }
+
+test "prop_readForClause13" { check_ok("readForClause", "for foo\nin\\\n  bar\\\n  baz\ndo true; done") }
+
+test "prop_readSelectClause1" { check_ok("readSelectClause", "select foo in *; do echo $$foo; done") }
+
+test "prop_readSelectClause2" { check_ok("readSelectClause", "select foo; do echo $$foo; done") }
+
+test "prop_readCaseClause" { check_ok("readCaseClause", "case foo in a ) lol; cow;; b|d) fooo; esac") }
+
+test "prop_readCaseClause2" { check_ok("readCaseClause", "case foo\n in * ) echo bar;; esac") }
+
+test "prop_readCaseClause3" { check_ok("readCaseClause", "case foo\n in * ) echo bar & ;; esac") }
+
+test "prop_readCaseClause4" { check_ok("readCaseClause", "case foo\n in *) echo bar ;& bar) foo; esac") }
+
+test "prop_readCaseClause5" { check_ok("readCaseClause", "case foo\n in *) echo bar;;& foo) baz;; esac") }
+
+test "prop_readCaseClause6" { check_ok("readCaseClause", "case foo\n in if) :;; done) :;; esac") }
+
+test "prop_readFunctionDefinition" { check_ok("readFunctionDefinition", "foo() { command foo --lol \"$$@\"; }") }
+
+test "prop_readFunctionDefinition1" { check_ok("readFunctionDefinition", "foo   (){ command foo --lol \"$$@\"; }") }
+
+test "prop_readFunctionDefinition4" { check_warns("readFunctionDefinition", "foo(a, b) { true; }") }
+
+test "prop_readFunctionDefinition5" { check_ok("readFunctionDefinition", ":(){ :|:;}") }
+
+test "prop_readFunctionDefinition6" { check_ok("readFunctionDefinition", "?(){ foo; }") }
+
+test "prop_readFunctionDefinition7" { check_ok("readFunctionDefinition", "..(){ cd ..; }") }
+
+test "prop_readFunctionDefinition8" { check_ok("readFunctionDefinition", "foo() (ls)") }
+
+test "prop_readFunctionDefinition9" { check_ok("readFunctionDefinition", "function foo { true; }") }
+
+test "prop_readFunctionDefinition10" { check_ok("readFunctionDefinition", "function foo () { true; }") }
+
+test "prop_readFunctionDefinition11" { check_warns("readFunctionDefinition", "function foo{\ntrue\n}") }
+
+test "prop_readFunctionDefinition12" { check_ok("readFunctionDefinition", "function []!() { true; }") }
+
+test "prop_readFunctionDefinition13" { check_ok("readFunctionDefinition", "@require(){ true; }") }
+
+test "prop_readFunctionDefinition14" { check_ok("readFunctionDefinition", "foo#bar(){ :; }") }
+
+test "prop_readFunctionDefinition15" { check_refused("readFunctionDefinition", "#bar(){ :; }") }
+
+test "prop_readCoProc1" { check_ok("readCoProc", "coproc foo { echo bar; }") }
+
+test "prop_readCoProc2" { check_ok("readCoProc", "coproc { echo bar; }") }
+
+test "prop_readCoProc3" { check_ok("readCoProc", "coproc echo bar") }
+
+test "prop_readCoProc4" { check_ok("readCoProc", "coproc a=b echo bar") }
+
+test "prop_readCoProc5" { check_ok("readCoProc", "coproc 'foo' { echo bar; }") }
+
+test "prop_readCoProc6" { check_ok("readCoProc", "coproc \"foo$$$$\" { echo bar; }") }
+
+test "prop_readCoProc7" { check_ok("readCoProc", "coproc 'foo' ( echo bar )") }
+
+test "prop_readCoProc8" { check_ok("readCoProc", "coproc \"foo$$$$\" while true; do true; done") }
+
+test "prop_readConditionCommand" { check_ok("readConditionCommand", "[[ x ]] > foo 2>&1") }
+
+test "prop_readCompoundCommand" { check_ok("readCompoundCommand", "{ echo foo; }>/dev/null") }
+
+test "prop_readAssignmentWord" { check_ok("readAssignmentWord", "a=42") }
+
+test "prop_readAssignmentWord2" { check_ok("readAssignmentWord", "b=(1 2 3)") }
+
+test "prop_readAssignmentWord5" { check_ok("readAssignmentWord", "b+=lol") }
+
+test "prop_readAssignmentWord7" { check_ok("readAssignmentWord", "a[3$$n'']=42") }
+
+test "prop_readAssignmentWord8" { check_ok("readAssignmentWord", "a[4''$$(cat foo)]=42") }
+
+test "prop_readAssignmentWord9" { check_ok("readAssignmentWord", "IFS= ") }
+
+test "prop_readAssignmentWord9a" { check_ok("readAssignmentWord", "foo=") }
+
+test "prop_readAssignmentWord9b" { check_ok("readAssignmentWord", "foo=  ") }
+
+test "prop_readAssignmentWord9c" { check_ok("readAssignmentWord", "foo=  #bar") }
+
+test "prop_readAssignmentWord11" { check_ok("readAssignmentWord", "foo=([a]=b [c] [d]= [e f )") }
+
+test "prop_readAssignmentWord12" { check_ok("readAssignmentWord", "a[b <<= 3 + c]='thing'") }
+
+test "prop_readAssignmentWord13" { check_ok("readAssignmentWord", "var=( (1 2) (3 4) )") }
+
+test "prop_readAssignmentWord14" { check_ok("readAssignmentWord", "var=( 1 [2]=(3 4) )") }
+
+test "prop_readAssignmentWord15" { check_ok("readAssignmentWord", "var=(1 [2]=(3 4))") }
+
+test "prop_readShebang1" { check_ok("readShebang", "#!/bin/sh\n") }
+
+test "prop_readShebang2" { check_warns("readShebang", "!# /bin/sh\n") }
+
+test "prop_readShebang3" { check_refused("readShebang", "#shellcheck shell=/bin/sh\n") }
+
+test "prop_readShebang4" { check_warns("readShebang", "! /bin/sh") }
+
+test "prop_readShebang5" { check_warns("readShebang", "\n#!/bin/sh") }
+
+test "prop_readShebang6" { check_warns("readShebang", " # Copyright \n!#/bin/bash") }
+
+test "prop_readShebang7" { check_refused("readShebang", "# Copyright \nfoo\n#!/bin/bash") }
+
+test "prop_readShebang8" { check_warns("readShebang", "#  !/bin/bash\n") }
+
+test "prop_readShebang9" { check_refused("readShebang", "#  !   Grave\n") }
+
+test "prop_readShebang10" { check_warns("readShebang", "# Copyright\n# ! /bin/bash\n") }
+
+test "prop_readShebang11" { check_refused("readShebang", "# Some of the accent codes:\n#  !   Grave\n") }
+
+test "prop_readShebang12" {
+    check_warns("readShebang", "# Some of the accent codes:\n#  !   Grave\n#!/bin/bash\n")
+}
+
+test "prop_readConfigKVs1" { check_ok("readConfigKVs", "disable=1234") }
+
+test "prop_readConfigKVs2" { check_ok("readConfigKVs", "# Comment\ndisable=1234 # Comment\n") }
+
+test "prop_readConfigKVs3" { check_ok("readConfigKVs", "") }
+
+test "prop_readConfigKVs4" { check_ok("readConfigKVs", "\n\n\n\n\t \n") }
+
+test "prop_readConfigKVs5" {
+    check_ok("readConfigKVs", "# shellcheck accepts annotation-like comments in rc files\ndisable=1234")
+}
+
+test "prop_readScript1" { check_ok("readScript", "#!/bin/bash\necho hello world\n") }
+
+test "prop_readScript2" { check_warns("readScript", "#!/bin/bash\r\necho hello world\n") }
+
+test "prop_readScript3" { check_warns("readScript", "#!/bin/bash\necho hello\u{a0}world") }
+
+test "prop_readScript4" { check_warns("readScript", "#!/usr/bin/perl\nfoo=(") }
+
+test "prop_readScript5" { check_ok("readScript", "#!/bin/bash\n#This is an empty script\n\n") }
+
+test "prop_readScript6" { check_ok("readScript", "#!/usr/bin/env -S X=FOO bash\n#This is an empty script\n\n") }
+
+test "prop_readScript7" {
+    check_ok("readScript", "#!/bin/zsh\n# shellcheck disable=SC1071\nfor f (a b); echo $$f\n")
+}

@@ -1,0 +1,172 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkTr1" { check_finds("checkTr", "tr [a-f] [A-F]") }
+
+test "prop_checkTr2" { check_finds("checkTr", "tr 'a-z' 'A-Z'") }
+
+test "prop_checkTr2a" { check_finds("checkTr", "tr '[a-z]' '[A-Z]'") }
+
+test "prop_checkTr3" { check_finds_nothing("checkTr", "tr -d '[:lower:]'") }
+
+test "prop_checkTr3a" { check_finds_nothing("checkTr", "tr -d '[:upper:]'") }
+
+test "prop_checkTr3b" { check_finds_nothing("checkTr", "tr -d '|/_[:upper:]'") }
+
+test "prop_checkTr4" { check_finds_nothing("checkTr", "ls [a-z]") }
+
+test "prop_checkTr5" { check_finds("checkTr", "tr foo bar") }
+
+test "prop_checkTr6" { check_finds("checkTr", "tr 'hello' 'world'") }
+
+test "prop_checkTr8" { check_finds_nothing("checkTr", "tr aeiou _____") }
+
+test "prop_checkTr9" { check_finds_nothing("checkTr", "a-z n-za-m") }
+
+test "prop_checkTr10" { check_finds_nothing("checkTr", "tr --squeeze-repeats rl lr") }
+
+test "prop_checkTr11" { check_finds_nothing("checkTr", "tr abc '[d*]'") }
+
+test "prop_checkTr12" { check_finds_nothing("checkTr", "tr '[=e=]' 'e'") }
+
+test "prop_checkExpr" { check_finds("checkExpr", "foo=$$(expr 3 + 2)") }
+
+test "prop_checkExpr2" { check_finds("checkExpr", "foo=`echo \\`expr 3 + 2\\``") }
+
+test "prop_checkExpr3" { check_finds_nothing("checkExpr", "foo=$$(expr foo : regex)") }
+
+test "prop_checkExpr4" { check_finds_nothing("checkExpr", "foo=$$(expr foo \\< regex)") }
+
+test "prop_checkExpr5" { check_finds("checkExpr", "# shellcheck disable=SC2003\nexpr match foo bar") }
+
+test "prop_checkExpr6" { check_finds("checkExpr", "# shellcheck disable=SC2003\nexpr foo : fo*") }
+
+test "prop_checkExpr7" { check_finds("checkExpr", "# shellcheck disable=SC2003\nexpr 5 -3") }
+
+test "prop_checkExpr8" { check_finds_nothing("checkExpr", "# shellcheck disable=SC2003\nexpr \"$$@\"") }
+
+test "prop_checkExpr9" { check_finds_nothing("checkExpr", "# shellcheck disable=SC2003\nexpr 5 $$rest") }
+
+test "prop_checkExpr10" { check_finds("checkExpr", "# shellcheck disable=SC2003\nexpr length \"$$var\"") }
+
+test "prop_checkExpr11" { check_finds("checkExpr", "# shellcheck disable=SC2003\nexpr foo > bar") }
+
+test "prop_checkExpr12" { check_finds("checkExpr", "# shellcheck disable=SC2003\nexpr 1 | 2") }
+
+test "prop_checkExpr13" { check_finds("checkExpr", "# shellcheck disable=SC2003\nexpr 1 * 2") }
+
+test "prop_checkExpr14" { check_finds("checkExpr", "# shellcheck disable=SC2003\nexpr \"$$x\" >=  \"$$y\"") }
+
+test "prop_checkGrepRe1" { check_finds("checkGrepRe", "cat foo | grep *.mp3") }
+
+test "prop_checkGrepRe2" { check_finds("checkGrepRe", "grep -Ev cow*test *.mp3") }
+
+test "prop_checkGrepRe3" { check_finds("checkGrepRe", "grep --regex=*.mp3 file") }
+
+test "prop_checkGrepRe4" { check_finds_nothing("checkGrepRe", "grep foo *.mp3") }
+
+test "prop_checkGrepRe5" { check_finds_nothing("checkGrepRe", "grep-v  --regex=moo *") }
+
+test "prop_checkGrepRe6" { check_finds_nothing("checkGrepRe", "grep foo \\*.mp3") }
+
+test "prop_checkGrepRe7" { check_finds("checkGrepRe", "grep *foo* file") }
+
+test "prop_checkGrepRe8" { check_finds("checkGrepRe", "ls | grep foo*.jpg") }
+
+test "prop_checkGrepRe9" { check_finds_nothing("checkGrepRe", "grep '[0-9]*' file") }
+
+test "prop_checkGrepRe10" { check_finds_nothing("checkGrepRe", "grep '^aa*' file") }
+
+test "prop_checkGrepRe11" { check_finds_nothing("checkGrepRe", "grep --include=*.png foo") }
+
+test "prop_checkGrepRe12" { check_finds_nothing("checkGrepRe", "grep -F 'Foo*' file") }
+
+test "prop_checkGrepRe13" { check_finds_nothing("checkGrepRe", "grep -- -foo bar*") }
+
+test "prop_checkGrepRe14" { check_finds_nothing("checkGrepRe", "grep -e -foo bar*") }
+
+test "prop_checkGrepRe15" { check_finds_nothing("checkGrepRe", "grep --regex -foo bar*") }
+
+test "prop_checkGrepRe16" { check_finds_nothing("checkGrepRe", "grep --include 'Foo*' file") }
+
+test "prop_checkGrepRe17" { check_finds_nothing("checkGrepRe", "grep --exclude 'Foo*' file") }
+
+test "prop_checkGrepRe18" { check_finds_nothing("checkGrepRe", "grep --exclude-dir 'Foo*' file") }
+
+test "prop_checkGrepRe19" { check_finds("checkGrepRe", "grep -- 'Foo*' file") }
+
+test "prop_checkGrepRe20" { check_finds_nothing("checkGrepRe", "grep --fixed-strings 'Foo*' file") }
+
+test "prop_checkGrepRe21" { check_finds_nothing("checkGrepRe", "grep -o 'x*' file") }
+
+test "prop_checkGrepRe22" { check_finds_nothing("checkGrepRe", "grep --only-matching 'x*' file") }
+
+test "prop_checkGrepRe23" { check_finds_nothing("checkGrepRe", "grep '.*' file") }
+
+test "prop_checkGrepSendsPipefail1" { check_finds("checkGrepSendsPipefail", "set -o pipefail; cat file | grep -q pattern") }
+
+test "prop_checkGrepSendsPipefail2" {
+    check_finds("checkGrepSendsPipefail", "set -o pipefail; cat file | grep --quiet pattern")
+}
+
+test "prop_checkGrepSendsPipefail3" { check_finds("checkGrepSendsPipefail", "set -o pipefail; cat file | grep -iq pattern") }
+
+test "prop_checkGrepSendsPipefail4" {
+    check_finds("checkGrepSendsPipefail", "set -o pipefail; cmd1 | cmd2 | grep -q pattern")
+}
+
+test "prop_checkGrepSendsPipefail5" { check_finds("checkGrepSendsPipefail", "set -euo pipefail; cmd | grep -q foo") }
+
+test "prop_checkGrepSendsPipefail6" {
+    check_finds("checkGrepSendsPipefail", "set -o pipefail; if cmd | grep -m 2 foo | cmd2; then true; fi")
+}
+
+test "prop_checkGrepSendsPipefail7" { check_finds("checkGrepSendsPipefail", "set -e -o pipefail; cmd | grep -L foo | cmd2") }
+
+test "prop_checkGrepSendsPipefailN1" { check_finds_nothing("checkGrepSendsPipefail", "cat file | grep -q pattern") }
+
+test "prop_checkGrepSendsPipefailN2" {
+    check_finds_nothing("checkGrepSendsPipefail", "set -o pipefail; grep -q pattern file")
+}
+
+test "prop_checkGrepSendsPipefailN3" {
+    check_finds_nothing("checkGrepSendsPipefail", "set -o pipefail; cat file | grep pattern")
+}
+
+test "prop_checkGrepSendsPipefailN4" {
+    check_finds_nothing("checkGrepSendsPipefail", "set -o pipefail; grep -q pattern | cat")
+}
+
+test "prop_checkGrepSendsPipefailN5" { check_finds_nothing("checkGrepSendsPipefail", "grep -q pattern file") }
+
+test "prop_checkGrepSendsPipefailN6" {
+    check_finds_nothing("checkGrepSendsPipefail", "set -o pipefail; cmd1 | bash -c 'grep -q pattern file'")
+}
+
+test "prop_checkGrepSendsPipefailN7" { check_finds_nothing("checkGrepSendsPipefail", "set -o pipefail; cmd1 | grep -e -q") }
+
+test "prop_checkGrepSendsPipefailN8" {
+    check_finds_nothing("checkGrepSendsPipefail", "set -o pipefail; cmd1 | grep -eq pattern")
+}
+
+test "prop_checkGrepSendsPipefailN9" {
+    check_finds_nothing("checkGrepSendsPipefail", "set -o pipefail; cmd1 | grep --regexp -q")
+}
+
+test "prop_checkGrepSendsPipefailN10" { check_finds_nothing("checkGrepSendsPipefail", "set -o pipefail; cmd1 | grep -- -q") }
+
+test "prop_checkGrepSendsPipefailN11" {
+    check_finds_nothing("checkGrepSendsPipefail", "set -o pipefail; cmd | grep -m 2 foo | cmd2")
+}
+
+test "prop_checkEgrepSendsPipefail1" {
+    check_finds("checkEgrepSendsPipefail", "set -o pipefail; cat file | egrep -q pattern")
+}
+
+test "prop_checkFgrepSendsPipefail1" {
+    check_finds("checkFgrepSendsPipefail", "set -o pipefail; cat file | fgrep -q pattern")
+}
+
+test "prop_checkDeprecatedEgrep" { check_finds("checkDeprecatedEgrep", "egrep '.+'") }
+
+test "prop_checkDeprecatedFgrep" { check_finds("checkDeprecatedFgrep", "fgrep '*' files") }

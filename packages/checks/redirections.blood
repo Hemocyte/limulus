@@ -1,0 +1,296 @@
+/// Redirections.
+namespace checks
+
+pub fn check_stderr_redirect(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Redirected { redirections, .. } = s.kind(id) else { return }
+    if redirections.len() != 2 { return }
+    let .Redirection { fd, target } = s.kind(redirections[0]) else { return }
+    if fd != "2" { return }
+    if !(s.kind(target) is .DescriptorRedirect { op, target: to, .. } && op == ">&" && to == "1") { return }
+    let .Redirection { target: second, .. } = s.kind(redirections[1]) else { return }
+    if !(s.kind(second) is .FileRedirect { op, .. } && (op == ">" || op == ">>")) { return }
+    for p in s.path(id) {
+        let captured = match s.kind(p) {
+            .Pipeline { commands, .. } => commands.len() > 1 && !s.is_parent_of(commands[commands.len() - 1], id)
+            .ProcessSubstitution { .. } | .CommandSubstitution(_) | .Backticks(_) => true
+            _ => false
+        }
+        if captured { return }
+    }
+    out.warn(redirections[0], 2069, "To redirect stdout+stderr, 2>&1 must be last (or use '{ cmd > file; } 2>&1' to clarify).")
+}
+
+pub fn check_test_redirects(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Redirected { redirections, command } = s.kind(id) else { return }
+    if redirections.is_empty() || !s.is_command(command, "test") { return }
+    for r in redirections {
+        let .Redirection { fd, target } = s.kind(r) else { continue }
+        if fd != "2" && s.kind(target) is .FileRedirect { op, .. } && (op == ">" || op == "<") {
+            out.warn(r, 2065, "This is interpreted as a shell file redirection, not a comparison.")
+        }
+    }
+}
+
+pub fn check_ssh_here_doc(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Redirected { redirections, command } = s.kind(id) else { return }
+    if redirections.is_empty() || !s.is_command(command, "ssh") { return }
+    for r in redirections {
+        let .Redirection { target, .. } = s.kind(r) else { continue }
+        let .HereDoc { quoted, token, parts, .. } = s.kind(target) else { continue }
+        if quoted || !parts.any({ p => !s.tree.is_constant(p) }) { continue }
+        out.warn(target, 2087, "Quote '${shell.escape_for_message(token)}' to make here document expansions happen on the server side rather than on the client.")
+    }
+}
+
+/// The command that decides where a list item's output is appended, and the file.
+priv fn appended_to(s: analysis.Script, id: shell.NodeId) -> Option<(shell.NodeId, shell.NodeId)> {
+    let at = id
+    while true {
+        match s.kind(at) {
+            .Annotated { command, .. } => at = command
+            .Pipeline { commands, .. } => {
+                if commands.is_empty() { return .None }
+                at = commands[commands.len() - 1]
+            }
+            .Redirected { redirections, .. } => {
+                for r in redirections {
+                    let .Redirection { target, .. } = s.kind(r) else { continue }
+                    if s.kind(target) is .FileRedirect { op, file, .. } && op == ">>" { return .Some((at, file)) }
+                }
+                return .None
+            }
+            _ => return .None
+        }
+    }
+    .None
+}
+
+pub fn check_multiple_appends(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    for list in s.tree.command_sequences(id) {
+        if list.len() < 3 { continue }
+        let first: Option<(shell.NodeId, shell.NodeId)> = .None
+        let count: u64 = 0
+        for c in list {
+            let next = appended_to(s, c)
+            if first is .Some(a) && next is .Some(b) && s.tree.same(a.1, b.1) {
+                count += 1
+                if count == 3 {
+                    out.style(a.0, 2129, "Consider using { cmd1; cmd2; } >> file instead of individual redirects.")
+                }
+            } else {
+                first = next
+                count = 1
+            }
+        }
+    }
+}
+
+priv fn is_in_expansion(s: analysis.Script, id: shell.NodeId) -> bool {
+    let .Some(p) = s.parent(id) else { return false }
+    match s.kind(p) {
+        .CommandSubstitution(commands) | .Backticks(commands) => commands.len() == 1
+        .Annotated { .. } => is_in_expansion(s, p)
+        _ => false
+    }
+}
+
+pub fn check_redirected_nowhere(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Pipeline { commands, .. } = s.kind(id) else { return }
+    for c in commands {
+        let .Redirected { redirections, command } = s.kind(c) else { continue }
+        if redirections.is_empty() { continue }
+        if !(s.kind(command) is .SimpleCommand { assignments, words } && assignments.is_empty() && words.is_empty()) { continue }
+        if commands.len() > 1 {
+            out.error(redirections[0], 2189, "You can't have | between this redirection and the command it should apply to.")
+        } else if !is_in_expansion(s, id) {
+            out.warn(redirections[0], 2188, "This redirection doesn't have a command. Move to its command (or use 'true' as no-op).")
+        }
+    }
+}
+
+pub fn check_redirection_to_number(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .FileRedirect { file, .. } = s.kind(id) else { return }
+    if s.tree.unquoted_literal(file) is .Some(name) && all_digits(name) {
+        out.warn(id, 2210, "This is a file redirection. Was it supposed to be a comparison or fd operation?")
+    }
+}
+
+/// The descriptors that a redirection changes, or `.None` if that isn't clear.
+priv fn descriptors(s: analysis.Script, id: shell.NodeId) -> Option<Vec<str>> {
+    let .Redirection { fd, target } = s.kind(id) else { return .None }
+    if fd == "&" { return .Some(["1", "2"]) }
+    if !all_digits(fd) { return .None }
+    let usual: Vec<str> = match s.kind(target) {
+        .HereDoc { .. } | .HereString { .. } => ["0"]
+        .FileRedirect { op, .. } => match op {
+            "<" => ["0"]
+            ">" | ">>" | ">|" => ["1"]
+            ">&" => ["1", "2"]
+            _ => return .None
+        }
+        _ => return .None
+    }
+    if fd == "" { return .Some(usual) }
+    let at: u64 = 0
+    while at + 1 < fd.len() && fd[at..].starts_with("0") { at += 1 }
+    .Some([fd[at..].clone()])
+}
+
+/// Where a redirection is reported.
+priv fn operator_of(s: analysis.Script, id: shell.NodeId) -> shell.NodeId {
+    let .Redirection { target, .. } = s.kind(id) else { return id }
+    if s.kind(target) is .FileRedirect { sign, .. } { sign } else { target }
+}
+
+priv fn may_consume(s: analysis.Script, id: shell.NodeId) -> bool {
+    s.inside(id).any { n =>
+        s.kind(n) is .Backticks(_) | .CommandSubstitution(_) || (s.kind(n) is .ProcessSubstitution { direction, .. } && direction == "<")
+    }
+}
+
+priv fn may_produce(s: analysis.Script, id: shell.NodeId) -> bool {
+    s.inside(id).any { n => s.kind(n) is .ProcessSubstitution { direction, .. } && direction == ">" }
+}
+
+priv fn is_interactive(s: analysis.Script, command: shell.NodeId, name: str) -> bool {
+    (name == "cp" || name == "mv" || name == "rm")
+        && (s.tree.has_flag(command, "i") || s.tree.has_flag(command, "interactive"))
+}
+
+pub fn check_pipe_to_nowhere(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .Pipeline { pipes, commands } => {
+            for i in 0..commands.len() {
+                let input = i > 0
+                let output = i < pipes.len() && s.kind(pipes[i]) is .Pipe("|")
+                check_stage(s, commands[i], input, output, mut out)
+            }
+        }
+        .Redirected { redirections, command } => {
+            if !redirections.any({ r => (descriptors(s, r) ?? []).contains("0") }) { return }
+            let .Some(name) = s.tree.command_basename(command) else { return }
+            if !shell.one_of(name, shell.data.NON_READING_COMMANDS) || may_consume(s, command) || is_interactive(s, command, name) {
+                return
+            }
+            let tip = if name == "echo" { "Did you want 'cat' instead?" } else { "Bad quoting, wrong command or missing xargs?" }
+            out.warn(command, 2217, "Redirecting to '$name', a command that doesn't read stdin. $tip")
+        }
+        _ => ()
+    }
+}
+
+/// Checks one command of a pipeline, which gets input from another or gives it output.
+priv fn check_stage(s: analysis.Script, stage: shell.NodeId, input: bool, output: bool, mut out: analysis.Notes) {
+    let consumes = input && may_consume(s, stage)
+    if input && !consumes && s.tree.command(stage) is .Some(command) && s.tree.command_basename(command) is .Some(name)
+        && shell.one_of(name, shell.data.NON_READING_COMMANDS)
+    {
+        let fine = if name == "du" {
+            s.tree.has_flag(command, "exclude-from") || s.tree.has_flag(command, "files0-from")
+        } else {
+            is_interactive(s, command, name)
+        }
+        if !fine {
+            let tip = if name == "echo" { "Did you want 'cat' instead?" } else { "Wrong command or missing xargs?" }
+            out.warn(command, 2216, "Piping to '$name', a command that doesn't read stdin. $tip")
+        }
+    }
+    let .Redirected { redirections, .. } = s.kind(stage) else { return }
+    let changed: Vec<(str, shell.NodeId)> = []
+    for r in redirections {
+        let .Some(fds) = descriptors(s, r) else { return }
+        for fd in fds { changed.push((fd.clone(), r)) }
+    }
+    let last_input: Option<shell.NodeId> = .None
+    let last_output: Option<shell.NodeId> = .None
+    for c in changed {
+        if c.0 == "0" { last_input = .Some(c.1) }
+        if c.0 == "1" { last_output = .Some(c.1) }
+        let count: u64 = 0
+        for other in changed { if other.0 == c.0 { count += 1 } }
+        if count < 2 { continue }
+        let name = match c.0 {
+            "0" => "stdin"
+            "1" => "stdout"
+            "2" => "stderr"
+            _ => "FD ${c.0}"
+        }
+        out.error(operator_of(s, c.1), 2261, "Multiple redirections compete for $name. Use cat, tee, or pass filenames instead.")
+    }
+    if input && !consumes && last_input is .Some(r) {
+        out.error(operator_of(s, r), 2259, "This redirection overrides piped input. To use both, merge or pass filenames.")
+    }
+    // Only for regular pipes, since `foo > out 2> err |& foo` can still write to stderr
+    // if the files fail to open.
+    if output && last_output is .Some(r) && !may_produce(s, stage) {
+        out.error(operator_of(s, r), 2260, "This redirection overrides the output pipe. Use 'tee' to output to both.")
+    }
+}
+
+pub fn check_redirection_to_command(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .FileRedirect { file, .. } = s.kind(id) else { return }
+    let .Word(parts) = s.kind(file) else { return }
+    if parts.len() != 1 { return }
+    // `file` would be confusing.
+    if s.kind(parts[0]) is .Literal(text) && text != "file" && shell.one_of(text, shell.data.COMMON_COMMANDS) {
+        out.warn(file, 2238, "Redirecting to/from command name instead of file. Did you want pipes/xargs (or quote to ignore)?")
+    }
+}
+
+pub fn check_modified_arithmetic_in_redirection(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    if s.dialect is .Dash | .BusyboxSh { return }
+    let .Redirected { redirections, command } = s.kind(id) else { return }
+    if redirections.is_empty() || !(s.kind(command) is .SimpleCommand { words, .. } && !words.is_empty()) { return }
+    for r in redirections {
+        let .Redirection { target, .. } = s.kind(r) else { continue }
+        let parts = match s.kind(target) {
+            .FileRedirect { file, .. } => s.tree.word_parts(file)
+            .HereString { word } => s.tree.word_parts(word)
+            .HereDoc { parts, .. } => parts.clone()
+            _ => continue
+        }
+        for p in parts { if s.kind(p) is .DollarArithmetic { inner } { check_modifying(s, inner, mut out) } }
+    }
+}
+
+priv fn check_modifying(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .ArithSequence(_) | .ArithBinary { .. } | .ArithTernary { .. } => {
+            for c in s.tree.children(id) { check_modifying(s, c, mut out) }
+        }
+        .ArithUnary { op, .. } if op != "|++" && op != "++|" && op != "|--" && op != "--|" => ()
+        .ArithUnary { .. } | .ArithAssignment { .. } => {
+            out.warn(id, 2257, "Arithmetic modifications in command redirections may be discarded. Do them separately.")
+        }
+        _ => ()
+    }
+}
+
+pub fn check_expansion_with_redirection(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let commands: Vec<shell.NodeId> = match s.kind(id) {
+        .CommandSubstitution(commands) | .Backticks(commands) | .BraceSubstitution { commands, .. } => commands.clone()
+        _ => return
+    }
+    if commands.len() != 1 { return }
+    let .Pipeline { commands: piped, .. } = s.kind(commands[0]) else { return }
+    if piped.is_empty() { return }
+    let .Redirected { redirections, .. } = s.kind(piped[piped.len() - 1]) else { return }
+    for r in redirections {
+        let .Redirection { fd, target } = s.kind(r) else { continue }
+        let tee = true
+        match s.kind(target) {
+            .DescriptorRedirect { op, target: to, .. } => {
+                if to == "1" || fd == "1" { return }
+                if fd != "" || op != ">&" { continue }
+            }
+            .FileRedirect { op, file, .. } => {
+                if (fd != "" && fd != "1") || (op != ">" && op != ">>") { continue }
+                tee = (s.tree.literal(file) ?? "") != "/dev/null"
+            }
+            _ => continue
+        }
+        out.warn(id, 2327, "This command substitution will be empty because the command's output gets redirected away.")
+        out.error(r, 2328, "This redirection takes output away from the command substitution${if tee { " (use tee to duplicate)." } else { "." }}")
+        return
+    }
+}

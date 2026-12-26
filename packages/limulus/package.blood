@@ -1,0 +1,11 @@
+Package {
+    name: "limulus"
+    version: "0.1.0" // x-release-please-version
+    caps: []
+    deps: [
+        Dep { name: "analysis", source: .Workspace }
+        Dep { name: "checks", source: .Workspace }
+        Dep { name: "shell", source: .Workspace }
+    ]
+    test_deps: [Dep { name: "editorconfig", source: .Workspace }, Dep { name: "verify", source: .Blood }]
+}

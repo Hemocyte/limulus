@@ -1,0 +1,97 @@
+/// Checks several scripts at the same time. Only the checking itself, which needs no files,
+/// is spread over threads. Everything is read and printed in order.
+namespace limulus_cli
+
+/// One script to check.
+priv struct Job {
+    file: str
+    /// Its text, or why it can't be read.
+    text: Result<str, str>
+    options: limulus.Options
+    asked: limulus.Asked
+    /// What went wrong with its configuration, to print before its findings.
+    warnings: str
+    started: Option<limulus.Started> = .None
+    done: bool = false
+    findings: Vec<limulus.Finding> = []
+}
+
+/// How many bytes of scripts to read ahead. That's a few hundred ordinary scripts, but large
+/// ones, which can take much memory, are checked with only a few others.
+pub const BATCH_BYTES: u64 = 2_000_000
+/// Fewer bytes than this are checked sooner than threads start.
+priv const WORTH_THREADS: u64 = 10_000
+
+/// Reads the next script, and those after it up to `most` bytes.
+pub fn read_batch(mut disk: Disk, options: limulus.Options, files: Vec<str>, next: u64, most: u64) -> Vec<Job>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+{
+    let jobs: Vec<Job> = []
+    let bytes: u64 = 0
+    for i in next..files.len() {
+        if i > next && bytes >= most { break }
+        let file = files[i].clone()
+        let text = disk.read(file)
+        let config: Option<(str, str)> = .None
+        if text is .Ok(script) {
+            bytes += script.len()
+            if !options.ignore_config { config = disk.find_config(file) }
+        }
+        let own = options.clone()
+        own.filename = file.clone()
+        jobs.push(Job {
+            file,
+            text,
+            options: own,
+            asked: limulus.Asked { config },
+            warnings: std.mem.replace(mut disk.warnings, ""),
+        })
+    }
+    jobs
+}
+
+/// Finds the findings of each script. One that sources files waits until those are read.
+pub fn check_all(mut disk: Disk, mut jobs: Vec<Job>)
+    needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+{
+    for job in mut jobs { if job.text is .Err(_) { job.done = true } }
+    while true {
+        let left: u64 = 0
+        let bytes: u64 = 0
+        for job in jobs {
+            if !job.done && job.text is .Ok(text) {
+                left += 1
+                bytes += text.len()
+            }
+        }
+        if left == 0 { return }
+        if left == 1 || bytes < WORTH_THREADS || std.tasks.Tasks.width() == 1 {
+            for job in mut jobs { job.proceed() }
+        } else {
+            std.tasks.par_for_chunks_mut(mut jobs, 1, { _, some => for job in mut some { job.proceed() } })
+        }
+        for job in mut jobs {
+            match move job.started.take() {
+                .Some(waiting) => {
+                    let started = waiting
+                    for r in started.needs() { job.asked.add(r, disk.find_source(job.file, r)) }
+                    if started.settle(job.asked) { job.started = .Some(started) }
+                }
+                .None => ()
+            }
+        }
+    }
+}
+
+/// Goes on until the script needs files or is done.
+priv fn Job.proceed(mut job: Job) {
+    if job.done { return }
+    let .Ok(text) = job.text else { return }
+    let started = job.started.take() ?? limulus.start(text, job.options, job.asked)
+    if started.needs().is_empty() {
+        job.findings = limulus.finish(move started, job.options)
+        job.done = true
+    } else {
+        job.started = .Some(started)
+    }
+}

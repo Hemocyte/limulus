@@ -1,0 +1,463 @@
+/// What only some shells have.
+namespace checks
+
+pub fn check_for_decimals(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    if !(s.kind(id) is .ArithExpansion(_)) { return }
+    let .Some(text) = s.tree.literal(id) else { return }
+    if is_digit(first_char(text)) && text.contains(".") {
+        out.error(id, 2079, "(( )) doesn't support decimals. Use bc or awk.")
+    }
+}
+
+/// Reports something that isn't in `sh` or `dash`, where `what` ends in "is" or "are".
+priv fn report(s: analysis.Script, id: shell.NodeId, code: u32, what: str, mut out: analysis.Notes) {
+    if s.dialect is .Dash | .BusyboxSh {
+        out.error(id, code, "In dash, $what not supported.")
+    } else {
+        out.warn(id, code, "In POSIX sh, $what undefined.")
+    }
+}
+
+pub fn check_bashisms(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let busybox = s.dialect is .BusyboxSh
+    match s.kind(id) {
+        .ProcessSubstitution { .. } => if !busybox { report(s, id, 3001, "process substitution is", mut out) }
+        .Extglob { .. } => report(s, id, 3002, "extglob is", mut out)
+        .DollarDoubleQuoted(_) => report(s, id, 3004, "$$\"..\" is", mut out)
+        .ArithFor { .. } => report(s, id, 3005, "arithmetic for loops are", mut out)
+        .ArithCommand { .. } => report(s, id, 3006, "standalone ((..)) is", mut out)
+        .DollarBracket { .. } => report(s, id, 3007, "$$[..] in place of $$((..)) is", mut out)
+        .Select { .. } => report(s, id, 3008, "select loops are", mut out)
+        .BraceExpansion(_) => report(s, id, 3009, "brace expansion is", mut out)
+        .Condition { double, .. } => if double && !busybox { report(s, id, 3010, "[[ ]] is", mut out) }
+        .HereString { .. } => report(s, id, 3011, "here-strings are", mut out)
+        .TestBinary { op, .. } => report_binary_test(s, id, op, mut out)
+        .TestUnary { op, .. } => report_unary_test(s, id, op, mut out)
+        .ArithUnary { op, .. } => {
+            if op.contains("++") { report(s, id, 3018, "++ is", mut out) }
+            if op.contains("--") { report(s, id, 3018, "-- is", mut out) }
+        }
+        .ArithBinary { op, .. } => if op == "**" { report(s, id, 3019, "exponentials are", mut out) }
+        .Redirection { fd, target } => check_redirection(s, id, fd, target, mut out)
+        .Assignment { append, .. } => if append { report(s, id, 3024, "+= is", mut out) }
+        .FileRedirect { file, .. } => {
+            let name = s.tree.only_literal(file)
+            if name.starts_with("/dev/tcp") || name.starts_with("/dev/udp") {
+                report(s, id, 3025, "/dev/{tcp,udp} is", mut out)
+            } else if s.tree.is_glob(file) {
+                report(s, id, 3031, "redirecting to/from globs is", mut out)
+            }
+        }
+        .Glob(text) => if text.contains("[^") { report(s, id, 3026, "^ in place of ! in glob bracket expressions is", mut out) }
+        .ArithVariable { name, .. } => if is_bash_variable(s, name) { report(s, id, 3028, "$name is", mut out) }
+        .Parameter { content, .. } => check_expansion(s, id, s.tree.simplified(content), mut out)
+        .Pipe(text) => if text == "|&" { report(s, id, 3029, "|& in place of 2>&1 | is", mut out) }
+        .Array(_) => report(s, id, 3030, "arrays are", mut out)
+        .Coprocess { .. } => report(s, id, 3032, "coproc is", mut out)
+        .Function { name, .. } => {
+            if !shell.is_variable_name(name) {
+                report(s, id, 3033, "naming functions outside [a-zA-Z_][a-zA-Z0-9_]* is", mut out)
+            }
+        }
+        .CommandSubstitution(commands) => {
+            if commands.len() == 1 && s.tree.is_only_redirection(commands[0]) {
+                report(s, id, 3034, "$$(<file) to read files is", mut out)
+            }
+        }
+        .Backticks(commands) => {
+            if commands.len() == 1 && s.tree.is_only_redirection(commands[0]) {
+                report(s, id, 3035, "`<file` to read files is", mut out)
+            }
+        }
+        .SimpleCommand { words, .. } => if !words.is_empty() { check_command(s, id, words, mut out) }
+        .SourceCommand { command, .. } => {
+            if !busybox && (s.tree.command_name(command) ?? "") == "source" {
+                report(s, id, 3051, "'source' in place of '.' is", mut out)
+            }
+        }
+        .ArithExpansion(parts) => {
+            if parts.is_empty() { return }
+            let .Literal(text) = s.kind(parts[0]) else { return }
+            let digits = shell.before(text, "#")
+            if text.contains("#") && digits != "" && all_digits(digits) {
+                report(s, parts[0], 3052, "arithmetic base conversion is", mut out)
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn report_binary_test(s: analysis.Script, id: shell.NodeId, op: str, mut out: analysis.Notes) {
+    match op {
+        "<" | ">" | "\\<" | "\\>" | "<=" | ">=" | "\\<=" | "\\>=" => {
+            if s.dialect is .Dash | .BusyboxSh { return }
+            report(s, id, 3012, "lexicographical $op is", mut out)
+        }
+        "==" => if !(s.dialect is .BusyboxSh) { report(s, id, 3014, "== in place of = is", mut out) }
+        "=~" => report(s, id, 3015, "=~ regex matching is", mut out)
+        _ => ()
+    }
+}
+
+priv fn report_unary_test(s: analysis.Script, id: shell.NodeId, op: str, mut out: analysis.Notes) {
+    match op {
+        "-v" => report(s, id, 3016, "test -v (in place of [ -n \"$${var+x}\" ]) is", mut out)
+        "-a" => report(s, id, 3017, "unary -a in place of -e is", mut out)
+        "-o" => report(s, id, 3062, "test -o to check options is", mut out)
+        "-R" => report(s, id, 3063, "test -R and namerefs in general are", mut out)
+        "-N" => report(s, id, 3064, "test -N is", mut out)
+        "-k" | "-G" | "-O" => {
+            if s.dialect is .Dash | .BusyboxSh { return }
+            let code: u32 = if op == "-k" { 3065 } else if op == "-G" { 3066 } else { 3067 }
+            report(s, id, code, "test $op is", mut out)
+        }
+        _ => ()
+    }
+}
+
+priv fn check_redirection(s: analysis.Script, id: shell.NodeId, fd: str, target: shell.NodeId, mut out: analysis.Notes) {
+    if s.kind(target) is .FileRedirect { op, file, .. } {
+        if fd == "&" && op == ">" {
+            if !(s.dialect is .BusyboxSh) { report(s, id, 3020, "&> is", mut out) }
+            return
+        }
+        if fd == "" && op == ">&" {
+            if !all_digits(s.tree.only_literal(file)) {
+                report(s, id, 3021, ">& filename (as opposed to >& fd) is", mut out)
+            }
+            return
+        }
+    }
+    if fd.starts_with("{") {
+        report(s, id, 3022, "named file descriptors are", mut out)
+    } else if fd.len() > 1 && all_digits(fd) {
+        report(s, id, 3023, "FDs outside 0-9 are", mut out)
+    }
+}
+
+/// BASH_VERSION isn't here, as scripts often use it to find out what shell runs them.
+priv const BASH_VARIABLES: [str; 34] = [
+    "OSTYPE", "MACHTYPE", "HOSTTYPE", "HOSTNAME", "DIRSTACK", "EUID", "UID", "SHLVL", "PIPESTATUS", "SHELLOPTS", "_",
+    "BASH", "BASHOPTS", "BASHPID", "BASH_ALIASES", "BASH_ARGC", "BASH_ARGV", "BASH_ARGV0", "BASH_CMDS",
+    "BASH_COMMAND", "BASH_EXECUTION_STRING", "BASH_LINENO", "BASH_LOADABLES_PATH", "BASH_REMATCH", "BASH_SOURCE",
+    "BASH_SUBSHELL", "BASH_VERSINFO", "COMP_CWORD", "COMP_KEY", "COMP_LINE", "COMP_POINT", "COMP_TYPE",
+    "COMP_WORDBREAKS", "COMP_WORDS",
+]
+
+priv fn is_bash_variable(s: analysis.Script, name: str) -> bool {
+    // These change by themselves.
+    if shell.one_of(name, ["BASH_MONOSECONDS", "EPOCHREALTIME", "EPOCHSECONDS", "RANDOM", "SECONDS", "SRANDOM"]) {
+        return true
+    }
+    if !shell.one_of(name, BASH_VARIABLES) && !shell.one_of(name, ["COPROC", "FUNCNAME", "GROUPS", "HISTCMD", "MAPFILE"]) {
+        return false
+    }
+    !(name == "_" && s.dialect is .Dash | .BusyboxSh) && !is_assigned(s, name)
+}
+
+/// What bash's kinds of `${..}` look like, by their codes.
+@derive(Copy)
+priv struct Expansions {
+    indirect: bool = false
+    array: bool = false
+    keys: bool = false
+    prefix: bool = false
+    case_change: bool = false
+    index: bool = false
+    on_arguments: bool = false
+    replacement: bool = false
+}
+
+priv fn check_expansion(s: analysis.Script, id: shell.NodeId, text: str, mut out: analysis.Notes) {
+    let found = Expansions {}
+    for line in text.split("\n") { find_expansions(line, mut found) }
+    if !(s.dialect is .BusyboxSh) {
+        if found.index { report(s, id, 3057, "string indexing is", mut out) }
+        if found.on_arguments { report(s, id, 3058, "string operations on $$@/$$* are", mut out) }
+        if found.replacement { report(s, id, 3060, "string replacement is", mut out) }
+    }
+    if found.indirect { report(s, id, 3053, "indirect expansion is", mut out) }
+    if found.array { report(s, id, 3054, "array references are", mut out) }
+    if found.keys { report(s, id, 3055, "array key expansion is", mut out) }
+    if found.prefix { report(s, id, 3056, "name matching prefixes are", mut out) }
+    if found.case_change { report(s, id, 3059, "case modification is", mut out) }
+    let name = shell.braced_reference(text)
+    if is_bash_variable(s, name) { report(s, id, 3028, "$name is", mut out) }
+}
+
+priv fn find_expansions(line: str, mut found: Expansions) {
+    // The name, possibly after a `!`, and what follows it.
+    let mark: u64 = if line.starts_with("!") { 1 } else { 0 }
+    let end = mark
+    while end < line.len() && shell.is_variable_char(line.byte(end).to_u32()) { end += 1 }
+    let rest = line[end..].clone()
+    if mark == 1 {
+        if end == 1 { return }
+        found.indirect = true
+        if rest == "[*]" || rest == "[@]" { found.keys = true }
+        if rest == "*" || rest == "@" { found.prefix = true }
+        return
+    }
+    if end > 0 && rest.len() > 1 && rest.starts_with("[") && rest.ends_with("]") { found.array = true }
+    if line.starts_with("#@") || line.starts_with("#*") { found.on_arguments = true }
+    if (line.starts_with("*") || line.starts_with("@")) && line.len() > 1 && (line.byte(1) == '%' || line.byte(1) == '#') {
+        found.on_arguments = true
+    }
+    // For the others, `*` and `@` are names too.
+    while end < line.len() && (shell.is_variable_char(line.byte(end).to_u32()) || line.byte(end) == '*' || line.byte(end) == '@') {
+        end += 1
+    }
+    if end == 0 { return }
+    rest = line[end..].clone()
+    if rest.len() > 1 && rest.starts_with(":") && !"-=?+".contains(std.text.from_scalar(rest.byte(1).to_u32())) {
+        found.index = true
+    }
+    let indexed = rest.starts_with("[")
+    if rest.starts_with("/") || (indexed && rest.contains("]/")) { found.replacement = true }
+    if rest.starts_with(",") || rest.starts_with("^") || (indexed && (rest.contains("],") || rest.contains("]^"))) {
+        found.case_change = true
+    }
+}
+
+priv fn check_command(s: analysis.Script, id: shell.NodeId, words: Vec<shell.NodeId>, mut out: analysis.Notes) {
+    let first = s.tree.literal(words[0]) ?? ""
+    if first == "test" {
+        if words.len() == 4 && s.tree.literal(words[2]) is .Some(op) {
+            report_binary_test(s, id, op, mut out)
+            return
+        }
+        if words.len() == 3 && s.tree.literal(words[1]) is .Some(op) {
+            report_unary_test(s, id, op, mut out)
+            return
+        }
+    }
+    if words.len() > 1 {
+        let argument = s.tree.simplified(words[1])
+        if s.is_command(id, "echo") && is_echo_flag(argument) {
+            match s.dialect {
+                .BusyboxSh => if argument.contains("E") || argument.contains("s") {
+                    report(s, words[1], 3036, "echo flags besides -n and -e", mut out)
+                }
+                .Dash => if argument != "-n" { report(s, words[1], 3036, "echo flags besides -n", mut out) }
+                _ => report(s, words[1], 3037, "echo flags are", mut out)
+            }
+            return
+        }
+        if first == "exec" && argument.starts_with("-") {
+            report(s, words[1], 3038, "exec flags are", mut out)
+            return
+        }
+    }
+    if s.is_command(id, "let") {
+        report(s, id, 3039, "'let' is", mut out)
+        return
+    }
+    if s.is_command(id, "set") {
+        if !(s.dialect is .Dash | .BusyboxSh) { check_set_options(s, words, mut out) }
+        return
+    }
+    check_builtin(s, id, words, mut out)
+}
+
+/// ^-[eEsn]+$
+priv fn is_echo_flag(text: str) -> bool {
+    if text.len() < 2 || !text.starts_with("-") { return false }
+    for c: u32 in text[1..].chars() { if !"eEsn".contains(std.text.from_scalar(c)) { return false } }
+    true
+}
+
+priv const SET_OPTIONS: str = "abCefhmnuvxo"
+
+priv fn is_set_flags(text: str) -> bool {
+    for c: u32 in text.chars() { if !SET_OPTIONS.contains(std.text.from_scalar(c)) { return false } }
+    true
+}
+
+priv fn check_set_options(s: analysis.Script, words: Vec<shell.NodeId>, mut out: analysis.Notes) {
+    let i: u64 = 1
+    while i < words.len() {
+        let .Some(flag) = s.tree.literal(words[i]) else { return }
+        let id = words[i]
+        i += 1
+        // -o takes the next word.
+        if (flag.starts_with("-") || flag.starts_with("+")) && flag.ends_with("o") && is_set_flags(flag[1..])
+            && i < words.len() && s.tree.literal(words[i]) is .Some(option)
+        {
+            if !shell.one_of(option, [
+                "allexport", "errexit", "ignoreeof", "monitor", "noclobber", "noexec", "noglob", "nolog", "notify",
+                "nounset", "pipefail", "verbose", "vi", "xtrace",
+            ]) {
+                report(s, words[i], 3040, "set option $option is", mut out)
+            }
+            i += 1
+        }
+        if flag.starts_with("--") {
+            // `--` ends the options.
+            if flag == "--" { return }
+            report(s, id, 3042, "set flag $flag is", mut out)
+        } else if flag.starts_with("+") || (flag.starts_with("-") && flag != "-") {
+            for c: u32 in flag[1..].chars() {
+                let letter = std.text.from_scalar(c)
+                if !SET_OPTIONS.contains(letter) { report(s, id, 3041, "set flag -$letter is", mut out) }
+            }
+        } else {
+            return
+        }
+    }
+}
+
+/// The flags of a command that `sh` or `dash` has, or `.None` if all are fine.
+priv fn allowed_flags(s: analysis.Script, name: str) -> Option<str> {
+    let dash = s.dialect is .Dash | .BusyboxSh
+    .Some(match name {
+        "cd" => "LP"
+        "exec" | "printf" | "trap" | "wait" => ""
+        "export" | "readonly" => "p"
+        "hash" => if dash { "rv" } else { "r" }
+        "jobs" => "lp"
+        "read" => if dash { "rp" } else { "r" }
+        "type" => if s.dialect is .BusyboxSh { "p" } else { "" }
+        "ulimit" => if dash { "HSacdflmnprstvw" } else { "HSacdfnstv" }
+        "umask" => "S"
+        "unset" => "fv"
+        _ => return .None
+    })
+}
+
+priv fn check_builtin(s: analysis.Script, id: shell.NodeId, words: Vec<shell.NodeId>, mut out: analysis.Notes) {
+    let dash = s.dialect is .Dash | .BusyboxSh
+    let busybox = s.dialect is .BusyboxSh
+    let name = s.tree.command_name(id) ?? ""
+    // So many shells have this that it gets its own code.
+    if name == "local" && !dash { report(s, id, 3043, "'local' is", mut out) }
+    if shell.one_of(name, [
+        "let", "caller", "builtin", "complete", "compgen", "declare", "dirs", "disown", "enable", "mapfile",
+        "readarray", "pushd", "popd", "shopt", "suspend", "typeset",
+    ]) {
+        report(s, id, 3044, "'$name' is", mut out)
+    }
+    if allowed_flags(s, name) is .Some(allowed) {
+        for flag in s.tree.leading_flags(id) {
+            // Long flags are never allowed.
+            if flag.name == "" || (is_one_character(flag.name) && allowed.contains(flag.name)) { continue }
+            report(s, flag.word, 3045, "$name -${flag.name} is", mut out)
+            break
+        }
+    }
+    if name == "source" && !busybox { report(s, id, 3046, "'source' in place of '.' is", mut out) }
+    if name == "trap" && words.len() > 2 {
+        for word in words[2..] {
+            let .Some(text) = s.tree.literal(word) else { continue }
+            let upper = text.upper()
+            if upper == "ERR" || upper == "DEBUG" || upper == "RETURN" { report(s, word, 3047, "trapping $text is", mut out) }
+            if !busybox && upper.starts_with("SIG") {
+                report(s, word, 3048, "prefixing signal names with 'SIG' is", mut out)
+            }
+            if !dash && upper != text { report(s, word, 3049, "using lower/mixed case for signal names is", mut out) }
+        }
+    }
+    if name == "printf" && words.len() > 1 && s.tree.only_literal(words[1]).contains("%q") {
+        report(s, words[1], 3050, "printf %q is", mut out)
+    }
+    if name == "read" && !words[1..].to_vec().any({ w => !s.tree.is_flag(w) }) {
+        report(s, words[0], 3061, "read without a variable is", mut out)
+    }
+}
+
+priv fn is_one_character(text: str) -> bool {
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    count == 1
+}
+
+pub fn check_echo_sed(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let sed: Vec<str> = []
+    match s.kind(id) {
+        .Redirected { redirections, command } => {
+            if !redirections.any({ r => s.kind(r) is .Redirection { target, .. } && s.kind(target) is .HereString { .. } }) { return }
+            sed = s.tree.oversimplify(command)
+        }
+        .Pipeline { commands, .. } => {
+            if commands.len() != 2 || s.tree.oversimplify(commands[0]) != ["echo", "$${VAR}"] { return }
+            sed = s.tree.oversimplify(commands[1])
+        }
+        _ => return
+    }
+    let count = sed.len()
+    if (count == 2 || (count == 3 && sed[1] == "-e")) && sed[0] == "sed" && is_simple_substitution(sed[count - 1]) {
+        out.style(id, 2001, "See if you can use $${variable//search/replace} instead.")
+    }
+}
+
+/// Whether it's like `s/a/b/g`, with any delimiter.
+priv fn is_simple_substitution(text: str) -> bool {
+    for line in text.split("\n") {
+        if !line.starts_with("s") || line.len() < 2 { continue }
+        let delimiter: u32 = 0
+        let count: u64 = 0
+        for c: u32 in line[1..].chars() {
+            if delimiter == 0 { delimiter = c } else if c == delimiter { count += 1 }
+        }
+        return count == 2
+    }
+    false
+}
+
+pub fn check_brace_expansion_vars(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .BraceExpansion(items) = s.kind(id) else { return }
+    for item in items {
+        let text = s.tree.literal_with(item, { p => shown_in_range(s, p) }) ?? ""
+        if !text.contains("$$..") && !text.contains("..$$") { continue }
+        if s.closest_command(item) is .Some(c) && s.is_unqualified_command(c, "eval") {
+            out.style(id, 2175, "Quote this invalid brace expansion since it should be passed literally to eval.")
+        } else {
+            out.warn(id, 2051, "Bash doesn't support variables in brace range expansions.")
+        }
+    }
+}
+
+priv fn shown_in_range(s: analysis.Script, id: shell.NodeId) -> Option<str> {
+    .Some(if s.kind(id) is .Parameter { .. } | .CommandSubstitution(_) | .DollarArithmetic { .. } { "$$" } else { "-" })
+}
+
+pub fn check_multi_dimensional_arrays(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let place = id
+    match s.kind(id) {
+        .Assignment { indices, .. } | .ArrayElement { indices, .. } => {
+            if indices.len() < 2 { return }
+            place = indices[1]
+        }
+        .Parameter { content, .. } => {
+            let modifier = shell.braced_modifier(s.tree.simplified(content))
+            if !modifier.contains("][") || !matches(modifier, "^\\[.*\\]\\[.*\\]") { return }
+        }
+        _ => return
+    }
+    out.warn(place, 2180, "Bash does not support multidimensional arrays. Use 1D or associative arrays.")
+}
+
+pub fn check_multiple_bangs(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    if s.kind(id) is .Negated { command } && s.kind(command) is .Negated { .. } {
+        out.error(id, 2325, "Multiple ! in front of pipelines are a bash/ksh extension. Use only 0 or 1.")
+    }
+}
+
+pub fn check_bang_after_pipe(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Pipeline { commands, .. } = s.kind(id) else { return }
+    for c in commands {
+        if s.kind(c) is .Negated { .. } {
+            out.error(c, 2326, "! is not allowed in the middle of pipelines. Use command group as in cmd | { ! cmd; } if necessary.")
+        }
+    }
+}
+
+pub fn check_negated_unary_ops(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .TestUnary { double, op, operand } = s.kind(id) else { return }
+    if double || op != "!" { return }
+    let .TestUnary { op: inner, .. } = s.kind(operand) else { return }
+    if inner == "-o" {
+        out.error(id, 2332, "[ ! -o opt ] is always true because -o becomes logical OR. Use [[ ]] or ! [ -o opt ].")
+    } else if inner == "-a" {
+        out.error(id, 2332, "[ ! -a file ] is always true because -a becomes logical AND. Use -e instead.")
+    }
+}

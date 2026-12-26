@@ -1,0 +1,354 @@
+/// Reads scripts, sourced files and configuration from disk.
+namespace limulus_cli
+
+pub struct Disk {
+    settings: Settings
+    /// Whether a list of files was read from standard input, which leaves nothing to read.
+    pub input_used: bool = false
+    /// The scripts on the command line.
+    files: Vec<str>
+    /// Their absolute paths, once a script asks for a file.
+    inputs: Option<Map<str, bool>> = .None
+    /// The text of what can be read only once: standard input and pipes.
+    once: Map<str, str>
+    /// The absolute paths of directories.
+    directories: Map<str, str>
+    /// The `.editorconfig` files for a directory, the nearest first, unless one can't be read.
+    editor_files: Map<str, Vec<(str, str)>>
+    /// The directory of the last script, and the `.shellcheckrc` for it.
+    last_config: Option<(str, Option<(str, str)>)> = .None
+    /// Whether a `.shellcheckrc` couldn't be read, which counts as a failure.
+    pub config_failed: bool = false
+    /// What to print about configuration files on standard error.
+    pub warnings: str = ""
+}
+
+pub fn Disk.new(settings: Settings, files: Vec<str>) -> Disk {
+    Disk {
+        settings: settings.clone(),
+        files: files.clone(),
+        once: Map.new(),
+        directories: Map.new(),
+        editor_files: Map.new(),
+    }
+}
+
+// Paths
+
+/// A path without links and dots, also if there's no file there.
+pub fn absolute(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return absolute(".") }
+    match try std.sys.Fs.resolve(path) {
+        .Ok(found) => return found
+        .Err(_) => ()
+    }
+    let clean = without_end(path)
+    let dir = directory(clean)
+    let name = shell.basename(clean)
+    if dir == clean || name.is_empty() { return path.clone() }
+    let above = absolute(dir)
+    if name == "." { return above }
+    if name == ".." { return directory(above) }
+    joined(above, name)
+}
+
+/// The same as `absolute`, but remembers directories, which many scripts share.
+priv fn Disk.absolute(mut d: Disk, path: str) -> str needs { std.sys.Fs } {
+    let name = shell.basename(path)
+    if name.is_empty() || name == "." || name == ".." { return absolute(path) }
+    if (try std.sys.Fs.read_link(path)) is .Ok(_) { return absolute(path) }
+    joined(d.absolute_directory(directory(path)), name)
+}
+
+priv fn Disk.absolute_directory(mut d: Disk, path: str) -> str needs { std.sys.Fs } {
+    if d.directories.get_view(path) is .Some(known) { return known.to_owned() }
+    let found = absolute(path)
+    d.directories.insert(path.clone(), found.clone())
+    found
+}
+
+priv fn without_end(path: str) -> str {
+    let out = path.clone()
+    while out.len() > 1 && out.ends_with("/") { out = out[..out.len() - 1].clone() }
+    out
+}
+
+/// Haskell's `takeDirectory`.
+pub fn directory(path: str) -> str {
+    let name = shell.basename(path)
+    if name.len() == path.len() { return "." }
+    without_end(path[..path.len() - name.len()].clone())
+}
+
+/// Haskell's `</>`: an absolute path replaces the first.
+pub fn joined(dir: str, path: str) -> str {
+    if path.starts_with("/") || dir.is_empty() { return path.clone() }
+    if dir.ends_with("/") { "$dir$path" } else { "$dir/$path" }
+}
+
+/// Whether there's a file, also through links, but not through one that leads nowhere.
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) {
+        .Ok(stat) => !(stat.kind is .Dir)
+        .Err(_) => false
+    }
+}
+
+// Reading
+
+/// What a file can't be read for, in the words of Haskell's `openBinaryFile`.
+priv fn reason(path: str, error: std.sys.IoError) -> str {
+    let why = match error.kind {
+        .NotFound => "does not exist (No such file or directory)"
+        .Denied => "permission denied (Permission denied)"
+        .IsDir => "inappropriate type (is a directory)"
+        .NotDir => "inappropriate type (Not a directory)"
+        .Other(code) if code == 40 => "invalid argument (Symbolic link loop)"
+        _ => "failed (${error.kind.message()})"
+    }
+    "$path: openBinaryFile: $why"
+}
+
+pub fn Disk.read(mut d: Disk, path: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Stdio } {
+    if d.once.get_view(path) is .Some(text) { return .Ok(text.to_owned()) }
+    if path == "-" {
+        if d.input_used { return .Err("<stdin>: hGetContents: illegal operation (handle is closed)") }
+        let text = match move (try std.sys.Stdio.read_all_bytes(std.u64.MAX)) {
+            .Ok(bytes) => limulus.decode(bytes.into_vec())
+            .Err(error) => return .Err("<stdin>: hGetContents: ${error.kind.message()}")
+        }
+        d.once.insert(path.clone(), text.clone())
+        return .Ok(text)
+    }
+    let regular = true
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) {
+        .Ok(stat) => {
+            if stat.kind is .Dir { return .Err("$path: openBinaryFile: inappropriate type (is a directory)") }
+            regular = stat.kind is .File
+        }
+        .Err(error) => return .Err(reason(path, error))
+    }
+    match move (try std.sys.Fs.read(path)) {
+        .Ok(bytes) => {
+            let text = limulus.decode(bytes)
+            if !regular { d.once.insert(path.clone(), text.clone()) }
+            .Ok(text)
+        }
+        .Err(error) => .Err(reason(path, error))
+    }
+}
+
+/// Whether a script may use a file: any if external files are allowed, and otherwise
+/// only one of the scripts to check.
+priv fn Disk.may_use(mut d: Disk, path: str, external: Option<bool>) -> bool needs { std.sys.Fs } {
+    if external ?? d.settings.external_sources { return true }
+    if d.inputs is .None {
+        let inputs: Map<str, bool> = Map.new()
+        for f in d.files.clone() { inputs.insert(d.absolute(f), true) }
+        d.inputs = .Some(inputs)
+    }
+    let wanted = d.absolute(path)
+    d.inputs is .Some(inputs) && inputs.contains(wanted)
+}
+
+// Sourced files
+
+pub fn Disk.find_source(mut d: Disk, script: str, request: shell.Request) -> limulus.SourcedFile
+    needs { std.sys.Fs, std.sys.Stdio }
+{
+    let path = d.source_path(script, request)
+    if !d.may_use(path, request.external) {
+        let why = if request.external is .Some(allowed) && !allowed {
+            "$path was not specified as input, and external files were disabled via directive."
+        } else {
+            "$path was not specified as input (see shellcheck -x)."
+        }
+        return limulus.SourcedFile { path, content: .Err(why) }
+    }
+    let content = d.read(path)
+    limulus.SourcedFile { path, content }
+}
+
+priv fn Disk.source_path(mut d: Disk, script: str, request: shell.Request) -> str needs { std.sys.Fs } {
+    let name = request.name.clone()
+    // An absolute path is also looked up inside each of the source paths.
+    let relative = name.clone()
+    while relative.starts_with("/") { relative = relative[1..].clone() }
+    let paths = d.settings.source_paths.clone()
+    paths.append_cloned(request.paths)
+    let candidates: Vec<str> = [adjusted(relative, script)]
+    for p in paths { candidates.push(joined(adjusted(p, script), relative)) }
+    for c in candidates {
+        if d.may_use(c, request.external) && is_file(c) { return c.clone() }
+    }
+    name
+}
+
+/// Replaces `SCRIPTDIR` at the start of a path.
+priv fn adjusted(path: str, script: str) -> str {
+    if shell.before(path, "/") != "SCRIPTDIR" { return path.clone() }
+    let dir = script[..script.len() - shell.basename(script).len()].clone()
+    if dir.is_empty() { dir = "./" }
+    let rest = path[9..].clone()
+    while rest.starts_with("/") { rest = rest[1..].clone() }
+    if rest.is_empty() { dir } else { joined(dir, rest) }
+}
+
+// Configuration
+
+/// The settings for a script from `.shellcheckrc` and `.editorconfig`.
+pub fn Disk.find_config(mut d: Disk, script: str) -> Option<(str, str)>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+{
+    let rc = d.shellcheckrc(script)
+    let editor = d.editorconfig(script)
+    if editor is .None { return rc }
+    if rc is .None { return editor }
+    let (rc_path, rc_text) = rc ?? ("", "")
+    let (path, text) = editor ?? ("", "")
+    let refused = true
+    for line in text.split("\n") {
+        if line != editorconfig.REFUSED && editorconfig.trimmed_text(line) != "" { refused = false }
+    }
+    .Some(if refused { (path, text) } else { (rc_path, "$rc_text\n$text") })
+}
+
+priv fn Disk.shellcheckrc(mut d: Disk, script: str) -> Option<(str, str)>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+{
+    let named = d.settings.rcfile.clone()
+    let dir = if named is .Some(_) { "/" } else { directory(d.absolute(script)) }
+    if d.last_config is .Some(last) && last.0 == dir { return last.1.clone() }
+    let found: Option<(str, str)> = .None
+    if named is .Some(file) {
+        if is_file(file) { found = .Some(d.read_config(file, true)) }
+        if found is .None {
+            d.warnings.push("Warning: unable to read --rcfile $file\n")
+            d.config_failed = true
+        }
+    } else {
+        for path in config_paths(dir) {
+            if found is .None && is_file_or_dead_link(path) { found = .Some(d.read_config(path, true)) }
+        }
+    }
+    d.last_config = .Some((dir, found.clone()))
+    found
+}
+
+/// Reads a file that exists. If that fails, it counts as empty.
+priv fn Disk.read_config(mut d: Disk, path: str, required: bool) -> (str, str) needs { std.sys.Fs, std.sys.Stdio } {
+    match move d.read(path) {
+        .Ok(text) => (path.clone(), text)
+        .Err(why) => {
+            d.warnings.push("$path: $why\n")
+            if required { d.config_failed = true }
+            (path.clone(), "")
+        }
+    }
+}
+
+priv fn is_file_or_dead_link(path: str) -> bool needs { std.sys.Fs } {
+    if is_file(path) { return true }
+    let linked = (try std.sys.Fs.read_link(path)) is .Ok(_)
+    linked && !((try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(_))
+}
+
+/// The user's home directory. Without `HOME`, which services often lack, it's the one that
+/// the system knows for the user.
+priv fn home() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("HOME") is .Some(home) { return .Some(home.clone()) }
+    let user = ""
+    for line in system_lines("/proc/self/status") {
+        // The real one, then the effective one.
+        if line.starts_with("Uid:\t") { user = line.split("\t")[2].clone() }
+    }
+    if user.is_empty() { return .None }
+    for line in system_lines("/etc/passwd") {
+        let fields = line.split(":")
+        if fields.len() > 5 && fields[2] == user { return .Some(fields[5].clone()) }
+    }
+    .None
+}
+
+priv fn system_lines(path: str) -> Vec<str> needs { std.sys.Fs } {
+    match move (try std.sys.Fs.read(path)) {
+        .Ok(bytes) => limulus.decode(bytes).split("\n")
+        .Err(_) => []
+    }
+}
+
+priv fn config_paths(start: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    let dir = start.clone()
+    while true {
+        out.push(joined(dir, ".shellcheckrc"))
+        out.push(joined(dir, "shellcheckrc"))
+        let above = directory(dir)
+        if above == dir { break }
+        dir = above
+    }
+    if home() is .Some(home) { out.push(joined(home, ".shellcheckrc")) }
+    if user_config("shellcheckrc") is .Some(path) { out.push(path.clone()) }
+    out
+}
+
+/// A file in the user's configuration directory.
+priv fn user_config(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(dir) && dir.starts_with("/") { return .Some(joined(dir, name)) }
+    if home() is .Some(home) { return .Some(joined(joined(home, ".config"), name)) }
+    .None
+}
+
+/// The settings from each `.editorconfig` that applies, the nearest first, by the
+/// name of the first.
+priv fn Disk.editorconfig(mut d: Disk, script: str) -> Option<(str, str)>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+{
+    let start = d.absolute_directory(directory(script))
+    let path = joined(start, shell.basename(script))
+    let files = d.editorconfigs(start)
+    if files.is_empty() { return .None }
+    let name: Option<str> = .None
+    let text = ""
+    for f in files {
+        let found: Option<str> = .None
+        if editorconfig.invalid_root(f.1) is .Some(line) {
+            found = .Some("${std.text.repeat("\n", line - 1)}${editorconfig.REFUSED}\n")
+        } else {
+            let above = directory(f.0)
+            let prefix = if above.ends_with("/") { above } else { "$above/" }
+            let relative = if path.starts_with(prefix) { path[prefix.len()..].clone() } else { shell.basename(path) }
+            found = editorconfig.directives(f.1, relative)
+        }
+        if found is .Some(settings) {
+            if name is .None { name = .Some(f.0.clone()) }
+            text.push(settings)
+        }
+    }
+    if name is .Some(first) { .Some((first.clone(), text)) } else { .None }
+}
+
+priv fn Disk.editorconfigs(mut d: Disk, start: str) -> Vec<(str, str)>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+{
+    if d.editor_files.get_view(start) is .Some(known) { return known.to_owned() }
+    // A file that can't be read is a warning for each script, so it's read again.
+    let warned = d.warnings.len()
+    let files: Vec<(str, str)> = []
+    let dir = start.clone()
+    while true {
+        let file = joined(dir, ".editorconfig")
+        let root = false
+        if is_file(file) {
+            let config = d.read_config(file, false)
+            root = editorconfig.is_root(config.1)
+            files.push(config)
+        }
+        let above = directory(dir)
+        if root || above == dir { break }
+        dir = above
+    }
+    if user_config("editorconfig.ini") is .Some(file) && is_file(file) { files.push(d.read_config(file, false)) }
+    if d.warnings.len() == warned { d.editor_files.insert(start.clone(), files.clone()) }
+    files
+}

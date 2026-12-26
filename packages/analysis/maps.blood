@@ -1,0 +1,113 @@
+/// Maps from small numbers to small numbers that share what they have in common, so
+/// that a copy costs nothing and comparing two that barely differ is quick. Data flow
+/// analysis keeps a few of these for each step.
+///
+/// A map is the index of its root in `Maps`. It's a tree with eight children per node
+/// and the same depth everywhere. Nothing is ever changed in place or freed.
+namespace analysis
+
+priv const WIDTH: u32 = 8
+priv const NOTHING: u32 = 0
+
+/// The empty map, and at every depth the empty branch.
+pub const EMPTY: u32 = 0
+
+pub struct Maps {
+    /// The children of a branch, or at the lowest level the values plus 1.
+    nodes: Vec<[u32; 8]>
+    /// How many keys fit in one child of the root.
+    top: u32
+}
+
+/// Maps with keys below `count`.
+pub fn Maps.new(count: u64) -> Maps {
+    let top: u32 = 1
+    while top.to_u64() * 8 < count { top *= WIDTH }
+    Maps { nodes: [[0, 0, 0, 0, 0, 0, 0, 0]], top }
+}
+
+pub fn Maps.lookup(m: Maps, map: u32, key: u32) -> Option<u32> {
+    let at = map
+    let size = m.top
+    while true {
+        if at == EMPTY { return .None }
+        let next = m.nodes[at.to_u64()][((key / size) % WIDTH).to_u64()]
+        if size == 1 { return if next == NOTHING { .None } else { .Some(next - 1) } }
+        at = next
+        size /= WIDTH
+    }
+    .None
+}
+
+/// A new node with these children. It's up to the caller to keep one that has them already.
+/// `Engine.merge_maps` counts on it that nodes at different places are never shared.
+pub fn Maps.node(mut m: Maps, children: [u32; 8]) -> u32 {
+    m.nodes.push(children)
+    m.nodes.len().to_u32() - 1
+}
+
+pub fn Maps.insert(mut m: Maps, map: u32, key: u32, value: u32) -> u32 { m.insert_at(map, key, value, m.top) }
+
+pub fn Maps.insert_at(mut m: Maps, at: u32, key: u32, value: u32, size: u32) -> u32 {
+    let slot = ((key / size) % WIDTH).to_u64()
+    let old = m.nodes[at.to_u64()][slot]
+    let child = if size == 1 { value + 1 } else { m.insert_at(old, key, value, size / WIDTH) }
+    if child == old { return at }
+    let children = m.nodes[at.to_u64()]
+    children[slot] = child
+    m.node(children)
+}
+
+/// Everything in `over`, and what else is in `base`.
+pub fn Maps.patch(mut m: Maps, base: u32, over: u32) -> u32 { m.patch_at(base, over, m.top) }
+
+pub fn Maps.patch_at(mut m: Maps, base: u32, over: u32, size: u32) -> u32 {
+    if over == EMPTY || base == over { return base }
+    if base == EMPTY { return over }
+    let below = m.nodes[base.to_u64()]
+    let above = m.nodes[over.to_u64()]
+    let children = above
+    let is_over = true
+    let is_base = true
+    for i in 0..8 {
+        let child = if size > 1 {
+            m.patch_at(below[i], above[i], size / WIDTH)
+        } else if above[i] == NOTHING {
+            below[i]
+        } else {
+            above[i]
+        }
+        if child != above[i] { is_over = false }
+        if child != below[i] { is_base = false }
+        children[i] = child
+    }
+    if is_over { over } else if is_base { base } else { m.node(children) }
+}
+
+pub fn Maps.equal(m: Maps, a: u32, b: u32) -> bool { m.equal_at(a, b, m.top) }
+
+pub fn Maps.equal_at(m: Maps, a: u32, b: u32, size: u32) -> bool {
+    if a == b { return true }
+    // An empty branch has no other form than `EMPTY`.
+    if a == EMPTY || b == EMPTY { return false }
+    let x = m.nodes[a.to_u64()]
+    let y = m.nodes[b.to_u64()]
+    if size == 1 { return x == y }
+    for i in 0..8 { if !m.equal_at(x[i], y[i], size / WIDTH) { return false } }
+    true
+}
+
+/// The values in a map, by key.
+pub fn Maps.values(m: Maps, map: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    m.push_values(map, m.top, mut out)
+    out
+}
+
+pub fn Maps.push_values(m: Maps, at: u32, size: u32, mut out: Vec<u32>) {
+    if at == EMPTY { return }
+    for child in m.nodes[at.to_u64()] {
+        if child == NOTHING { continue }
+        if size == 1 { out.push(child - 1) } else { m.push_values(child, size / WIDTH, mut out) }
+    }
+}

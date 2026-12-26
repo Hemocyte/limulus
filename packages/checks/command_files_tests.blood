@@ -1,0 +1,140 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkMkdirDashPM0" { check_finds("checkMkdirDashPM", "mkdir -p -m 0755 a/b") }
+
+test "prop_checkMkdirDashPM1" { check_finds("checkMkdirDashPM", "mkdir -pm 0755 $$dir") }
+
+test "prop_checkMkdirDashPM2" { check_finds("checkMkdirDashPM", "mkdir -vpm 0755 a/b") }
+
+test "prop_checkMkdirDashPM3" { check_finds("checkMkdirDashPM", "mkdir -pm 0755 -v a/b") }
+
+test "prop_checkMkdirDashPM4" { check_finds("checkMkdirDashPM", "mkdir --parents --mode=0755 a/b") }
+
+test "prop_checkMkdirDashPM5" { check_finds("checkMkdirDashPM", "mkdir --parents --mode 0755 a/b") }
+
+test "prop_checkMkdirDashPM6" { check_finds("checkMkdirDashPM", "mkdir -p --mode=0755 a/b") }
+
+test "prop_checkMkdirDashPM7" { check_finds("checkMkdirDashPM", "mkdir --parents -m 0755 a/b") }
+
+test "prop_checkMkdirDashPM8" { check_finds_nothing("checkMkdirDashPM", "mkdir -p a/b") }
+
+test "prop_checkMkdirDashPM9" { check_finds_nothing("checkMkdirDashPM", "mkdir -m 0755 a/b") }
+
+test "prop_checkMkdirDashPM10" { check_finds_nothing("checkMkdirDashPM", "mkdir a/b") }
+
+test "prop_checkMkdirDashPM11" { check_finds_nothing("checkMkdirDashPM", "mkdir --parents a/b") }
+
+test "prop_checkMkdirDashPM12" { check_finds_nothing("checkMkdirDashPM", "mkdir --mode=0755 a/b") }
+
+test "prop_checkMkdirDashPM13" { check_finds_nothing("checkMkdirDashPM", "mkdir_func -pm 0755 a/b") }
+
+test "prop_checkMkdirDashPM14" { check_finds_nothing("checkMkdirDashPM", "mkdir -p -m 0755 singlelevel") }
+
+test "prop_checkMkdirDashPM15" { check_finds_nothing("checkMkdirDashPM", "mkdir -p -m 0755 ../bin") }
+
+test "prop_checkMkdirDashPM16" { check_finds("checkMkdirDashPM", "mkdir -p -m 0755 ../bin/laden") }
+
+test "prop_checkMkdirDashPM17" { check_finds_nothing("checkMkdirDashPM", "mkdir -p -m 0755 ./bin") }
+
+test "prop_checkMkdirDashPM18" { check_finds("checkMkdirDashPM", "mkdir -p -m 0755 ./bin/laden") }
+
+test "prop_checkMkdirDashPM19" { check_finds_nothing("checkMkdirDashPM", "mkdir -p -m 0755 ./../bin") }
+
+test "prop_checkMkdirDashPM20" { check_finds_nothing("checkMkdirDashPM", "mkdir -p -m 0755 .././bin") }
+
+test "prop_checkMkdirDashPM21" { check_finds_nothing("checkMkdirDashPM", "mkdir -p -m 0755 ../../bin") }
+
+test "prop_checkDeprecatedTempfile1" { check_finds("checkDeprecatedTempfile", "var=$$(tempfile)") }
+
+test "prop_checkDeprecatedTempfile2" { check_finds_nothing("checkDeprecatedTempfile", "tempfile=$$(mktemp)") }
+
+test "prop_checkCatastrophicRm1" { check_finds("checkCatastrophicRm", "rm -r $$1/$$2") }
+
+test "prop_checkCatastrophicRm2" { check_finds("checkCatastrophicRm", "rm -r /home/$$foo") }
+
+test "prop_checkCatastrophicRm3" { check_finds_nothing("checkCatastrophicRm", "rm -r /home/$${USER:?}/*") }
+
+test "prop_checkCatastrophicRm4" { check_finds("checkCatastrophicRm", "rm -fr /home/$$(whoami)/*") }
+
+test "prop_checkCatastrophicRm5" { check_finds_nothing("checkCatastrophicRm", "rm -r /home/$${USER:-thing}/*") }
+
+test "prop_checkCatastrophicRm6" { check_finds("checkCatastrophicRm", "rm --recursive /etc/*$$config*") }
+
+test "prop_checkCatastrophicRm8" { check_finds("checkCatastrophicRm", "rm -rf /home") }
+
+test "prop_checkCatastrophicRm10" {
+    check_finds_nothing("checkCatastrophicRm", "rm -r \"$${DIR}\"/{.gitignore,.gitattributes,ci}")
+}
+
+test "prop_checkCatastrophicRm11" { check_finds("checkCatastrophicRm", "rm -r /{bin,sbin}/$$exec") }
+
+test "prop_checkCatastrophicRm12" { check_finds("checkCatastrophicRm", "rm -r /{{usr,},{bin,sbin}}/$$exec") }
+
+test "prop_checkCatastrophicRm13" { check_finds_nothing("checkCatastrophicRm", "rm -r /{{a,b},{c,d}}/$$exec") }
+
+test "prop_checkCatastrophicRm13A" { check_finds("checkCatastrophicRm", "rm -rf /usr /lib/nvidia-current/xorg/xorg") }
+
+test "prop_checkCatastrophicRm13B" { check_finds("checkCatastrophicRm", "rm -rf \"$$STEAMROOT/\"*") }
+
+test "prop_checkCatastrophicRm13C" { check_finds("checkCatastrophicRm", "rm -rf /boot/*") }
+
+test "prop_checkCatastrophicRm14" { check_finds("checkCatastrophicRm", "rm -rf /./etc") }
+
+test "prop_checkCatastrophicRm15" { check_finds("checkCatastrophicRm", "rm -rf /etc/../etc") }
+
+test "prop_checkCatastrophicRm16" { check_finds_nothing("checkCatastrophicRm", "rm -rf /usr/local/../etc") }
+
+test "prop_checkCatastrophicRm17" { check_finds("checkCatastrophicRm", "rm -rf /etc/..") }
+
+test "prop_checkCatastrophicRm18" { check_finds("checkCatastrophicRm", "rm -rf /./etc/*") }
+
+test "prop_checkCatastrophicRm19" { check_finds_nothing("checkCatastrophicRm", "rm -rf /etc/*/../foo") }
+
+test "prop_checkCatastrophicRm20" { check_finds("checkCatastrophicRm", "rm -rf \"$$x/../etc\"") }
+
+test "prop_checkCatastrophicRm21" { check_finds_nothing("checkCatastrophicRm", "rm -rf ../etc") }
+
+test "prop_checkCatastrophicRm22" { check_finds_nothing("checkCatastrophicRm", "rm -rf foo/../etc") }
+
+test "prop_checkCatastrophicRm23" { check_finds("checkCatastrophicRm", "rm -rf /etc/./") }
+
+test "prop_checkCatastrophicRm24" { check_finds("checkCatastrophicRm", "rm -rf /*/../etc/") }
+
+test "prop_checkCatastrophicRm25" { check_finds_nothing("checkCatastrophicRm", "rm -rf /etc/*/../etc") }
+
+test "prop_checkCatastrophicRm26" { check_finds_nothing("checkCatastrophicRm", "rm -rf /usr/*/../local/etc") }
+
+test "prop_checkCatastrophicRm27" { check_finds("checkCatastrophicRm", "rm /bin/*") }
+
+test "prop_checkCatastrophicRm28" { check_finds_nothing("checkCatastrophicRm", "rm /bin") }
+
+test "prop_checkCatastrophicRm29" { check_finds_nothing("checkCatastrophicRm", "rm '/bin/*'") }
+
+test "prop_checkCatastrophicRm30" { check_finds_nothing("checkCatastrophicRm", "rm /home/$$foo") }
+
+test "prop_checkCatastrophicRm31" { check_finds("checkCatastrophicRm", "rm /home/*$$foo*") }
+
+test "prop_checkMvArguments1" { check_finds("checkMvArguments", "mv 'foo bar'") }
+
+test "prop_checkMvArguments2" { check_finds_nothing("checkMvArguments", "mv foo bar") }
+
+test "prop_checkMvArguments3" { check_finds_nothing("checkMvArguments", "mv 'foo bar'{,bak}") }
+
+test "prop_checkMvArguments4" { check_finds_nothing("checkMvArguments", "mv \"$$@\"") }
+
+test "prop_checkMvArguments5" { check_finds_nothing("checkMvArguments", "mv -t foo bar") }
+
+test "prop_checkMvArguments6" { check_finds_nothing("checkMvArguments", "mv --target-directory=foo bar") }
+
+test "prop_checkMvArguments7" { check_finds_nothing("checkMvArguments", "mv --target-direc=foo bar") }
+
+test "prop_checkMvArguments8" { check_finds_nothing("checkMvArguments", "mv --version") }
+
+test "prop_checkMvArguments9" { check_finds_nothing("checkMvArguments", "mv \"$${!var}\"") }
+
+test "prop_checkChmodDashr1" { check_finds("checkChmodDashr", "chmod -r 0755 dir") }
+
+test "prop_checkChmodDashr2" { check_finds_nothing("checkChmodDashr", "chmod -R 0755 dir") }
+
+test "prop_checkChmodDashr3" { check_finds_nothing("checkChmodDashr", "chmod a-r dir") }

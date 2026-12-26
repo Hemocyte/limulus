@@ -1,0 +1,28 @@
+/// A program that isn't part of Limulus and uses its packages as Git dependencies.
+/// scripts/test-consumer adds those, runs it and compares what it prints with expected.txt.
+namespace consumer
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let script = "#!/bin/sh\ncd $$1\nrm -r $$2/*\n"
+    let options = limulus.Options { filename: "deploy.sh", shell: .Some(.Sh), excluded: [2086] }
+    let found = provide { limulus.ScriptFiles.Absent } { limulus.check(script, options) }
+    for f in found {
+        std.sys.Stdio.write_out("${f.start.line}:${f.start.column} ${f.severity} SC${f.code} ${f.message}\n")?
+    }
+
+    let gcc = formats.Formatter.new(.Gcc, false, 0)
+    let contents: Map<str, Result<str, str>> = Map.new()
+    contents.insert("deploy.sh", .Ok(script.clone()))
+    let shown = gcc.checked(formats.Checked { file: "deploy.sh", findings: found, contents })
+    std.sys.Stdio.write_out(shown.out)?
+
+    let settings = editorconfig.directives("[*.sh]\nshellcheck.disable = SC2086\n", "deploy.sh") ?? "none\n"
+    std.sys.Stdio.write_out(settings)?
+
+    let parsed = shell.parse_script(script, shell.ParseOptions {})
+    let commands: u64 = 0
+    if parsed.tree is .Some(tree) {
+        for id in tree.walk() { if tree.kind(id) is .SimpleCommand { .. } { commands += 1 } }
+    }
+    std.sys.Stdio.write_out("$commands commands, ${unicode.is_letter('é')}\n")?
+}

@@ -1,0 +1,274 @@
+/// Finds problems in shell scripts, exactly like ShellCheck 0.12.0.
+///
+/// `check` takes a script and gives its findings. It does no I/O of its own: what it
+/// needs from other files comes from the `ScriptFiles` service, for which
+/// `ScriptFiles.Absent` does if there are no files.
+///
+///     provide { limulus.ScriptFiles.Absent } { limulus.check("#!/bin/sh\necho $$1\n", limulus.Options {}) }
+namespace limulus
+
+/// A line and a column, both from 1. A column counts characters, with a tab stop
+/// every 8 columns. `Finding.on_characters` counts a tab as one character.
+@derive(Copy, Eq, Ord, Show)
+pub struct Place {
+    pub line: u32
+    pub column: u32
+}
+
+@derive(Eq, Show)
+pub struct Finding {
+    /// The file it's in, which can also be a sourced file or the configuration.
+    pub file: str
+    pub start: Place
+    /// Just after the last character.
+    pub end: Place
+    pub severity: shell.Severity
+    /// The number after `SC`.
+    pub code: u32
+    pub message: str
+    pub fix: Option<Fix> = .None
+}
+
+/// Changes that solve a problem when they're made together.
+@derive(Eq, Show)
+pub struct Fix {
+    pub replacements: Vec<Replacement>
+}
+
+@derive(Eq, Show)
+pub struct Replacement {
+    pub file: str
+    pub start: Place
+    pub end: Place
+    pub text: str
+    /// The highest goes first when several change the same place.
+    pub precedence: u32
+    /// Whether what's inserted at the same place later goes before `text`, not after it.
+    pub before: bool
+}
+
+/// How far data flow is followed.
+@derive(Copy, Eq, Show)
+pub enum DataFlow {
+    /// Not at all.
+    Off
+    /// Up to sourced files.
+    Local
+    /// Into sourced files.
+    Full
+}
+
+pub struct Options {
+    /// The script's name in findings. Its extension can tell the dialect.
+    pub filename: str = "-"
+    /// The dialect, whatever the script says.
+    pub shell: Option<shell.Shell> = .None
+    /// The least severe findings to give.
+    pub severity: shell.Severity = .Style
+    /// Codes to leave out.
+    pub excluded: Vec<u32> = []
+    /// The only codes to give. `excluded` doesn't count then.
+    pub included: Option<Vec<u32>> = .None
+    /// The optional checks to run by name, or `all`.
+    pub optional_checks: Vec<str> = []
+    /// Also give the findings in sourced files.
+    pub check_sourced: bool = false
+    /// Don't ask for a configuration file.
+    pub ignore_config: bool = false
+    pub data_flow: Option<DataFlow> = .None
+}
+
+/// A file that a script sources, as found by `ScriptFiles.source`.
+pub struct SourcedFile {
+    /// The path for findings in it.
+    pub path: str
+    /// Its text, or why it can't be used, for SC1091.
+    pub content: Result<str, str>
+}
+
+/// What `check` needs from the file system.
+pub service ScriptFiles {
+    /// The name and text of the `.shellcheckrc` for a script.
+    fn config(script: str) -> Option<(str, str)>;
+    /// The file that `script` sources as `request.name`.
+    fn source(script: str, request: shell.Request) -> SourcedFile;
+}
+
+/// No files besides the script, like ShellCheck without `-x`.
+pub layer ScriptFiles.Absent: ScriptFiles {
+    fn config(script: str) -> Option<(str, str)> { .None }
+    fn source(script: str, request: shell.Request) -> SourcedFile {
+        let why = if request.external is .Some(allowed) && !allowed {
+            "${request.name} was not specified as input, and external files were disabled via directive."
+        } else {
+            "${request.name} was not specified as input (see shellcheck -x)."
+        }
+        SourcedFile { path: request.name.clone(), content: .Err(why) }
+    }
+}
+
+/// The findings in a script, by file, line, column, severity, code and message.
+pub fn check(script: str, options: Options) -> Vec<Finding> needs { ScriptFiles } {
+    let asked = Asked { config: if options.ignore_config { .None } else { ScriptFiles.config(options.filename) } }
+    let started = start(script, options, asked)
+    while true {
+        for r in started.needs() { asked.add(r, ScriptFiles.source(options.filename, r)) }
+        if started.settle(asked) { break }
+        started = start(script, options, asked)
+    }
+    finish(move started, options)
+}
+
+/// The files that `check_with` asked for so far.
+pub struct Asked {
+    pub config: Option<(str, str)> = .None
+    pub sources: Vec<shell.Answer> = []
+}
+
+pub fn Asked.add(mut a: Asked, request: shell.Request, file: SourcedFile) {
+    a.sources.push(shell.Answer { request: request.clone(), file: file.path.clone(), content: file.content.clone() })
+}
+
+pub enum Step {
+    Findings { found: Vec<Finding> }
+    /// Files that the script sources. Add each to `Asked` and check again.
+    Needs { files: Vec<shell.Request> }
+}
+
+/// `check` for a caller that finds the files itself, without a service.
+pub fn check_with(script: str, options: Options, asked: Asked) -> Step {
+    let started = start(script, options, asked)
+    if !started.needs().is_empty() { return .Needs(started.needs().to_vec()) }
+    .Findings(finish(move started, options))
+}
+
+/// A script that's parsed, but may wait for files that it sources.
+///
+/// `start`, `settle` and `finish` do what `check_with` does, but only parse again when there
+/// is a file to include. Call `finish` when `needs` is empty or `settle` gives true.
+pub struct Started { parsed: shell.ParseResult }
+
+pub fn start(script: str, options: Options, asked: Asked) -> Started {
+    let parsed = shell.parse_script(script, shell.ParseOptions {
+        filename: options.filename.clone(),
+        check_sourced: options.check_sourced,
+        shell: options.shell,
+        config: asked.config.clone(),
+        sources: asked.sources.clone(),
+    })
+    Started { parsed }
+}
+
+/// The files to add to `Asked`.
+pub fn Started.needs(s: Started) -> [shell.Request] from { s } { s.parsed.requests }
+
+/// Whether the answers complete it. If not, `start` again with them.
+pub fn Started.settle(mut s: Started, asked: Asked) -> bool { s.parsed.settle(asked.sources) }
+
+pub fn finish(move started: Started, options: Options) -> Vec<Finding> { findings(move started.parsed, options) }
+
+/// The checks that only run if they're asked for, by name.
+pub fn optional_checks() -> Vec<checks.OptionalCheck> { checks.optional_checks() }
+
+pub fn is_optional_check(name: str) -> bool { optional_checks().any { c => c.name == name } }
+
+priv fn findings(move parsed: shell.ParseResult, options: Options) -> Vec<Finding> {
+    let out: Vec<Finding> = []
+    for note in parsed.notes {
+        if !wanted(note.severity, note.code, options) { continue }
+        out.push(Finding {
+            file: parsed.files[note.range.start.file.to_u64()].clone(),
+            start: place(note.range.start),
+            end: place(note.range.end),
+            severity: note.severity,
+            code: note.code,
+            message: note.message.clone(),
+        })
+    }
+    let files = parsed.files.clone()
+    if move parsed.tree is .Some(tree) { analyze(tree, files, options, mut out) }
+    sorted(out)
+}
+
+/// Adds the findings of the checks that work on the tree.
+priv fn analyze(move tree: shell.Tree, files: Vec<str>, options: Options, mut out: Vec<Finding>) {
+    let s = analysis.Script.new(tree, analysis.Setup {
+        dialect: options.shell,
+        fallback: shell.shell_for_filename(options.filename),
+        depth: match options.data_flow {
+            .Some(.Off) => .Some(.Off)
+            .Some(.Local) => .Some(.Local)
+            .Some(.Full) => .Some(.Full)
+            .None => .None
+        },
+    })
+    let notes = checks.run(s, options.optional_checks)
+    for note in s.kept(notes, options.check_sourced) {
+        if !wanted(note.severity, note.code, options) { continue }
+        let range = s.tree.range(note.node)
+        let fix: Option<Fix> = .None
+        if note.fix is .Some(changes) {
+            fix = .Some(Fix { replacements: [replacement(c, files) for c in changes.changes] })
+        }
+        out.push(Finding {
+            file: files[range.start.file.to_u64()].clone(),
+            start: place(range.start),
+            end: place(range.end),
+            severity: note.severity,
+            code: note.code,
+            message: note.message.clone(),
+            fix,
+        })
+    }
+}
+
+priv fn replacement(c: analysis.Change, files: Vec<str>) -> Replacement {
+    Replacement {
+        file: files[c.range.start.file.to_u64()].clone(),
+        start: place(c.range.start),
+        end: place(c.range.end),
+        text: c.text.clone(),
+        precedence: c.precedence,
+        before: c.before,
+    }
+}
+
+priv fn place(at: shell.Position) -> Place { Place { line: at.line, column: at.column } }
+
+priv fn wanted(severity: shell.Severity, code: u32, options: Options) -> bool {
+    if severity > options.severity { return false }
+    match options.included {
+        .Some(codes) => codes.contains(code)
+        .None => !options.excluded.contains(code)
+    }
+}
+
+/// Sorts findings and leaves out those that occur twice.
+priv fn sorted(move found: Vec<Finding>) -> Vec<Finding> {
+    let all = found
+    all.sort_by { a, b => order(a, b) }
+    let out: Vec<Finding> = []
+    for f in all {
+        // Equal ones have the same order, so they're next to each other.
+        let from = out.len()
+        while from > 0 && order(out[from - 1], f) is .Equal { from -= 1 }
+        let known = false
+        for i in from..out.len() {
+            if out[i] == f { known = true }
+        }
+        if !known { out.push(f.clone()) }
+    }
+    out
+}
+
+priv fn order(a: Finding, b: Finding) -> Ordering {
+    let by_file = std.text.cmp(a.file, b.file)
+    if !(by_file is .Equal) { return by_file }
+    let by_place = a.start.cmp(b.start)
+    if !(by_place is .Equal) { return by_place }
+    let by_severity = a.severity.cmp(b.severity)
+    if !(by_severity is .Equal) { return by_severity }
+    let by_code = a.code.cmp(b.code)
+    if !(by_code is .Equal) { return by_code }
+    std.text.cmp(a.message, b.message)
+}

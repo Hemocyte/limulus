@@ -1,0 +1,144 @@
+/// Which steps always run after which others.
+namespace analysis
+
+/// For each step, a range of numbers that holds the ranges of the steps it
+/// post-dominates, which are those after which it always runs. It's (0, 0) for a step
+/// from which the end of the script can't be reached.
+priv fn post_dominated(g: Graph, end: u32) -> Vec<(u32, u32)> {
+    let count = g.steps.len()
+    let links = Links { out_of: Vec.filled(count, NOWHERE), into: Vec.filled(count, NOWHERE) }
+    for edge in g.edges { if edge.kind is .Flow | .Exit { links.add(edge.from, edge.to) } }
+    let original = links.all.len()
+    // A subshell is entered from the step that runs it, and what follows that step
+    // follows the end of the subshell. ShellCheck builds this from an incomplete list of
+    // edges: those between the step and steps with lower numbers are missing. So it
+    // often finds no way to the end from what comes before a subshell. The findings
+    // depend on that, so it's the same here.
+    let terminals: Vec<u32> = []
+    for i in 0..count {
+        let step = i.to_u32()
+        match g.steps[i] {
+            .ExecuteSubshell { entry, exit } => {
+                let at = links.out_of[exit.to_u64()]
+                while at != NOWHERE {
+                    links.all[at.to_u64()].gone = true
+                    at = links.all[at.to_u64()].next_out
+                }
+                at = links.out_of[i]
+                while at != NOWHERE {
+                    let link = links.all[at.to_u64()]
+                    if !link.gone && link.to >= step { links.add(exit, link.to) }
+                    links.all[at.to_u64()].gone = true
+                    at = link.next_out
+                }
+                at = links.into[i]
+                while at != NOWHERE {
+                    if links.all[at.to_u64()].from <= step { links.all[at.to_u64()].gone = true }
+                    at = links.all[at.to_u64()].next_in
+                }
+                links.add(step, entry)
+            }
+            .UnresolvedExit => terminals.push(step)
+            .Effects(list) => {
+                for effect in list { if effect is .DefineFunction { exit, .. } { terminals.push(exit) } }
+            }
+            _ => ()
+        }
+    }
+    // What led to the end at first still does.
+    let at = links.into[end.to_u64()]
+    while at != NOWHERE {
+        if at.to_u64() < original { links.all[at.to_u64()].gone = false }
+        at = links.all[at.to_u64()].next_in
+    }
+    for s in terminals { links.add(s, end) }
+
+    // Number the steps from the end backward, depth first.
+    let number: Vec<u32> = Vec.filled(count, NOWHERE)
+    let order: Vec<u32> = []
+    let parent: Vec<u32> = []
+    let stack: Vec<(u32, u32)> = [(end, 0)]
+    while stack.try_pop() is .Some(top) {
+        let (step, from) = top
+        if number[step.to_u64()] != NOWHERE { continue }
+        let n = order.len().to_u32()
+        number[step.to_u64()] = n
+        order.push(step)
+        parent.push(from)
+        let at = links.into[step.to_u64()]
+        while at != NOWHERE {
+            let link = links.all[at.to_u64()]
+            if !link.gone && number[link.from.to_u64()] == NOWHERE { stack.push((link.from, n)) }
+            at = link.next_in
+        }
+    }
+    // Start from the parents, which are a superset, and take away until it settles.
+    let changed = true
+    while changed {
+        changed = false
+        for i in 1..order.len() {
+            let best: Option<u32> = .None
+            let at = links.out_of[order[i].to_u64()]
+            while at != NOWHERE {
+                let link = links.all[at.to_u64()]
+                at = link.next_out
+                let l = number[link.to.to_u64()]
+                if link.gone || l == NOWHERE { continue }
+                best = .Some(if best is .Some(b) { common(parent, b, l) } else { l })
+            }
+            if best is .Some(b) && b != parent[i] {
+                parent[i] = b
+                changed = true
+            }
+        }
+    }
+    // Number the tree of dominators, so that a subtree is a range.
+    let size: Vec<u32> = Vec.filled(order.len(), 1)
+    for k in 1..order.len() {
+        let i = order.len() - k
+        size[parent[i].to_u64()] += size[i]
+    }
+    let start: Vec<u32> = Vec.filled(order.len(), 1)
+    let free: Vec<u32> = Vec.filled(order.len(), 2)
+    for i in 1..order.len() {
+        let p = parent[i].to_u64()
+        start[i] = free[p]
+        free[p] += size[i]
+        free[i] = start[i] + 1
+    }
+    let out: Vec<(u32, u32)> = Vec.filled(count, (0, 0))
+    for i in 0..order.len() { out[order[i].to_u64()] = (start[i], start[i] + size[i]) }
+    out
+}
+
+/// An edge between two steps, in a list of those out of `from` and one of those into `to`.
+@derive(Copy)
+priv struct Link {
+    from: u32
+    to: u32
+    next_out: u32
+    next_in: u32
+    gone: bool = false
+}
+
+priv struct Links {
+    all: Vec<Link> = []
+    /// The first link out of each step and into each step.
+    out_of: Vec<u32>
+    into: Vec<u32>
+}
+
+priv fn Links.add(mut links: Links, from: u32, to: u32) {
+    let at = links.all.len().to_u32()
+    links.all.push(Link { from, to, next_out: links.out_of[from.to_u64()], next_in: links.into[to.to_u64()] })
+    links.out_of[from.to_u64()] = at
+    links.into[to.to_u64()] = at
+}
+
+/// The nearest step that both have above them. Those above have lower numbers.
+priv fn common(parent: Vec<u32>, a: u32, b: u32) -> u32 {
+    let x = a
+    let y = b
+    while x != y { if x > y { x = parent[x.to_u64()] } else { y = parent[y.to_u64()] } }
+    x
+}

@@ -1,0 +1,7 @@
+2:1 Severity.Warning SC2164 Use 'cd ... || exit' or 'cd ... || return' in case cd fails.
+3:7 Severity.Warning SC2115 Use "${var:?}" to ensure this never expands to /* .
+deploy.sh:2:1: warning: Use 'cd ... || exit' or 'cd ... || return' in case cd fails. [SC2164]
+deploy.sh:3:7: warning: Use "${var:?}" to ensure this never expands to /* . [SC2115]
+
+disable=SC2086
+2 commands, true

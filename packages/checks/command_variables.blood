@@ -1,0 +1,248 @@
+/// Commands that set, declare or read variables and aliases.
+namespace checks
+
+/// The variable that a word expands and nothing else: `$foo`, but not `hello $foo`.
+priv fn single_variable(s: analysis.Script, id: shell.NodeId) -> Option<str> {
+    let parts = s.tree.word_parts(id)
+    if parts.len() != 1 { return .None }
+    let .Parameter { content, .. } = s.kind(parts[0]) else { return .None }
+    let text = s.tree.simplified(content)
+    if shell.braced_reference(text) == text { .Some(text) } else { .None }
+}
+
+/// Where to report the start of a word.
+priv fn head(s: analysis.Script, id: shell.NodeId) -> shell.NodeId {
+    if s.kind(id) is .Word(parts) && !parts.is_empty() { parts[0] } else { id }
+}
+
+pub fn check_set_assignment(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let words = c.arguments()
+    if words.is_empty() { return }
+    let text = ""
+    match s.kind(words[0]) {
+        .Word(parts) => {
+            for p in parts { if s.kind(p) is .Literal(t) { text.push(t) } else { text.push("*") } }
+        }
+        _ => text = "*"
+    }
+    if (words.len() > 1 && shell.is_variable_name(text)) || text.contains("=") {
+        out.warn(words[0], 2121, "To assign a variable, use just 'var=value', no 'set ..'.")
+    }
+}
+
+pub fn check_exported_expansions(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    for word in c.arguments() {
+        if single_variable(s, word) is .Some(name) {
+            out.warn(word, 2163, "This does not export '$name'. Remove $$/$${} for that, or use $${var?} to quiet.")
+        }
+    }
+}
+
+pub fn check_read_expansions(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let words = c.arguments()
+    for o in s.tree.gnu_opts(shell.data.FLAGS_FOR_READ[0], words) ?? [] {
+        if o.name != "" && o.name != "a" { continue }
+        // $1 and the like can't be meant.
+        if single_variable(s, o.value) is .Some(name) && shell.is_variable_name(name) {
+            out.warn(o.value, 2229, "This does not read '$name'. Remove $$/$${} for that, or use $${var?} to quiet.")
+        }
+    }
+    for word in words {
+        if s.tree.word_parts(word).any({ p => s.kind(p) is .Glob(text) && text.starts_with("[") }) {
+            out.warn(word, 2313, "Quote array indices to avoid them expanding as globs.")
+        }
+    }
+}
+
+pub fn check_aliases_uses_args(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    for word in c.arguments() {
+        let text = s.tree.literal_or(word, "_")
+        if text.contains("=") && uses_positional(text) {
+            out.error(word, 2142, "Aliases can't use positional parameters. Use a function.")
+        }
+    }
+}
+
+/// Whether text has something like `$1`, `${1` or `$@`.
+priv fn uses_positional(text: str) -> bool {
+    let before: u32 = 0
+    let last: u32 = 0
+    for c: u32 in text.chars() {
+        if (is_digit(c) || c == '*' || c == '@') && (last == '$' || (last == '{' && before == '$')) { return true }
+        before = last
+        last = c
+    }
+    false
+}
+
+pub fn check_aliases_expand_early(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    for word in c.arguments() {
+        if !s.tree.simplified(word).contains("=") { continue }
+        for p in s.tree.word_parts(word) {
+            if s.tree.is_literal(p) { continue }
+            out.warn(p, 2139, "This expands when defined, not when used. Consider escaping.")
+            break
+        }
+    }
+}
+
+pub fn check_unset_globs(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    for word in c.arguments() {
+        if s.tree.is_glob(word) { out.warn(word, 2184, "Quote arguments to unset so they're not glob expanded.") }
+    }
+}
+
+pub fn check_local_scope(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    // Ksh allows it, and sh doesn't have `local`.
+    if s.dialect is .Ksh | .Sh || s.path(c.id).any({ p => s.tree.is_function_like(p) }) { return }
+    out.error(c.place(s), 2168, "'local' is only valid in functions.")
+}
+
+pub fn check_multiple_declaring(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    for word in c.arguments() {
+        if s.tree.unquoted_literal(word) is .Some(text) && shell.one_of(text, shell.data.DECLARING_COMMANDS) {
+            out.error(word, 2316, "This applies ${c.name} to the variable named $text, which is probably not what you want. Use a separate command or the appropriate `declare` options instead.")
+        }
+    }
+}
+
+pub fn check_let_usage(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    if analysis.supports_arrays(s.dialect) { out.style(c.id, 2219, "Instead of 'let expr', prefer (( expr )) .") }
+}
+
+/// Like `check_second_arg_is_comparison`, but for arguments of `local`, `declare` and
+/// the like.
+pub fn check_arg_comparison(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    for word in c.arguments() {
+        if s.tree.leading_unquoted(word) is .Some(text) {
+            if text.starts_with("=") { out.error(head(s, word), 2290, "Remove spaces around = to assign.") }
+            if text.starts_with("+=") { out.error(head(s, word), 2290, "Remove spaces around += to append.") }
+        }
+        // `let` takes arithmetic, where "x=" isn't an assignment yet.
+        if c.name == "let" && s.tree.trailing_unquoted_literal(word) is .Some(end) && (s.tree.literal(end) ?? "").ends_with("=") {
+            out.error(end, 2290, "Remove spaces around = to assign.")
+        }
+    }
+}
+
+pub fn check_masked_returns(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let flags = c.flags(s)
+    let read_only = c.name == "readonly" || shell.has(flags, "r")
+    // `local x; x=$(false); local -r x` would be annoying, so that's left alone.
+    if read_only && !shell.has(flags, "g") && shell.one_of(c.name, ["local", "declare", "typeset"])
+        && s.path(c.id).any({ p => has_scope(s, p) })
+    {
+        return
+    }
+    for word in c.arguments() {
+        let .Assignment { value, .. } = s.kind(word) else { continue }
+        if s.tree.word_parts(value).any({ p => s.kind(p) is .Backticks(_) | .CommandSubstitution(_) | .BraceSubstitution { .. } }) {
+            out.warn(word, 2155, "Declare and assign separately to avoid masking return values.")
+        }
+    }
+}
+
+/// Whether variables can be local to a node. In ksh, only functions with `function` have
+/// their own.
+priv fn has_scope(s: analysis.Script, id: shell.NodeId) -> bool {
+    match s.kind(id) {
+        .BatsTest { .. } => true
+        .Function { keyword, .. } => keyword || !(s.dialect is .Ksh)
+        _ => false
+    }
+}
+
+pub fn check_backreferencing_declaration(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let .Some(flow) = s.flow else { return }
+    let earlier: Map<str, shell.NodeId> = Map.new()
+    for word in c.arguments() {
+        let name = ""
+        let used: Vec<shell.NodeId> = [word]
+        if s.kind(word) is .Assignment { name: set, indices, value, .. } {
+            name = set.clone()
+            used = [value]
+            used.append_cloned(indices)
+        }
+        if !earlier.is_empty() {
+            for id in used {
+                for read in flow.reads(id) {
+                    let .Some(assignment) = earlier.lookup(read) else { continue }
+                    out.warn(assignment, 2318, "This assignment is used again in this '${c.name}', but won't have taken effect. Use two '${c.name}'s.")
+                }
+            }
+        }
+        if name != "" { earlier.insert(name, word) }
+    }
+}
+
+pub fn check_while_getopts_case(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let words = c.arguments()
+    if words.len() < 2 { return }
+    let .Some(options) = s.tree.literal(words[0]) else { return }
+    let .Some(variable) = s.tree.literal(words[1]) else { return }
+    let body: Vec<shell.NodeId> = []
+    for p in s.path(c.id) {
+        if s.kind(p) is .Script { .. } { return }
+        if s.kind(p) is .While { body: inside, .. } {
+            body = inside.clone()
+            break
+        }
+    }
+    let found: Option<shell.NodeId> = .None
+    for b in body { if found is .None { found = case_in(s, b) } }
+    let .Some(id) = found else { return }
+    let .Case { word, items } = s.kind(id) else { return }
+    // It has to be a `case` on the variable, which nothing else changes.
+    let parts = s.tree.word_parts(word)
+    if parts.len() != 1 { return }
+    let .Parameter { content, .. } = s.kind(parts[0]) else { return }
+    let named = s.tree.word_parts(content)
+    if named.len() != 1 || !(s.kind(named[0]) is .Literal(text) && text == variable) { return }
+    if body.any({ b => s.modifies(b, variable) }) { return }
+
+    let handled: Map<str, shell.NodeId> = Map.new()
+    let other = false
+    for item in items {
+        for p in item.patterns {
+            match s.tree.literal(p) {
+                .Some(text) => handled.insert(text, p)
+                .None => other = true
+            }
+        }
+    }
+    let asked: Set<str> = Set.new()
+    for ch: u32 in options.chars() { if ch != ':' { asked.insert(std.text.from_scalar(ch)) } }
+    if !other {
+        for ch: u32 in options.chars() {
+            let option = std.text.from_scalar(ch)
+            if ch != ':' && !handled.contains(option) {
+                out.warn(id, 2213, "getopts specified -${shell.escape_for_message(option)}, but it's not handled by this 'case'.")
+            }
+        }
+        if !handled.contains("*") && !handled.contains("?") {
+            out.warn(id, 2220, "Invalid flags are not handled. Add a *) case.")
+        }
+    }
+    for item in handled.entries() {
+        if asked.contains(item.0) || item.0 == "*" || item.0 == ":" || item.0 == "?" { continue }
+        out.warn(item.1, 2214, "This case is not specified by getopts.")
+    }
+}
+
+priv fn case_in(s: analysis.Script, id: shell.NodeId) -> Option<shell.NodeId> {
+    let at = id
+    while true {
+        match s.kind(at) {
+            .Annotated { command, .. } => at = command
+            .Pipeline { commands, .. } => {
+                if commands.len() != 1 { return .None }
+                at = commands[0]
+            }
+            .Redirected { command, .. } => {
+                return if s.kind(command) is .Case { .. } { .Some(command) } else { .None }
+            }
+            _ => return .None
+        }
+    }
+    .None
+}

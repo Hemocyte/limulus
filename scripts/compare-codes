@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Compares the `SC` codes in ShellCheck's source with those in Limulus, and says which of
+them ShellCheck reported in the comparisons whose answers are in .tools/cache.
+
+    scripts/compare-codes --save FILE    also writes the codes that came up to a file
+    scripts/compare-codes --also FILE..  counts those in such files too
+"""
+import argparse, json, pathlib, re, sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+import programs
+
+CODE = re.compile(r"(?<![\w.])([123]\d{3})(?![\w.])")
+
+
+def upstream():
+    """The numbers in ShellCheck's code, without tests, comments and text."""
+    found = {}
+    for path in sorted((programs.SOURCE / "src").rglob("*.hs")):
+        text = "\n".join("" if x.startswith("prop_") else x for x in path.read_text().splitlines())
+        text = re.sub(r"\{-.*?-\}", "", text, flags=re.S)
+        text = re.sub(r'"(?:[^"\\\n]|\\.)*"', '""', text)
+        text = re.sub(r"(?m)(^|\s)--+ .*$", "", text)
+        text = re.sub(r"\btake 1000\b", "", text)
+        for code in CODE.findall(text):
+            found.setdefault(int(code), path.name)
+    return found
+
+
+def limulus():
+    found = set()
+    for path in (programs.ROOT / "packages").rglob("*.blood"):
+        if not path.name.endswith("_tests.blood"):
+            text = re.sub(r"(?m)//.*$", "", path.read_text())
+            text = re.sub(r'"(?:[^"\\\n]|\\.)*"', '""', text)
+            found |= {int(c) for c in CODE.findall(text)}
+    return found
+
+
+# A code in `json`, `checkstyle`, `gcc` and `tty`. The scripts that some formats quote have codes in directives.
+FINDING = re.compile(rb'"code":(\d+)|ShellCheck\.SC(\d+)|\[SC(\d+)\]|\bSC(\d+) \((?:error|warning|info|style)\)')
+
+
+def reported():
+    """The codes that ShellCheck gave in the comparisons whose answers are kept."""
+    found = set()
+    for path in programs.CACHE.rglob("*"):
+        if path.is_file():
+            found |= {int("".join(map(bytes.decode, codes))) for codes in FINDING.findall(path.read_bytes())}
+    return found
+
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("--save", type=pathlib.Path)
+parser.add_argument("--also", type=pathlib.Path, nargs="+", default=[])
+options = parser.parse_args()
+theirs, ours, seen = upstream(), limulus(), reported()
+for path in options.also:
+    seen |= set(json.loads(path.read_text()))
+if options.save:
+    options.save.write_text(json.dumps(sorted(seen)))
+missing = sorted(set(theirs) - ours)
+print(f"{len(theirs)} codes in ShellCheck, {len(missing)} missing in Limulus", *[f"SC{c} ({theirs[c]})" for c in missing])
+print(f"{len(seen & set(theirs))} of them came up in comparisons. Not:", *[f"SC{c}" for c in sorted(set(theirs) - seen)])
+sys.exit(1 if missing else 0)

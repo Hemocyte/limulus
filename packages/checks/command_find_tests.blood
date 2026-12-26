@@ -1,0 +1,86 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkFindNameGlob1" { check_finds("checkFindNameGlob", "find / -name *.php") }
+
+test "prop_checkFindNameGlob2" { check_finds("checkFindNameGlob", "find / -type f -ipath *(foo)") }
+
+test "prop_checkFindNameGlob3" { check_finds_nothing("checkFindNameGlob", "find * -name '*.php'") }
+
+test "prop_checkFindExecWithSingleArgument1" { check_finds("checkFindExecWithSingleArgument", "find . -exec 'cat {} | wc -l' \\;") }
+
+test "prop_checkFindExecWithSingleArgument2" { check_finds("checkFindExecWithSingleArgument", "find . -execdir 'cat {} | wc -l' +") }
+
+test "prop_checkFindExecWithSingleArgument3" { check_finds_nothing("checkFindExecWithSingleArgument", "find . -exec wc -l {} \\;") }
+
+test "prop_checkInjectableFindSh1" { check_finds("checkInjectableFindSh", "find . -exec sh -c 'echo {}' \\;") }
+
+test "prop_checkInjectableFindSh2" { check_finds("checkInjectableFindSh", "find . -execdir bash -c 'rm \"{}\"' ';'") }
+
+test "prop_checkInjectableFindSh3" {
+    check_finds_nothing("checkInjectableFindSh", "find . -ok sh -c 'rm \"$$@\"' _ {} \\;")
+}
+
+test "prop_checkFindActionPrecedence1" {
+    check_finds("checkFindActionPrecedence", "find . -name '*.wav' -o -name '*.au' -exec rm {} +")
+}
+
+test "prop_checkFindActionPrecedence2" {
+    check_finds_nothing("checkFindActionPrecedence", "find . -name '*.wav' -o \\( -name '*.au' -exec rm {} + \\)")
+}
+
+test "prop_checkFindActionPrecedence3" {
+    check_finds_nothing("checkFindActionPrecedence", "find . -name '*.wav' -o -name '*.au'")
+}
+
+test "prop_checkFindWithoutPath1" { check_finds("checkFindWithoutPath", "find -type f") }
+
+test "prop_checkFindWithoutPath2" { check_finds("checkFindWithoutPath", "find") }
+
+test "prop_checkFindWithoutPath3" { check_finds_nothing("checkFindWithoutPath", "find . -type f") }
+
+test "prop_checkFindWithoutPath4" { check_finds_nothing("checkFindWithoutPath", "find -H -L \"$$path\" -print") }
+
+test "prop_checkFindWithoutPath5" { check_finds_nothing("checkFindWithoutPath", "find -O3 .") }
+
+test "prop_checkFindWithoutPath6" { check_finds_nothing("checkFindWithoutPath", "find -D exec .") }
+
+test "prop_checkFindWithoutPath7" { check_finds_nothing("checkFindWithoutPath", "find --help") }
+
+test "prop_checkFindWithoutPath8" { check_finds_nothing("checkFindWithoutPath", "find -Hx . -print") }
+
+test "prop_checkFindWithoutPath9" { check_finds_nothing("checkFindWithoutPath", "find -files0-from - < file") }
+
+test "prop_checkFindWithoutPath10" {
+    check_finds_nothing("checkFindWithoutPath", "find -files0-from 'paths list.nul' -print")
+}
+
+test "prop_checkFindWithoutPath11" {
+    check_finds_nothing("checkFindWithoutPath", "find -L '-files0-from' \"$$paths\" -print")
+}
+
+test "prop_checkFindWithoutPath12" { check_finds("checkFindWithoutPath", "find -L") }
+
+test "prop_checkFindWithoutPath13" { check_finds("checkFindWithoutPath", "find -L -files0-from") }
+
+test "prop_checkFindWithoutPath14" { check_finds("checkFindWithoutPath", "find -name '-files0-from' -print") }
+
+test "prop_checkFindWithoutPath15" { check_finds("checkFindWithoutPath", "find -exec echo -files0-from {} \\;") }
+
+test "prop_checkFindRedirections1" { check_finds("checkFindRedirections", "find . -exec echo {} > file \\;") }
+
+test "prop_checkFindRedirections2" { check_finds_nothing("checkFindRedirections", "find . -exec echo {} \\; > file") }
+
+test "prop_checkFindRedirections3" {
+    check_finds_nothing("checkFindRedirections", "find . -execdir sh -c 'foo > file' \\;")
+}
+
+test "prop_checkXargsDashi1" { check_finds("checkXargsDashi", "xargs -i{} echo {}") }
+
+test "prop_checkXargsDashi2" { check_finds_nothing("checkXargsDashi", "xargs -I{} echo {}") }
+
+test "prop_checkXargsDashi3" { check_finds_nothing("checkXargsDashi", "xargs sed -i -e foo") }
+
+test "prop_checkXargsDashi4" { check_finds("checkXargsDashi", "xargs -e sed -i foo") }
+
+test "prop_checkXargsDashi5" { check_finds_nothing("checkXargsDashi", "xargs -x sed -i foo") }

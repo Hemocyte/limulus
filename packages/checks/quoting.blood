@@ -1,0 +1,310 @@
+/// Quotes and expansions.
+namespace checks
+
+pub fn check_unquoted_expansions(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let empty = match s.kind(id) {
+        .CommandSubstitution(commands) | .Backticks(commands) | .BraceSubstitution { commands, .. } => commands.is_empty()
+        _ => return
+    }
+    if empty || s.is_quote_free(id) || s.is_command_name(id) { return }
+    if s.tree.command_name_from_expansion(id) is .Some(name) && (name == "seq" || name == "pgrep") { return }
+    out.warn(id, 2046, "Quote this to prevent word splitting.")
+}
+
+pub fn check_dollar_star(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Word(parts) = s.kind(id) else { return }
+    if parts.len() != 1 { return }
+    let .Parameter { content, .. } = s.kind(parts[0]) else { return }
+    if s.is_strictly_quote_free(id) { return }
+    let text = s.tree.simplified(content)
+    if text.starts_with("*") {
+        out.warn(parts[0], 2048, "Use \"$$@\" (with quotes) to prevent whitespace problems.")
+    }
+    if shell.is_variable_char(first_char(text)) && shell.braced_modifier(text).starts_with("[*]") {
+        out.warn(parts[0], 2048, "Use \"$${array[@]}\" (with quotes) to prevent whitespace problems.")
+    }
+}
+
+priv fn first_array(s: analysis.Script, parts: Vec<shell.NodeId>) -> Option<shell.NodeId> {
+    for p in parts { if s.tree.is_array_expansion(p) { return .Some(p) } }
+    .None
+}
+
+pub fn check_unquoted_dollar_at(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Word(parts) = s.kind(id) else { return }
+    let .Some(array) = first_array(s, parts) else { return }
+    if s.is_strictly_quote_free(id) || s.is_quoted_alternative(array) { return }
+    out.error(array, 2068, "Double quote array expansions to avoid re-splitting elements.")
+}
+
+pub fn check_concatenated_dollar_at(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    // Most words have one part.
+    if !(s.kind(id) is .Word(_)) || s.tree.count_word_parts(id) < 2 { return }
+    let all = s.tree.word_parts(id)
+    let .Some(array) = first_array(s, all) else { return }
+    // Escaped linefeeds can leave empty unquoted literals in the word.
+    let parts = [p for p in all if !(s.kind(p) is .Literal(""))]
+    if parts.len() < 2 || s.is_quote_free(id) { return }
+    out.error(array, 2145, "Argument mixes string and array. Use * or separate argument.")
+}
+
+/// Commands that expand variables themselves, or that take code.
+priv const QUOTE_CONSUMERS: [str; 25] = [
+    "trap", "sh", "bash", "ksh", "zsh", "ssh", "eval", "xprop", "alias", "sudo", "doas", "run0", "docker",
+    "podman", "oc", "dpkg-query", "jq", "yq", "rename", "rg", "unset", "git filter-branch", "mumps -run %XCMD",
+    "mumps -run LOOP%XCMD", "",
+]
+
+pub fn check_single_quoted_variables(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .SingleQuoted(text) = s.kind(id) else { return }
+    if !looks_expandable(text) { return }
+    let command = s.closest_command(id)
+    let name = match command {
+        .Some(c) => consumer_name(s, c)
+        .None => ""
+    }
+    if name == "sed" {
+        if matches(text, "\\$$[acdgGilpPsxy]($$|[^a-zA-Z])|\\$$\\{[[:space:]]*($$|/|[acdgGilpPsxy]($$|[^a-zA-Z]))") { return }
+    } else {
+        if name != "" && shell.one_of(name, QUOTE_CONSUMERS) { return }
+        if name.ends_with("awk") || name.starts_with("perl") { return }
+        let path = s.path(id)
+        for i in 0..std.num.min(path.len(), 3) { if is_quoted_on_purpose(s, path[i]) { return } }
+        if command is .Some(c) && is_shell_script_argument(s, c, path) { return }
+    }
+    out.info(id, 2016, "Expressions don't expand in single quotes, use double quotes for that.")
+}
+
+/// Whether text has something like `$a`, `${` or backticks: \$[{(0-9a-zA-Z_]|`[^`]+`
+/// There, `[^`]` doesn't match a newline.
+priv fn looks_expandable(text: str) -> bool {
+    let last: u32 = 0
+    let ticks: u64 = 0
+    let gap = false
+    for c: u32 in text.chars() {
+        if last == '$' && (c == '{' || c == '(' || shell.is_variable_char(c)) { return true }
+        if c == '`' {
+            if gap { return true }
+            ticks += 1
+        } else if c == '\n' {
+            ticks = 0
+            gap = false
+        } else {
+            gap = ticks > 0
+        }
+        last = c
+    }
+    false
+}
+
+priv fn is_quoted_on_purpose(s: analysis.Script, id: shell.NodeId) -> bool {
+    match s.kind(id) {
+        .Assignment { name, .. } => shell.one_of(name, ["PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND"])
+        .TestUnary { op, .. } => op == "-v"
+        _ => false
+    }
+}
+
+/// The name of a command, or what `find`, `git` or `mumps` run.
+priv fn consumer_name(s: analysis.Script, id: shell.NodeId) -> str {
+    let .Some(name) = s.tree.command_basename(id) else { return "" }
+    let inner = id
+    while s.kind(inner) is .Redirected { command, .. } { inner = command }
+    let words: Vec<Option<str>> = []
+    if s.kind(inner) is .SimpleCommand { words: all, .. } { for w in all { words.push(s.tree.literal(w)) } }
+    match name {
+        "find" => {
+            for i in 0..words.len() {
+                if !(shell.one_of(nth(words, i), ["-exec", "-execdir", "-ok", "-okdir"])) { continue }
+                return if i + 1 < words.len() { words[i + 1].clone() ?? "find" } else { "find" }
+            }
+        }
+        "git" => if nth(words, 0) == "git" && nth(words, 1) == "filter-branch" { return "git filter-branch" }
+        "mumps" => {
+            if nth(words, 0) == "mumps" && nth(words, 1) == "-run" && (nth(words, 2) == "%XCMD" || nth(words, 2) == "LOOP%XCMD") {
+                return "mumps -run ${nth(words, 2)}"
+            }
+        }
+        _ => ()
+    }
+    name
+}
+
+priv fn nth(words: Vec<Option<str>>, i: u64) -> str { if i < words.len() { words[i].clone() ?? "" } else { "" } }
+
+/// Like `runc exec ctr sh -c 'echo $HOME'`.
+priv fn is_shell_script_argument(s: analysis.Script, command: shell.NodeId, path: Vec<shell.NodeId>) -> bool {
+    let .Redirected { command: inner, .. } = s.kind(command) else { return false }
+    let .SimpleCommand { words, .. } = s.kind(inner) else { return false }
+    let before: Vec<str> = []
+    for w in words {
+        if path.contains(w) { break }
+        before.push(s.tree.literal(w) ?? "")
+    }
+    for i in 0..before.len() {
+        if shell.one_of(shell.basename(before[i]), [
+            "sh", "bash", "dash", "ash", "ksh", "ksh88", "ksh93", "mksh", "oksh", "zsh",
+        ]) && ends_with_dash_c(before, i + 1) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn ends_with_dash_c(words: Vec<str>, from: u64) -> bool {
+    let i = from
+    while i < words.len() {
+        let flag = words[i].clone()
+        if i + 1 == words.len() { return matches(flag, "^-[a-zA-Z]*c[a-zA-Z]*$$") }
+        if shell.one_of(flag, ["-o", "+o", "-O", "+O"]) {
+            i += 2
+        } else if flag.starts_with("-") || flag.starts_with("+") {
+            i += 1
+        } else {
+            return false
+        }
+    }
+    false
+}
+
+pub fn check_inexplicably_unquoted(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Word(parts) = s.kind(id) else { return }
+    for i in 1..parts.len() {
+        let middle = parts[i]
+        match s.kind(parts[i - 1]) {
+            .SingleQuoted(_) => {
+                if s.kind(middle) is .Literal(text) && text != "" && is_alphanumeric(text) {
+                    out.info(middle, 2026, "This word is outside of quotes. Did you intend to 'nest '\"'single quotes'\"' instead'? ")
+                }
+            }
+            .DoubleQuoted(before) => {
+                if i + 1 == parts.len() { continue }
+                let .DoubleQuoted(after) = s.kind(parts[i + 1]) else { continue }
+                match s.kind(middle) {
+                    .CommandSubstitution(_) | .Parameter { .. } => {
+                        out.warn(middle, 2027, "The surrounding quotes actually unquote this. Remove or escape them.")
+                    }
+                    .Literal(text) => {
+                        // Quotes around single things, like "$foo"_and_then_some_"$stuff",
+                        // are probably meant that way.
+                        if is_single_thing(s, before) && is_single_thing(s, after) { continue }
+                        if text == "=" || text == ":" || text == "/" || is_in_regex_or_parameter(s, middle) { continue }
+                        out.warn(middle, 2140, "Word is of the form \"A\"B\"C\" (B indicated). Did you mean \"ABC\" or \"A\\\"B\\\"C\"?")
+                    }
+                    _ => ()
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn is_alphanumeric(text: str) -> bool {
+    for c: u32 in text.chars() { if !unicode.is_alphanumeric(c) { return false } }
+    true
+}
+
+priv fn is_single_thing(s: analysis.Script, parts: Vec<shell.NodeId>) -> bool {
+    parts.len() == 1 && s.kind(parts[0]) is .CommandSubstitution(_) | .Parameter { .. } | .Backticks(_)
+}
+
+/// Whether text is in the regular expression of `=~` or in `${x+"foo" "bar"}`, where
+/// characters like `(` count as unquoted literals.
+priv fn is_in_regex_or_parameter(s: analysis.Script, id: shell.NodeId) -> bool {
+    let path = s.path(id)
+    for i in 0..path.len() {
+        match s.kind(path[i]) {
+            .Redirected { .. } => return false
+            .Parameter { .. } => return true
+            .TestBinary { op, right, .. } if i > 0 && op == "=~" => return path[i - 1] == right
+            _ => ()
+        }
+    }
+    false
+}
+
+pub fn check_tilde_in_quotes(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Word(parts) = s.kind(id) else { return }
+    if parts.is_empty() { return }
+    let first = parts[0]
+    if s.kind(first) is .DoubleQuoted(quoted) && !quoted.is_empty() {
+        first = quoted[0]
+        if !(s.kind(first) is .Literal(_)) { return }
+    } else if !(s.kind(first) is .SingleQuoted(_)) {
+        return
+    }
+    if s.kind(first) is .Literal(text) | .SingleQuoted(text) && text.starts_with("~/") {
+        out.warn(first, 2088, "Tilde does not expand in quotes. Use $$HOME.")
+    }
+}
+
+pub fn check_char_range_glob(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Glob(text) = s.kind(id) else { return }
+    if !text.starts_with("[") || !text.ends_with("]") { return }
+    let contents = if text.len() < 2 { "" } else { text[1..text.len() - 1].clone() }
+    if contents.starts_with("!") || contents.starts_with("^") { contents = contents[1..].clone() }
+    let named = contents.starts_with(":") && contents.ends_with(":") && contents != ":"
+    if !named && (contents.contains("[") || !has_duplicates(contents)) { return }
+    if s.closest_command(id) is .Some(command) && s.tree.command_name(command) is .Some(name) && (name == "tr" || name == "read") {
+        return
+    }
+    if is_dereferenced(s, id) { return }
+    if named {
+        out.warn(id, 2101, "Named class needs outer [], e.g. [[:digit:]].")
+    } else {
+        out.info(id, 2102, "Ranges can only match single chars (mentioned due to duplicates).")
+    }
+}
+
+priv fn has_duplicates(text: str) -> bool {
+    let seen: Set<u32> = Set.new()
+    for c: u32 in text.chars() { if c != '-' && !seen.insert(c) { return true } }
+    false
+}
+
+/// Whether it's in something like `[[ -v array[operandhere] ]]`.
+priv fn is_dereferenced(s: analysis.Script, id: shell.NodeId) -> bool {
+    for p in s.path(id) {
+        match s.kind(p) {
+            .TestBinary { double, op, .. } if double => return analysis.is_dereferencing(op)
+            .TestUnary { op, .. } => return op == "-v"
+            .SimpleCommand { .. } => return false
+            _ => ()
+        }
+    }
+    false
+}
+
+pub fn check_dollar_quote_paren(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .DollarDoubleQuoted(parts) = s.kind(id) else { return }
+    if parts.is_empty() { return }
+    if s.kind(parts[0]) is .Literal(text) && (text.starts_with("(") || text.starts_with("{")) {
+        out.with_fix(.Warning, id, 2247, "Flip leading $$ and \" if this should be a quoted substitution.", [
+            s.replace_start(id, 2, "\"$$"),
+        ])
+    }
+}
+
+pub fn check_translated_string_variable(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .DollarDoubleQuoted(parts) = s.kind(id) else { return }
+    if parts.len() != 1 { return }
+    let .Literal(text) = s.kind(parts[0]) else { return }
+    if !shell.is_variable_name(text) || !is_assigned(s, text) { return }
+    out.with_fix(.Warning, id, 2256, "This translated string is the name of a variable. Flip leading $$ and \" if this should be a quoted substitution.", [
+        s.replace_start(id, 2, "\"$$"),
+    ])
+}
+
+pub fn check_unquoted_parameter_expansion_pattern(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Parameter { braced, content } = s.kind(id) else { return }
+    if !braced { return }
+    let .Word(parts) = s.kind(content) else { return }
+    if parts.len() < 2 || !(s.kind(parts[0]) is .Literal(_)) { return }
+    let modifier = shell.braced_modifier(s.tree.simplified(content))
+    if !modifier.starts_with("%") && !modifier.starts_with("#") { return }
+    for i in 1..parts.len() {
+        if !(s.kind(parts[i]) is .Parameter { .. } | .CommandSubstitution(_) | .Backticks(_)) { continue }
+        out.with_fix(.Info, parts[i], 2295, "Expansions inside $${..} need to be quoted separately, otherwise they match as patterns.",
+            s.surround(parts[i], "\""))
+    }
+}

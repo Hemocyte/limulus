@@ -1,0 +1,1074 @@
+/// Questions about the tree, ported from ShellCheck's `ASTLib.hs`.
+///
+/// The names follow the original without `get`: `getLiteralString` is `t.literal`,
+/// `getLiteralStringDef` is `t.literal_or` and `onlyLiteralString` is
+/// `t.only_literal`.
+namespace shell
+
+pub fn one_of(text: str, names: [str]) -> bool {
+    for name in names {
+        if name == text { return true }
+    }
+    false
+}
+
+// Literal text
+
+/// The text a node stands for, or `.None` if that depends on an expansion.
+pub fn Tree.literal(t: Tree, id: NodeId) -> Option<str> { t.literal_with(id, { _ => .None }) }
+
+/// The text of a node with `other` for each expansion in it.
+pub fn Tree.literal_or(t: Tree, id: NodeId, other: str) -> str { literal_or(t.nodes, id, other) }
+
+pub fn Tree.only_literal(t: Tree, id: NodeId) -> str { literal_or(t.nodes, id, "") }
+
+pub fn only_literal(nodes: Vec<Node>, id: NodeId) -> str { literal_or(nodes, id, "") }
+
+/// The text of a node, where `more` gives that of the parts that aren't literal.
+pub fn Tree.literal_with(t: Tree, id: NodeId, more: NodeId -> Option<str> from { more }) -> Option<str> {
+    let out = ""
+    if !push_literal(mut out, t.nodes, id, more) { return .None }
+    .Some(out)
+}
+
+pub fn literal_text(nodes: Vec<Node>, id: NodeId) -> Option<str> {
+    let out = ""
+    if !push_literal(mut out, nodes, id, { _ => .None }) { return .None }
+    .Some(out)
+}
+
+pub fn literal_or(nodes: Vec<Node>, id: NodeId, other: str) -> str {
+    let out = ""
+    let _ = push_literal(mut out, nodes, id, { _ => .Some(other.clone()) })
+    out
+}
+
+/// Appends the text of a node and answers whether there is one.
+priv fn push_literal(
+    mut out: str,
+    nodes: Vec<Node>,
+    id: NodeId,
+    more: NodeId -> Option<str> from { more },
+) -> bool {
+    match nodes[id.index].kind {
+        .Word(parts) | .DoubleQuoted(parts) | .DollarDoubleQuoted(parts) | .ArithExpansion(parts) => {
+            for part in parts {
+                if !push_literal(mut out, nodes, part, more) { return false }
+            }
+            true
+        }
+        .Literal(text) | .SingleQuoted(text) | .ParameterOperator(text) => {
+            out.push(text)
+            true
+        }
+        .DollarSingleQuoted(text) => {
+            out.push(decode_escapes(text))
+            true
+        }
+        _ => {
+            let .Some(text) = more(id) else { return false }
+            out.push(text)
+            true
+        }
+    }
+}
+
+/// The text of a node and the globs in it.
+pub fn Tree.glob_or_literal(t: Tree, id: NodeId) -> Option<str> {
+    t.literal_with(id) { x => if t.kind(x) is .Glob(text) { .Some(text.clone()) } else { .None } }
+}
+
+/// The text of a word without any quotes or expansions.
+pub fn Tree.unquoted_literal(t: Tree, id: NodeId) -> Option<str> {
+    let .Word(parts) = t.kind(id) else { return .None }
+    let out = ""
+    for part in parts {
+        let .Literal(text) = t.kind(part) else { return .None }
+        out.push(text)
+    }
+    .Some(out)
+}
+
+/// The last part of a word like `${var}foo`, if it's an unquoted literal.
+pub fn Tree.trailing_unquoted_literal(t: Tree, id: NodeId) -> Option<NodeId> {
+    let .Word(parts) = t.kind(id) else { return .None }
+    if parts.is_empty() { return .None }
+    let last = parts[parts.len() - 1]
+    if t.kind(last) is .Literal(_) { .Some(last) } else { .None }
+}
+
+/// The unquoted text a word starts with.
+pub fn Tree.leading_unquoted(t: Tree, id: NodeId) -> Option<str> {
+    let .Word(parts) = t.kind(id) else { return .None }
+    let out = ""
+    for i in 0..parts.len() {
+        if t.kind(parts[i]) is .Literal(text) {
+            out.push(text)
+        } else {
+            return if i == 0 { .None } else { .Some(out) }
+        }
+    }
+    if parts.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn digit_value(c: u32) -> u32 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+    99
+}
+
+/// Decodes the escapes of `$'..'`.
+priv fn decode_escapes(text: str) -> str {
+    if !text.contains("\\") { return text.clone() }
+    let c: Vec<u32> = []
+    for x: u32 in text.chars() { c.push(x) }
+    let out = ""
+    let i: u64 = 0
+    while i < c.len() {
+        if c[i] != '\\' || i + 1 >= c.len() {
+            std.text.push_scalar(mut out, c[i])
+            i += 1
+            continue
+        }
+        let e = c[i + 1]
+        let width: u64 = if e == 'x' { 2 } else if e == 'u' { 4 } else if e == 'U' { 8 } else { 0 }
+        let base: u32 = if width > 0 { 16 } else { 8 }
+        let first = if width > 0 { i + 2 } else { i + 1 }
+        let at = first
+        let value: u64 = 0
+        let simple = simple_escape(e)
+        if simple is .Some(s) {
+            std.text.push_scalar(mut out, s)
+            i += 2
+            continue
+        }
+        while at < c.len() && at < first + (if width > 0 { width } else { 3 }) && digit_value(c[at]) < base {
+            value = value * base.to_u64() + digit_value(c[at]).to_u64()
+            at += 1
+        }
+        if at == first {
+            // ShellCheck writes an unfinished `\u` as `\x`.
+            out.push("\\")
+            std.text.push_scalar(mut out, if width > 0 { 'x' } else { e })
+            i += 2
+            continue
+        }
+        let scalar = if width > 0 { value } else { value % 256 }
+        let valid = scalar < 0x110000 && !(scalar >= 0xd800 && scalar < 0xe000)
+        std.text.push_scalar(mut out, if valid { scalar.to_u32() } else { 0xfffd })
+        i = at
+    }
+    out
+}
+
+priv fn simple_escape(c: u32) -> Option<u32> {
+    match c {
+        'a' => .Some(7)
+        'b' => .Some(8)
+        'e' | 'E' => .Some(27)
+        'f' => .Some(12)
+        'n' => .Some(10)
+        'r' => .Some(13)
+        't' => .Some(9)
+        'v' => .Some(11)
+        '\\' | '\'' | '"' | '?' => .Some(c)
+        _ => .None
+    }
+}
+
+// What words are and may become
+
+pub fn Tree.is_loop(t: Tree, id: NodeId) -> bool {
+    t.kind(id) is .While { .. } | .Until { .. } | .For { .. } | .ArithFor { .. } | .Select { .. }
+}
+
+pub fn Tree.is_literal(t: Tree, id: NodeId) -> bool { t.literal(id) is .Some(_) }
+
+/// Whether a node is a literal of only digits, if any.
+pub fn Tree.is_literal_number(t: Tree, id: NodeId) -> bool {
+    let .Some(text) = t.literal(id) else { return false }
+    for c: u32 in text.chars() {
+        if !digit(c) { return false }
+    }
+    true
+}
+
+/// Whether this splits into multiple words when used as an argument.
+pub fn Tree.will_split(t: Tree, id: NodeId) -> bool {
+    match t.kind(id) {
+        .Parameter
+        | .CommandSubstitution
+        | .Backticks
+        | .BraceExpansion
+        | .Glob
+        | .Extglob => true
+        .DoubleQuoted(parts) => parts.any { p => t.will_become_multiple(p) }
+        .Word(parts) => parts.any { p => t.will_split(p) }
+        _ => false
+    }
+}
+
+pub fn Tree.is_glob(t: Tree, id: NodeId) -> bool {
+    match t.kind(id) {
+        .Extglob | .Glob => true
+        .Word(parts) => {
+            // `foo[x${var}y]` is parsed as `foo`, `[`, `x`, `$var`, `y]`.
+            let open = false
+            for part in parts {
+                if t.is_glob(part) { return true }
+                if t.kind(part) is .Literal(text) {
+                    if text == "[" { open = true }
+                    if open && text.contains("]") { return true }
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+pub fn Tree.is_constant(t: Tree, id: NodeId) -> bool {
+    match t.kind(id) {
+        .Word(parts) => {
+            if !parts.is_empty() && t.kind(parts[0]) is .Literal(text) && text.starts_with("~") { return false }
+            parts.all { p => t.is_constant(p) }
+        }
+        .DoubleQuoted(parts) => parts.all { p => t.is_constant(p) }
+        .SingleQuoted | .Literal => true
+        _ => false
+    }
+}
+
+/// Whether this is an empty literal.
+pub fn Tree.is_empty(t: Tree, id: NodeId) -> bool {
+    match t.kind(id) {
+        .Word(parts) | .DoubleQuoted(parts) => parts.all { p => t.is_empty(p) }
+        .SingleQuoted(text) | .Literal(text) => text.is_empty()
+        _ => false
+    }
+}
+
+pub fn Tree.is_quotes(t: Tree, id: NodeId) -> bool { t.kind(id) is .DoubleQuoted(_) | .SingleQuoted(_) }
+
+/// A rough form of a command or word, such as `["find", ".", "-name", "${VAR}*"]`.
+pub fn Tree.oversimplify(t: Tree, id: NodeId) -> Vec<str> {
+    match t.kind(id) {
+        .Word(parts) | .DoubleQuoted(parts) => {
+            let out = ""
+            for part in parts { push_simplified(t, part, mut out) }
+            [out]
+        }
+        .SingleQuoted(text)
+        | .Glob(text)
+        | .Literal(text)
+        | .ParameterOperator(text)
+        | .DollarSingleQuoted(text) => [text.clone()]
+        .Parameter | .DollarArithmetic | .CommandSubstitution | .Backticks => ["$${VAR}"]
+        .Pipeline { commands, .. } => if commands.len() == 1 { t.oversimplify(commands[0]) } else { [] }
+        .SimpleCommand { words, .. } => {
+            let out: Vec<str> = []
+            for word in words { out.append_move(t.oversimplify(word)) }
+            out
+        }
+        .Redirected { command, .. } | .Annotated { command, .. } => t.oversimplify(command)
+        .ArithSequence(items) => {
+            // `let "foo = bar"`
+            let out: Vec<str> = []
+            if items.len() == 1 && t.kind(items[0]) is .ArithExpansion(parts) {
+                for part in parts { out.append_move(t.oversimplify(part)) }
+            }
+            out
+        }
+        _ => []
+    }
+}
+
+/// `oversimplify` as one text.
+pub fn Tree.simplified(t: Tree, id: NodeId) -> str {
+    let out = ""
+    push_simplified(t, id, mut out)
+    out
+}
+
+/// Has the same cases as `oversimplify`, but needs no lists.
+priv fn push_simplified(t: Tree, id: NodeId, mut out: str) {
+    match t.kind(id) {
+        .Word(parts) | .DoubleQuoted(parts) | .SimpleCommand { words: parts, .. } => {
+            for part in parts { push_simplified(t, part, mut out) }
+        }
+        .SingleQuoted(text)
+        | .Glob(text)
+        | .Literal(text)
+        | .ParameterOperator(text)
+        | .DollarSingleQuoted(text) => out.push(text)
+        .Parameter | .DollarArithmetic | .CommandSubstitution | .Backticks => out.push("$${VAR}")
+        .Pipeline { commands, .. } => if commands.len() == 1 { push_simplified(t, commands[0], mut out) }
+        .Redirected { command, .. } | .Annotated { command, .. } => push_simplified(t, command, mut out)
+        .ArithSequence(items) => {
+            if items.len() == 1 && t.kind(items[0]) is .ArithExpansion(parts) {
+                for part in parts { push_simplified(t, part, mut out) }
+            }
+        }
+        _ => ()
+    }
+}
+
+/// The parts of a word, with those in double quotes.
+pub fn Tree.word_parts(t: Tree, id: NodeId) -> Vec<NodeId> {
+    let out: Vec<NodeId> = []
+    push_word_parts(t, id, mut out)
+    out
+}
+
+/// How many `word_parts` a word has.
+pub fn Tree.count_word_parts(t: Tree, id: NodeId) -> u64 {
+    match t.kind(id) {
+        .Word(parts) | .ArithExpansion(parts) => {
+            let count: u64 = 0
+            for part in parts { count += t.count_word_parts(part) }
+            count
+        }
+        .DoubleQuoted(parts) => parts.len()
+        _ => 1
+    }
+}
+
+priv fn push_word_parts(t: Tree, id: NodeId, mut out: Vec<NodeId>) {
+    match t.kind(id) {
+        .Word(parts) | .ArithExpansion(parts) => for part in parts { push_word_parts(t, part, mut out) }
+        .DoubleQuoted(parts) => out.append_copy(parts)
+        _ => out.push(id)
+    }
+}
+
+pub fn Tree.is_array_expansion(t: Tree, id: NodeId) -> bool {
+    let .Parameter { content, .. } = t.kind(id) else { return false }
+    let text = t.simplified(content)
+    text.starts_with("@") || (!text.starts_with("#") && text.contains("[@]"))
+}
+
+/// Whether this argument could become several.
+pub fn Tree.may_become_multiple(t: Tree, id: NodeId) -> bool {
+    t.will_become_multiple(id) || may_split(t, id, false)
+}
+
+priv fn may_split(t: Tree, id: NodeId, quoted: bool) -> bool {
+    match t.kind(id) {
+        .Parameter { content, .. } => !quoted || t.simplified(content).starts_with("!")
+        .DoubleQuoted(parts) => parts.any { p => may_split(t, p, true) }
+        .Word(parts) => parts.any { p => may_split(t, p, quoted) }
+        _ => false
+    }
+}
+
+/// Whether this argument is sure to become several.
+pub fn Tree.will_become_multiple(t: Tree, id: NodeId) -> bool { t.will_concatenate(id) || surely_splits(t, id) }
+
+priv fn surely_splits(t: Tree, id: NodeId) -> bool {
+    match t.kind(id) {
+        .Extglob | .Glob | .BraceExpansion => true
+        .Word(parts) => parts.any { p => surely_splits(t, p) }
+        _ => false
+    }
+}
+
+/// Whether assigning this joins several values.
+pub fn Tree.will_concatenate(t: Tree, id: NodeId) -> bool {
+    match t.kind(id) {
+        .Parameter => t.is_array_expansion(id)
+        .DoubleQuoted(parts) | .Word(parts) => parts.any { p => t.will_concatenate(p) }
+        _ => false
+    }
+}
+
+pub fn Tree.is_quoteable_expansion(t: Tree, id: NodeId) -> bool {
+    t.kind(id) is .Parameter { .. } || t.is_command_substitution(id)
+}
+
+pub fn Tree.is_command_substitution(t: Tree, id: NodeId) -> bool {
+    t.kind(id) is .CommandSubstitution(_) | .BraceSubstitution { .. } | .Backticks(_)
+}
+
+/// Whether this is an expansion that results in a simple string.
+pub fn Tree.is_string_expansion(t: Tree, id: NodeId) -> bool {
+    if t.is_command_substitution(id) || t.kind(id) is .DollarArithmetic(_) { return true }
+    t.kind(id) is .Parameter { .. } && !t.is_array_expansion(id)
+}
+
+/// The words that would result from brace expansion, at most 1000. Each is given by
+/// its parts.
+pub fn Tree.brace_expand(t: Tree, id: NodeId) -> Vec<Vec<NodeId>> {
+    let .Word(parts) = t.kind(id) else { return [] }
+    let out: Vec<Vec<NodeId>> = [[]]
+    for part in parts {
+        if t.kind(part) is .BraceExpansion(items) {
+            let choices: Vec<Vec<NodeId>> = []
+            for item in items {
+                // An item becomes a word inside the word.
+                for expanded in t.brace_expand(item) { choices.push(expanded.clone()) }
+            }
+            let next: Vec<Vec<NodeId>> = []
+            for start in out {
+                for c in choices {
+                    if next.len() >= 1000 { break }
+                    let whole = start.clone()
+                    whole.append_cloned(c)
+                    next.push(whole)
+                }
+            }
+            out = next
+        } else {
+            for word in mut out { word.push(part) }
+        }
+    }
+    out
+}
+
+// Flags
+
+/// A flag such as the `a` of `-abc`, or an argument that isn't one, with no name.
+@derive(Eq, Show)
+pub struct Flag {
+    pub word: NodeId
+    pub name: str
+}
+
+priv fn flags_until(t: Tree, id: NodeId, stop: str -> bool from { stop }) -> Vec<Flag> {
+    let .SimpleCommand { words, .. } = t.kind(id) else { return [] }
+    word_flags(t, words, stop)
+}
+
+/// The flags in a command with these words, the first of which is its name.
+pub fn Tree.flags_of(t: Tree, words: [NodeId]) -> Vec<Flag> { word_flags(t, words, { s => s == "--" }) }
+
+priv fn word_flags(t: Tree, words: [NodeId], stop: str -> bool from { stop }) -> Vec<Flag> {
+    let out: Vec<Flag> = []
+    let stopped = false
+    for i in 1..words.len() {
+        let word = words[i]
+        let text = if stopped { "" } else { t.simplified(word) }
+        if !stopped && stop(text) { stopped = true }
+        if stopped {
+            out.push(Flag { word, name: "" })
+        } else if text.starts_with("--") {
+            out.push(Flag { word, name: before(text[2..], "=") })
+        } else if text.starts_with("-") {
+            for c: u32 in text[1..].chars() { out.push(Flag { word, name: std.text.from_scalar(c) }) }
+        } else {
+            out.push(Flag { word, name: "" })
+        }
+    }
+    out
+}
+
+/// The text before the first `mark`, or all of it.
+pub fn before(text: str, mark: str) -> str {
+    let at = text.find(mark) ?? text.len()
+    text[..at].clone()
+}
+
+/// The flags and arguments of a simple command as GNU tools see them, up to `--`.
+pub fn Tree.all_flags(t: Tree, id: NodeId) -> Vec<Flag> { flags_until(t, id, { s => s == "--" }) }
+
+/// As BSD tools see them: up to the first argument that isn't a flag.
+pub fn Tree.leading_flags(t: Tree, id: NodeId) -> Vec<Flag> {
+    flags_until(t, id, { s => s == "--" || !s.starts_with("-") })
+}
+
+pub fn Tree.has_flag(t: Tree, id: NodeId, name: str) -> bool { t.all_flags(id).any { f => f.name == name } }
+
+pub fn has(flags: Vec<Flag>, name: str) -> bool { flags.any { f => f.name == name } }
+
+/// Whether a word starts with a dash.
+pub fn Tree.is_flag(t: Tree, id: NodeId) -> bool {
+    let parts = t.word_parts(id)
+    !parts.is_empty() && t.kind(parts[0]) is .Literal(text) && text.starts_with("-")
+}
+
+pub fn Tree.is_unquoted_flag(t: Tree, id: NodeId) -> bool {
+    t.leading_unquoted(id) is .Some(text) && text.starts_with("-")
+}
+
+/// An option of a command. `value` is the option itself if it takes none, and an
+/// argument that isn't an option has no name.
+@derive(Eq, Show)
+pub struct Opt {
+    pub name: str
+    pub flag: NodeId
+    pub value: NodeId
+}
+
+/// The options in `words` by a `getopts` specification such as `erd:u:`, or `.None`
+/// if there's one that isn't in it.
+pub fn Tree.gnu_opts(t: Tree, spec: str, words: [NodeId]) -> Option<Vec<Opt>> {
+    t.opts(OptRules { spec: spec.clone() }, words)
+}
+
+/// `gnu_opts`, but options end at the first argument that isn't one.
+pub fn Tree.bsd_opts(t: Tree, spec: str, words: [NodeId]) -> Option<Vec<Opt>> {
+    t.opts(OptRules { flags_first: true, spec: spec.clone() }, words)
+}
+
+/// What a command makes of its arguments.
+pub struct OptRules {
+    /// Options end at the first argument that isn't one, as with BSD's `getopt`.
+    pub flags_first: bool = false
+    /// The short options, with a `:` after those that take a value.
+    pub spec: str
+    /// The long options, with a `:` at the end of those that take a value.
+    pub long: Vec<str> = []
+    /// Accepts other long options too.
+    pub any_long: bool = false
+}
+
+pub fn Tree.opts(t: Tree, rules: OptRules, words: [NodeId]) -> Option<Vec<Opt>> {
+    let known: Map<str, bool> = Map.new()
+    known.insert("", false)
+    let last = ""
+    for c: u32 in rules.spec.chars() {
+        if c == ':' && last != "" {
+            known.insert(last.clone(), true)
+            last = ""
+        } else {
+            last = std.text.from_scalar(c)
+            known.insert(last.clone(), false)
+        }
+    }
+    for name in rules.long {
+        let plain = name.strip_suffix(":") ?? name.clone()
+        known.insert(plain, name.ends_with(":"))
+    }
+    let out: Vec<Opt> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let word = words[i]
+        let text = t.literal_or(word, "\0")
+        i += 1
+        if text == "--" || (rules.flags_first && !text.starts_with("-")) {
+            if text != "--" { i -= 1 }
+            for w in words[i..] { out.push(Opt { name: "", flag: w, value: w }) }
+            return .Some(out)
+        }
+        if text.starts_with("--") {
+            let name = before(text[2..], "=")
+            let bare = !text.contains("=")
+            let found = known.lookup(name)
+            if found is .None && !rules.any_long { return .None }
+            if (found ?? false) && bare {
+                if i >= words.len() { return .None }
+                out.push(Opt { name, flag: word, value: words[i] })
+                i += 1
+            } else {
+                out.push(Opt { name, flag: word, value: word })
+            }
+        } else if text.starts_with("-") {
+            let rest: Vec<u32> = []
+            for c: u32 in text[1..].chars() { rest.push(c) }
+            for k in 0..rest.len() {
+                let name = std.text.from_scalar(rest[k])
+                let takes = known.lookup(name)?
+                if !takes {
+                    out.push(Opt { name, flag: word, value: word })
+                } else if k + 1 < rest.len() {
+                    out.push(Opt { name, flag: word, value: word })
+                    break
+                } else {
+                    if i >= words.len() { return .None }
+                    out.push(Opt { name, flag: word, value: words[i] })
+                    i += 1
+                }
+            }
+        } else {
+            out.push(Opt { name: "", flag: word, value: word })
+        }
+    }
+    .Some(out)
+}
+
+/// A guess at the options in `words` without a specification. The last flag of
+/// `-any` gets the word after it as its value, unless that starts with a dash.
+pub fn Tree.generic_opts(t: Tree, words: [NodeId]) -> Vec<Opt> {
+    let out: Vec<Opt> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let word = words[i]
+        let text = t.literal_or(word, "\0")
+        i += 1
+        if text == "--" {
+            for w in words[i..] { out.push(Opt { name: "", flag: w, value: w }) }
+            return out
+        }
+        if text.starts_with("--") {
+            out.push(Opt { name: before(before(text[2..], "\0"), "="), flag: word, value: word })
+        } else if text.starts_with("-") {
+            let names: Vec<str> = []
+            for c: u32 in before(text[1..], "\0").chars() { names.push(std.text.from_scalar(c)) }
+            let value = word
+            if i < words.len() && !t.literal_or(words[i], "\0").starts_with("-") {
+                value = words[i]
+                i += 1
+            }
+            for k in 0..names.len() {
+                out.push(Opt { name: names[k].clone(), flag: word, value: if k + 1 == names.len() { value } else { word } })
+            }
+        } else {
+            out.push(Opt { name: "", flag: word, value: word })
+        }
+    }
+    out
+}
+
+// Commands
+
+/// The simple command inside a wrapper, if it has any words.
+pub fn Tree.command(t: Tree, id: NodeId) -> Option<NodeId> {
+    match t.kind(id) {
+        .Redirected { command, .. } | .Annotated { command, .. } => t.command(command)
+        .SimpleCommand { words, .. } => if words.is_empty() { .None } else { .Some(id) }
+        _ => .None
+    }
+}
+
+/// The words of a command, if it has any.
+pub fn Tree.command_argv(t: Tree, id: NodeId) -> Option<Vec<NodeId>> {
+    let command = t.command(id)?
+    if t.kind(command) is .SimpleCommand { words, .. } { .Some(words.clone()) } else { .None }
+}
+
+/// The words after a simple command's name.
+pub fn Tree.arguments(t: Tree, id: NodeId) -> Vec<NodeId> {
+    if t.kind(id) is .SimpleCommand { words, .. } && !words.is_empty() { words.slice(1, words.len()) } else { [] }
+}
+
+/// The name of a command: `ls` in `ls -la`, and also in `exec ls`.
+pub fn Tree.command_name(t: Tree, id: NodeId) -> Option<str> { t.command_name_and_word(id, false).0 }
+
+pub fn Tree.command_word_or_this(t: Tree, id: NodeId) -> NodeId { t.command_name_and_word(id, false).1 }
+
+/// The name and the word that has it. If `direct`, that's `exec` in `exec ls`.
+pub fn Tree.command_name_and_word(t: Tree, id: NodeId, direct: bool) -> (Option<str>, NodeId) {
+    let .Some(command) = t.command(id) else { return (.None, id) }
+    let .SimpleCommand { words, .. } = t.kind(command) else { return (.None, id) }
+    let .Some(name) = t.literal(words[0]) else { return (.None, id) }
+    if !direct && effective_command(t, name, words) is .Some(actual) { return (t.literal(actual), actual) }
+    (.Some(name), words[0])
+}
+
+priv fn effective_command(t: Tree, name: str, words: Vec<NodeId>) -> Option<NodeId> {
+    match name {
+        // bats has `run`.
+        "busybox" | "builtin" | "command" | "run" => {
+            if words.len() < 2 || t.is_flag(words[1]) { return .None }
+            .Some(words[1])
+        }
+        "exec" => {
+            for o in t.bsd_opts("cla:", words[1..])? {
+                if o.name == "" { return .Some(o.flag) }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// `date` for `$(date +%s)`.
+pub fn Tree.command_name_from_expansion(t: Tree, id: NodeId) -> Option<str> {
+    match t.kind(id) {
+        .CommandSubstitution(commands) | .Backticks(commands) | .BraceSubstitution { commands, .. } => {
+            if commands.len() != 1 { return .None }
+            if t.kind(commands[0]) is .Pipeline { commands: inner, .. } && inner.len() == 1 {
+                return t.command_name(inner[0])
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+pub fn Tree.command_basename(t: Tree, id: NodeId) -> Option<str> { .Some(basename(t.command_name(id)?)) }
+
+/// What comes after the last slash.
+pub fn basename(path: str) -> str {
+    let at = path.rfind("/") ?? path.len()
+    if at == path.len() { path.clone() } else { path[at + 1..].clone() }
+}
+
+pub fn Tree.is_assignment(t: Tree, id: NodeId) -> bool {
+    match t.kind(id) {
+        .Redirected { command, .. } | .Annotated { command, .. } => t.is_assignment(command)
+        .SimpleCommand { assignments, words } => !assignments.is_empty() && words.is_empty()
+        .Assignment => true
+        _ => false
+    }
+}
+
+pub fn Tree.is_only_redirection(t: Tree, id: NodeId) -> bool {
+    match t.kind(id) {
+        .Pipeline { commands, .. } => commands.len() == 1 && t.is_only_redirection(commands[0])
+        .Annotated { command, .. } => t.is_only_redirection(command)
+        .Redirected { redirections, command } => !redirections.is_empty() && t.is_only_redirection(command)
+        .SimpleCommand { assignments, words } => assignments.is_empty() && words.is_empty()
+        _ => false
+    }
+}
+
+pub fn Tree.is_function(t: Tree, id: NodeId) -> bool { t.kind(id) is .Function { .. } }
+
+/// A bats test is a function for `local` and the like.
+pub fn Tree.is_function_like(t: Tree, id: NodeId) -> bool { t.kind(id) is .Function { .. } | .BatsTest { .. } }
+
+pub fn Tree.is_brace_expansion(t: Tree, id: NodeId) -> bool { t.kind(id) is .BraceExpansion(_) }
+
+/// The lists of commands directly inside a node, such as the bodies of an `if`.
+pub fn Tree.command_sequences(t: Tree, id: NodeId) -> Vec<Vec<NodeId>> {
+    match t.kind(id) {
+        .Script { commands, .. }
+        | .BraceGroup(commands)
+        | .Subshell(commands)
+        | .CommandSubstitution(commands)
+        | .BraceSubstitution { commands, .. }
+        | .Backticks(commands) => [commands.clone()]
+        .While { condition, body } | .Until { condition, body } => [condition.clone(), body.clone()]
+        .For { body, .. } | .ArithFor { body, .. } => [body.clone()]
+        .If { branches, otherwise } => {
+            let out: Vec<Vec<NodeId>> = []
+            for b in branches {
+                out.push(b.condition.clone())
+                out.push(b.body.clone())
+            }
+            out.push(otherwise.clone())
+            out
+        }
+        .Annotated { command, .. } => t.command_sequences(command)
+        _ => []
+    }
+}
+
+priv fn declares(t: Tree, id: NodeId) -> bool {
+    if !(t.kind(id) is .SimpleCommand { .. }) { return false }
+    let name = t.command_name(id) ?? ""
+    name == "declare" || name == "local" || name == "typeset"
+}
+
+/// Names declared with `declare -A` and the like.
+pub fn Tree.associative_arrays(t: Tree, root: NodeId) -> Vec<str> {
+    let out: Vec<str> = []
+    // Most scripts have none, and looking through the list is faster than walking the tree.
+    let at: u64 = 0
+    while at < t.nodes.len() && !declares(t, NodeId { index: at }) { at += 1 }
+    if at == t.nodes.len() { return out }
+    for id in t.walk_from(root) {
+        if !declares(t, id) { continue }
+        let flags = t.all_flags(id)
+        if !(flags.any { f => f.name == "A" }) { continue }
+        for f in flags {
+            if f.name != "" { continue }
+            let found = t.literal_with(f.word) { x =>
+                if t.kind(x) is .Assignment { name, .. } { .Some(name.clone()) } else { .None }
+            }
+            if found is .Some(text) && !out.contains(text) { out.push(text.clone()) }
+        }
+    }
+    out
+}
+
+/// Whether a node is an annotation that disables a code.
+pub fn Tree.disables(t: Tree, id: NodeId, code: u32) -> bool {
+    t.kind(id) is .Annotated { directives, .. } && disables(directives, code)
+}
+
+pub fn Tree.is_closing_redirect(t: Tree, id: NodeId) -> bool {
+    t.kind(id) is .DescriptorRedirect { target, .. } && target == "-"
+}
+
+// Patterns
+
+/// A wildcard pattern for finding out whether a match can succeed. For example,
+/// `[[ $(cmd).jpg == [a-z] ]]` has `*.jpg` and `?`, which never match.
+@derive(Copy, Eq, Show)
+pub enum Wild {
+    Any
+    Many
+    Char { c: u32 }
+}
+
+pub fn Tree.pseudo_glob(t: Tree, id: NodeId) -> Vec<Wild> { wild_of(t, id, false) ?? [.Many] }
+
+/// `pseudo_glob`, but only if that's exactly what the word means.
+pub fn Tree.exact_pseudo_glob(t: Tree, id: NodeId) -> Option<Vec<Wild>> { wild_of(t, id, true) }
+
+priv fn wild_of(t: Tree, id: NodeId, exact: bool) -> Option<Vec<Wild>> {
+    let out: Vec<Wild> = []
+    let parts = t.word_parts(id)
+    if t.kind(id) is .Word(direct) && !direct.is_empty() && t.kind(direct[0]) is .Literal(text) && text.starts_with("~") {
+        if exact { return .None }
+        out.push(.Many)
+        let at = text.find("/") ?? text.len()
+        for c: u32 in text[at..].chars() { out.push(.Char(c)) }
+        parts = []
+        for part in direct[1..] { push_word_parts(t, part, mut parts) }
+    }
+    for part in parts {
+        match t.kind(part) {
+            .Literal(text) | .SingleQuoted(text) => {
+                for c: u32 in text.chars() { out.push(.Char(c)) }
+            }
+            .Glob(text) if text == "?" => out.push(.Any)
+            .Glob(text) if text == "*" => out.push(.Many)
+            .Glob(text) if text.starts_with("[") && !exact => out.push(.Any)
+            _ => {
+                if exact { return .None }
+                out.push(.Many)
+            }
+        }
+    }
+    .Some(simplified_glob(out))
+}
+
+/// Puts the wildcards in a row in one order: `f?*?**g` becomes `f??*g`.
+priv fn simplified_glob(glob: Vec<Wild>) -> Vec<Wild> {
+    let out: Vec<Wild> = []
+    let many = false
+    for w in glob {
+        match w {
+            .Any => out.push(w)
+            .Many => many = true
+            .Char(_) => {
+                if many { out.push(.Many) }
+                many = false
+                out.push(w)
+            }
+        }
+    }
+    if many { out.push(.Many) }
+    out
+}
+
+/// Whether some text matches both patterns.
+pub fn globs_overlap(a: Vec<Wild>, b: Vec<Wild>) -> bool {
+    // `now[k]` says whether what's left of `a` from here on overlaps `b[k..]`.
+    let next = tail_row(b)
+    for i in 0..a.len() {
+        let x = a[a.len() - 1 - i]
+        let now: Vec<bool> = Vec.filled(b.len() + 1, false)
+        now[b.len()] = x == Wild.Many && next[b.len()]
+        for j in 0..b.len() {
+            let k = b.len() - 1 - j
+            let y = b[k]
+            now[k] = if x == Wild.Many || y == Wild.Many {
+                now[k + 1] || next[k]
+            } else {
+                (x == Wild.Any || y == Wild.Any || x == y) && next[k + 1]
+            }
+        }
+        next = now
+    }
+    next[0]
+}
+
+/// Which ends of a pattern match nothing at all.
+priv fn tail_row(b: Vec<Wild>) -> Vec<bool> {
+    let row: Vec<bool> = Vec.filled(b.len() + 1, false)
+    row[b.len()] = true
+    for j in 0..b.len() {
+        let k = b.len() - 1 - j
+        row[k] = b[k] == Wild.Many && row[k + 1]
+    }
+    row
+}
+
+/// Whether the first pattern matches everything that the second does.
+pub fn glob_includes(a: Vec<Wild>, b: Vec<Wild>) -> bool {
+    // Up to the first `*` of `a`, they go together one by one. That's enough for most.
+    let same: u64 = 0
+    while same < a.len() && a[same] != Wild.Many {
+        if same == b.len() || b[same] == Wild.Many { return false }
+        if a[same] != Wild.Any && a[same] != b[same] { return false }
+        same += 1
+    }
+    if same == a.len() { return same == b.len() }
+    let next: Vec<bool> = Vec.filled(b.len() + 1, false)
+    next[b.len()] = true
+    for i in 0..a.len() - same {
+        let x = a[a.len() - 1 - i]
+        let now: Vec<bool> = Vec.filled(b.len() + 1, false)
+        now[b.len()] = x == Wild.Many && next[b.len()]
+        for j in 0..b.len() - same {
+            let k = b.len() - 1 - j
+            let y = b[k]
+            now[k] = if x == Wild.Many {
+                now[k + 1] || (y != Wild.Many && next[k])
+            } else if y == Wild.Many {
+                false
+            } else {
+                (x == Wild.Any || x == y) && next[k + 1]
+            }
+        }
+        next = now
+    }
+    next[same]
+}
+
+pub fn Tree.words_can_be_equal(t: Tree, a: NodeId, b: NodeId) -> bool {
+    globs_overlap(t.pseudo_glob(a), t.pseudo_glob(b))
+}
+
+// Variables
+
+/// ASCII, unlike the parser's.
+pub fn is_variable_start(c: u32) -> bool { c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+pub fn is_variable_char(c: u32) -> bool { is_variable_start(c) || digit(c) }
+
+pub fn is_special_variable(c: u32) -> bool { among(c, "*@#?-$$!") }
+
+pub fn is_variable_name(name: str) -> bool {
+    let first = true
+    for c: u32 in name.chars() {
+        if !(if first { is_variable_start(c) } else { is_variable_char(c) }) { return false }
+        first = false
+    }
+    !first
+}
+
+/// The longest part of `text` from `from` on that `accept` takes.
+priv fn span_from(text: str, from: u64, accept: u32 -> bool from { accept }) -> u64 {
+    let at = from
+    for c: u32 in text[from..].chars() {
+        if !accept(c) { break }
+        at += std.text.from_scalar(c).len()
+    }
+    at
+}
+
+/// The variable in an expansion like `${var:-foo}`, given what's in the braces.
+pub fn braced_reference(text: str) -> str {
+    // `${!foo*bar*}` lists names.
+    if text.starts_with("!") && text.len() > 1 && is_variable_char(text.byte(1).to_u64().to_u32()) {
+        let at = span_from(text, 1, is_variable_char)
+        if at < text.len() && among(text.byte(at).to_u64().to_u32(), "*?@") { return "" }
+    }
+    let prefix: u64 = if text.starts_with("!") || text.starts_with("#") { 1 } else { 0 }
+    let end = span_from(text, prefix, is_variable_char)
+    if end > prefix { return text[prefix..end].clone() }
+    for from in [prefix, 0u64] {
+        if from < text.len() && is_special_variable(text.byte(from).to_u64().to_u32()) {
+            return text[from..from + 1].clone()
+        }
+    }
+    text.clone()
+}
+
+/// The modifier like `/a/b` in `${var/a/b}`.
+pub fn braced_modifier(text: str) -> str {
+    let name = braced_reference(text)
+    if text.starts_with("#") || text.starts_with("!") {
+        let rest: view str = text[1..]
+        if rest.starts_with(name) { return rest[name.len()..].clone() }
+    }
+    if text.starts_with(name) { return text[name.len()..].clone() }
+    ""
+}
+
+/// The names in the first text in brackets, such as `["x", "y"]` for `[x+y+1]`.
+pub fn index_references(text: str) -> Vec<str> {
+    for line in text.split("\n") {
+        let from = line.find("[") ?? line.len()
+        let to = line.rfind("]") ?? 0
+        if from < to { return names_in(line[from..to]) }
+    }
+    []
+}
+
+/// The names in an offset such as `:x:y`, possibly after an index.
+pub fn offset_references(modifier: str) -> Vec<str> {
+    if !modifier.contains(":") { return [] }
+    let .Some(r) = posix_regex.Regex.new("^(\\[.+\\])? *:([^-=?+].*)") else { return [] }
+    if r.find(modifier) is .Some(m) { names_in(m.groups[1]) } else { [] }
+}
+
+/// Every `[_a-zA-Z][_a-zA-Z0-9]*` from left to right.
+pub fn names_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    for c: u32 in text.chars() {
+        if is_variable_start(c) || (now != "" && digit(c)) {
+            std.text.push_scalar(mut now, c)
+        } else if now != "" {
+            out.push(now)
+            now = ""
+        }
+    }
+    if now != "" { out.push(now) }
+    out
+}
+
+/// Whether this is a parameter without modifiers, like `$var`, `${var}` or `$#`.
+pub fn Tree.is_unmodified_parameter(t: Tree, id: NodeId) -> bool {
+    let .Parameter { braced, content } = t.kind(id) else { return false }
+    if !braced { return true }
+    let text = t.simplified(content)
+    braced_reference(text) == text
+}
+
+/// The variable of an unmodified parameter.
+pub fn Tree.unmodified_parameter(t: Tree, id: NodeId) -> Option<str> {
+    let .Parameter { content, .. } = t.kind(id) else { return .None }
+    let text = t.simplified(content)
+    if braced_reference(text) == text { .Some(text) } else { .None }
+}
+
+// Shells
+
+/// The program that a shebang without its `#!` runs.
+pub fn executable_from_shebang(shebang: str) -> str {
+    if shebang.contains("/env ") {
+        let from = shebang.find("/env ") ?? 0
+        let rest = shebang[from + 5..].trim_start().clone()
+        if rest.starts_with("-S") {
+            rest = rest[2..].clone()
+        } else if rest.starts_with("--split-string") {
+            rest = rest[14..].clone()
+            if rest.starts_with("=") { rest = rest[1..].clone() }
+        }
+        return first_program(words_of(rest))
+    }
+    let words = words_of(shebang)
+    if words.is_empty() { return "" }
+    let first = basename(words[0])
+    if words.len() == 1 { return first }
+    if first == "busybox" {
+        let second = basename(words[1])
+        return if second == "sh" || second == "ash" { "busybox $second" } else { second }
+    }
+    if first == "env" { return first_program(words.slice(1, words.len())) }
+    first
+}
+
+/// The first argument of `env` that's neither a flag nor an assignment.
+priv fn first_program(words: Vec<str>) -> str {
+    let flags = true
+    for word in words {
+        if flags && word.starts_with("-") { continue }
+        flags = false
+        if !word.contains("=") { return word.clone() }
+    }
+    ""
+}
+
+/// Splits at white space, like Haskell's `words`.
+pub fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    for c: u32 in text.chars() {
+        if is_space(c) {
+            if now != "" { out.push(now) }
+            now = ""
+        } else {
+            std.text.push_scalar(mut now, c)
+        }
+    }
+    if now != "" { out.push(now) }
+    out
+}

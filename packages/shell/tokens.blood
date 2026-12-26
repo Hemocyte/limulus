@@ -1,0 +1,213 @@
+/// Operators, reserved words and what separates commands.
+namespace shell
+
+/// Where a token stands, without the spacing after it.
+@derive(Copy, Eq, Show)
+pub struct Extent {
+    pub start: Point
+    pub end: Point
+}
+
+pub fn Extent.range(e: Extent) -> Range { Range { start: e.start.at, end: e.end.at } }
+
+/// An operator and the spacing after it.
+pub fn operator(mut p: Parser, text: str) -> Option<Extent> {
+    let start = p.here()
+    p.token(text)?
+    let end = p.here()
+    let _ = spacing(mut p)
+    .Some(Extent { start, end })
+}
+
+/// `;` but not `;;`.
+pub fn semicolon(mut p: Parser) -> Option<Extent> {
+    p.not_followed_by { p => operator(mut p, ";;") }?
+    operator(mut p, ";")
+}
+
+priv fn lower(c: u32) -> u32 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// How much of a reserved word is `ahead` places further.
+priv fn matching(p: Parser, ahead: u64, word: str) -> u64 {
+    let n: u64 = 0
+    while n < word.len() && lower(p.peek_at(ahead + n)) == word.byte(n).to_u64().to_u32() { n += 1 }
+    n
+}
+
+pub fn starts_with_word(p: Parser, ahead: u64, word: str) -> bool { matching(p, ahead, word) == word.len() }
+
+/// A reserved word and the spacing after it.
+pub fn keyword(mut p: Parser, word: str) -> Option<Extent> {
+    let matched = matching(p, 0, word)
+    if matched < word.len() {
+        // The error is at the first character that differs.
+        let at = Position { file: p.at.file, line: p.at.line, column: p.at.column + matched.to_u32() }
+        p.error = p.followed(p.error, Failure { at, known: true })
+        return .None
+    }
+    let extent = p.attempt { p => keyword_itself(mut p, word) }?
+    let _ = spacing(mut p)
+    .Some(extent)
+}
+
+priv fn keyword_itself(mut p: Parser, word: str) -> Option<Extent> {
+    let start = p.here()
+    let from = p.index
+    for _ in 0..word.len() { p.advance() }
+    let written = p.text(from, p.index)
+    let end = p.here()
+    let code: u32 = match p.peek() {
+        '[' => 1069
+        '#' => 1099
+        '!' => 1129
+        ':' => 1130
+        _ => 0
+    }
+    if code != 0 {
+        p.problem(.Error, code, "You need a space before the ${std.text.from_scalar(p.peek())}.")
+    }
+    p.ahead(keyword_end)?
+    if written != word {
+        p.problem_at(start.at, .Error, 1081,
+            "Scripts are case sensitive. Use '$word', not '$written' (or quote if literal).")
+        return p.fail<Extent>("")
+    }
+    .Some(Extent { start, end })
+}
+
+priv fn keyword_end(mut p: Parser) -> Option<()> {
+    p.choice(3) { p, i =>
+        match i {
+            0 => p.eof()
+            1 => p.attempt(all_spacing1)
+            _ => {
+                p.satisfy { c => among(c, ";()[<>&|") }?
+                .Some(())
+            }
+        }
+    }
+}
+
+/// `}`, which doesn't need a separator after it.
+priv fn close_brace(mut p: Parser) -> Option<Extent> {
+    let start = p.here()
+    p.char('}')?
+    .Some(Extent { start, end: p.here() })
+}
+
+priv const KEYWORDS: [str; 7] = ["then", "else", "elif", "fi", "do", "done", "esac"]
+
+/// The alternatives of `any_keyword` that can start with a character, as bits.
+priv fn keywords_from(c: u32) -> u32 {
+    match c {
+        't' | 'T' => 1 << 0
+        'e' | 'E' => 1 << 1 | 1 << 2 | 1 << 6
+        'f' | 'F' => 1 << 3
+        'd' | 'D' => 1 << 4 | 1 << 5
+        '}' => 1 << 7
+        ')' => 1 << 8
+        ';' => 1 << 9
+        _ => 0
+    }
+}
+
+/// Whether `any_keyword` does more than `refuse` at this character.
+pub fn starts_keyword(c: u32) -> bool { keywords_from(c) != 0 }
+
+/// The words and tokens no command can start with.
+pub fn any_keyword(mut p: Parser) -> Option<()> {
+    let _ = p.choice_among(10, keywords_from(p.peek())) { p, i =>
+        match i {
+            7 => close_brace(mut p)
+            8 => operator(mut p, ")")
+            9 => operator(mut p, ";;")
+            _ => keyword(mut p, KEYWORDS[i])
+        }
+    }?
+    .Some(())
+}
+
+/// ShellCheck's `acceptButWarn` for a semicolon.
+pub fn unwanted_semicolon(mut p: Parser, code: u32, message: str) {
+    let _ = p.attempt { p =>
+        let at = p.at
+        semicolon(mut p)?
+        p.problem_at(at, .Error, code, message.clone())
+        .Some(())
+    }
+}
+
+/// A directive where ShellCheck doesn't allow one counts as a comment.
+pub fn misplaced_directive(mut p: Parser) -> Option<()> {
+    if p.peek() != '#' {
+        p.refuse<()>()
+        return .Some(())
+    }
+    let _ = p.optional { p =>
+        p.attempt { p => p.ahead(directive_prefix) }?
+        p.problem(.Error, 1126, "Place shellcheck directives before commands, not after.")
+        any_comment(mut p)
+    }?
+    .Some(())
+}
+
+/// One or more line ends.
+pub fn newlines(mut p: Parser) -> Option<()> {
+    linefeed(mut p)?
+    let _ = spacing(mut p)
+    p.skip_many { p =>
+        linefeed(mut p)?
+        let _ = spacing(mut p)
+        .Some(())
+    }?
+    if p.peek() == '|' || p.peek() == '&' {
+        // `&>` and `&>>` are fine at the start of a line.
+        let _ = p.optional { p =>
+            p.not_followed_by { p => p.string("&>") }?
+            p.problem(.Error, 1133,
+                "Unexpected start of line. If breaking lines, |/||/&& should be at the end of the previous one.")
+            .Some(())
+        }?
+    }
+    .Some(())
+}
+
+pub fn line_break(mut p: Parser) -> Option<()> {
+    let _ = p.optional(newlines)?
+    .Some(())
+}
+
+pub fn sequential_separator(mut p: Parser) -> Option<()> {
+    p.choice(2) { p, i =>
+        if i == 1 { return newlines(mut p) }
+        semicolon(mut p)?
+        line_break(mut p)
+    }
+}
+
+/// Characters that would garble a message, escaped as ShellCheck's `e4m` does.
+pub fn escape_for_message(text: str) -> str {
+    let out = ""
+    for c: u32 in text.chars() {
+        match c {
+            '\\' => out.push("\\\\")
+            '\n' => out.push("\\n")
+            '\r' => out.push("\\r")
+            '\t' => out.push("\\t")
+            0x1b => out.push("\\e")
+            _ => {
+                let plain = if c < 128 { c >= 32 && c < 127 } else { unicode.is_letter(c) }
+                if plain {
+                    std.text.push_scalar(mut out, c)
+                } else if c < 256 {
+                    out.push("\\x")
+                    std.text.push_hex_u64_upper(mut out, c.to_u64(), 2)
+                } else {
+                    out.push("\\U")
+                    std.text.push_hex_u64_upper(mut out, c.to_u64(), 4)
+                }
+            }
+        }
+    }
+    out
+}

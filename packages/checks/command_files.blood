@@ -1,0 +1,146 @@
+/// Commands for files and directories.
+namespace checks
+
+pub fn check_mkdir_dash_pm(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let flags = c.flags(s)
+    if !shell.has(flags, "p") && !shell.has(flags, "parents") { return }
+    let mode: Option<shell.NodeId> = .None
+    for f in flags { if mode is .None && (f.name == "m" || f.name == "mode") { mode = .Some(f.word) } }
+    let .Some(word) = mode else { return }
+    // `mkdir -pm 0700 dir` is fine and so is ../dir, but dir/subdir isn't.
+    let words = c.arguments()
+    if words[1..].to_vec().any({ w => may_have_subdirectories(s, w) }) {
+        out.warn(word, 2174, "When used with -p, -m only applies to the deepest directory.")
+    }
+}
+
+priv fn may_have_subdirectories(s: analysis.Script, id: shell.NodeId) -> bool {
+    let .Some(name) = s.tree.literal(id) else { return true }
+    name.contains("/") && !matches(name, "^(\\.\\.?\\/)+[^/]+$$")
+}
+
+pub fn check_catastrophic_rm(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let recursive = c.flags(s).any({ f => f.name == "r" || f.name == "R" || f.name == "recursive" })
+    for word in c.arguments() {
+        let glob = s.tree.is_glob(word)
+        for parts in s.tree.brace_expand(word) {
+            if recursive || glob || parts.any({ p => s.tree.is_glob(p) }) { check_removed(s, word, parts, mut out) }
+        }
+    }
+}
+
+priv fn check_removed(s: analysis.Script, word: shell.NodeId, parts: Vec<shell.NodeId>, mut out: analysis.Notes) {
+    let path = ""
+    let known = true
+    for p in parts {
+        if s.tree.glob_or_literal(p) is .Some(text) { path.push(text) } else { known = false }
+    }
+    if known {
+        if is_important(resolved(path)) { out.warn(word, 2114, "Warning: deletes a system directory.") }
+        return
+    }
+    path = ""
+    for p in parts {
+        // ${var:?} and the like never expand to nothing.
+        let .Some(text) = s.tree.literal_with(p, { id => empty_expansion(s, id) }) else { return }
+        path.push(text)
+    }
+    path = resolved(path)
+    if is_important(path) { out.warn(word, 2115, "Use \"$${var:?}\" to ensure this never expands to $path .") }
+}
+
+priv fn empty_expansion(s: analysis.Script, id: shell.NodeId) -> Option<str> {
+    match s.kind(id) {
+        .Glob(text) => .Some(text.clone())
+        .Parameter { content, .. } => {
+            let text = s.tree.only_literal(content)
+            if text.contains(":?") || text.contains(":-") || text.contains(":=") { .None } else { .Some("") }
+        }
+        _ => .Some("")
+    }
+}
+
+/// A path without repeated `/` and `*`, `/` at the end, `.` and `..`. `/*` expands to
+/// names like `/name`, so `/*/..` is `/` too.
+priv fn resolved(path: str) -> str {
+    let plain = ""
+    let last: u32 = 0
+    for c: u32 in path.chars() {
+        if c != last || (c != '/' && c != '*') { std.text.push_scalar(mut plain, c) }
+        last = c
+    }
+    if plain == "/" { return plain }
+    if plain.ends_with("/") { plain = plain[..plain.len() - 1].clone() }
+    let done: Vec<str> = []
+    for part in plain.split("/") {
+        if part == "." { continue }
+        if part == ".." && !done.is_empty() {
+            let above = done[done.len() - 1].clone()
+            if above == "" { continue }
+            if above != ".." {
+                let _ = done.try_pop()
+                continue
+            }
+        }
+        done.push(part.clone())
+    }
+    if done.len() == 1 && done[0] == "" && plain.starts_with("/") { return "/" }
+    std.text.join(done, "/")
+}
+
+priv const SYSTEM_PATHS: [str; 27] = [
+    "", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/media", "/mnt", "/opt", "/proc", "/root",
+    "/run", "/sbin", "/srv", "/sys", "/usr", "/usr/bin", "/usr/include", "/usr/lib", "/usr/libexec", "/usr/lib64",
+    "/usr/local", "/usr/sbin", "/usr/share", "/var",
+]
+
+/// Whether it's a system directory, or everything in one.
+priv fn is_important(path: str) -> bool {
+    if path == "" { return false }
+    // The names above with "/", "/*" or "/*/*" after them.
+    for end in ["", "/", "/*", "/*/*"] {
+        if path.ends_with(end) && shell.one_of(path[..path.len() - end.len()], SYSTEM_PATHS) { return true }
+    }
+    false
+}
+
+priv fn has_no_destination(s: analysis.Script, c: Called) -> bool {
+    let flags = c.flags(s)
+    let count: u64 = 0
+    let only: Option<shell.NodeId> = .None
+    for f in flags {
+        if f.name == "" {
+            count += 1
+            only = .Some(f.word)
+        } else if "target-directory".starts_with(f.name) {
+            return false
+        }
+    }
+    count == 1 && only is .Some(word) && !s.tree.may_become_multiple(word)
+}
+
+pub fn check_mv_arguments(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    if has_no_destination(s, c) { out.error(c.id, 2224, "This mv has no destination. Check the arguments.") }
+}
+
+pub fn check_cp_arguments(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    if has_no_destination(s, c) { out.error(c.id, 2225, "This cp has no destination. Check the arguments.") }
+}
+
+pub fn check_ln_arguments(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    if has_no_destination(s, c) {
+        out.warn(c.id, 2226, "This ln has no destination. Check the arguments, or specify '.' explicitly.")
+    }
+}
+
+pub fn check_chmod_dashr(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    for word in c.arguments() {
+        if (s.tree.literal(word) ?? "") == "-r" {
+            out.warn(word, 2253, "Use -R to recurse, or explicitly a-r to remove read permissions.")
+        }
+    }
+}
+
+pub fn check_deprecated_tempfile(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    out.warn(c.place(s), 2186, "tempfile is deprecated. Use mktemp instead.")
+}

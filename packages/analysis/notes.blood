@@ -1,0 +1,105 @@
+/// Findings of checks, by the node they're about.
+namespace analysis
+
+@derive(Eq, Hash, Show)
+pub struct Note {
+    pub node: shell.NodeId
+    pub severity: shell.Severity
+    pub code: u32
+    pub message: str
+    pub fix: Option<Fix> = .None
+}
+
+/// Changes that solve a problem when they're made together.
+@derive(Eq, Hash, Show)
+pub struct Fix {
+    pub changes: Vec<Change>
+}
+
+@derive(Eq, Hash, Show)
+pub struct Change {
+    pub range: shell.Range
+    pub text: str
+    /// The deepest node goes first when several change the same place.
+    pub precedence: u32
+    /// Whether what's inserted at the same place later goes before `text`, not after it.
+    pub before: bool
+}
+
+pub struct Notes {
+    pub list: Vec<Note> = []
+}
+
+pub fn Notes.add(mut n: Notes, severity: shell.Severity, node: shell.NodeId, code: u32, move message: str) {
+    n.list.push(Note { node, severity, code, message })
+}
+
+pub fn Notes.error(mut n: Notes, node: shell.NodeId, code: u32, move message: str) { n.add(.Error, node, code, message) }
+
+pub fn Notes.warn(mut n: Notes, node: shell.NodeId, code: u32, move message: str) { n.add(.Warning, node, code, message) }
+
+pub fn Notes.info(mut n: Notes, node: shell.NodeId, code: u32, move message: str) { n.add(.Info, node, code, message) }
+
+pub fn Notes.style(mut n: Notes, node: shell.NodeId, code: u32, move message: str) { n.add(.Style, node, code, message) }
+
+pub fn Notes.with_fix(
+    mut n: Notes,
+    severity: shell.Severity,
+    node: shell.NodeId,
+    code: u32,
+    move message: str,
+    move changes: Vec<Change>,
+) {
+    let fix: Option<Fix> = if changes.is_empty() { .None } else { .Some(Fix { changes }) }
+    n.list.push(Note { node, severity, code, message, fix })
+}
+
+/// Replaces the first `count` characters of a node, or inserts before it.
+pub fn Script.replace_start(s: Script, id: shell.NodeId, count: u32, text: str) -> Change {
+    let range = s.tree.ranges[id.index]
+    range.end = range.start
+    range.end.column += count
+    Change { range, text: text.clone(), precedence: s.depth(id), before: false }
+}
+
+/// Replaces the last `count` characters of a node, or inserts after it.
+pub fn Script.replace_end(s: Script, id: shell.NodeId, count: u32, text: str) -> Change {
+    let range = s.tree.ranges[id.index]
+    range.start = range.end
+    // Positions in unescaped backticks can be off, and never get this low otherwise.
+    range.start.column -= std.num.min(count, range.start.column)
+    Change { range, text: text.clone(), precedence: s.depth(id), before: true }
+}
+
+pub fn Script.replace(s: Script, id: shell.NodeId, text: str) -> Change {
+    Change { range: s.tree.ranges[id.index], text: text.clone(), precedence: s.depth(id), before: true }
+}
+
+pub fn Script.surround(s: Script, id: shell.NodeId, text: str) -> Vec<Change> {
+    [s.replace_start(id, 0, text), s.replace_end(id, 0, text)]
+}
+
+priv fn Script.depth(s: Script, id: shell.NodeId) -> u32 {
+    let depth: u32 = 1
+    let at = id
+    while s.parents[at.index] is .Some(p) {
+        depth += 1
+        at = p
+    }
+    depth
+}
+
+/// Leaves out findings that occur twice, and those that a directive turns off or that
+/// are in a sourced file, unless `check_sourced`.
+pub fn Script.kept(s: Script, move notes: Notes, check_sourced: bool) -> Vec<Note> {
+    let seen: Set<Note> = Set.new()
+    let out: Vec<Note> = []
+    for note in notes.list {
+        if !seen.insert(note.clone()) { continue }
+        if s.path(note.node).any({ p => s.tree.disables(p, note.code) || (!check_sourced && s.kind(p) is .Include { .. }) }) {
+            continue
+        }
+        out.push(note.clone())
+    }
+    out
+}

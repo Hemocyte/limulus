@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Builds the project in tests/consumer, which uses the packages of Limulus as Git dependencies.
+
+    scripts/test-consumer                  from the last commit here
+    scripts/test-consumer --tag v0.1.0     from that tag on GitHub, like any other project would
+
+It works on a copy outside this directory, since Blood looks for a workspace in the ones above.
+"""
+import argparse, os, pathlib, re, shutil, subprocess, sys, tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+PROJECT = ROOT / "tests/consumer"
+PACKAGES = ["limulus", "formats", "editorconfig", "shell", "unicode"]
+GITHUB = "https://github.com/mschieller/limulus.git"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--tag")
+    options = parser.parse_args()
+    env = {**os.environ, "PATH": f"{os.environ.get('PATH', '')}:{pathlib.Path.home() / '.blood/bin'}"}
+    if options.tag:
+        source = [GITHUB, "--tag", options.tag]
+    else:
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+        source = [f"file://{ROOT}", "--rev", commit]
+        # Blood asks for this before packages from this computer may use others from here.
+        env["BLOOD_PKG_ALLOW_LOCAL"] = "1"
+        if subprocess.run(["git", "status", "--porcelain", "packages"], cwd=ROOT, check=True, capture_output=True).stdout:
+            print("test-consumer: this uses the last commit, without the changes since", file=sys.stderr)
+    # The README has a part of the program as its example.
+    example = re.findall(r"(?s)```blood\n(let .*?)```", (ROOT / "README.md").read_text())
+    if len(example) != 1 or re.sub("(?m)^(?=.)", "    ", example[0]) not in (PROJECT / "main.blood").read_text():
+        sys.exit("test-consumer: the example in the README isn't in tests/consumer/main.blood")
+    with tempfile.TemporaryDirectory(prefix="limulus-consumer-") as place:
+
+        def run(*command, **more):
+            done = subprocess.run(command, cwd=place, env=env, text=True, stdout=subprocess.PIPE, **more)
+            if done.returncode:
+                sys.exit(f"test-consumer: {' '.join(command)} failed\n{done.stdout}")
+            return done.stdout
+
+        for name in "package.blood", "main.blood":
+            shutil.copy(PROJECT / name, place)
+        for package in PACKAGES:
+            run("blood", "pkg", "add", *source, "--path", f"packages/{package}")
+        run("blood", "build", "--release", "-o", "consumer")
+        printed = run(f"{place}/consumer")
+    wanted = (PROJECT / "expected.txt").read_text()
+    if printed != wanted:
+        sys.exit(f"test-consumer: it printed\n{printed}\nand not\n{wanted}")
+    print(f"a project with {len(PACKAGES)} packages from {options.tag or 'the last commit'} builds and works")
+
+
+main()

@@ -1,0 +1,138 @@
+/// The `tty` format, for people.
+namespace formats
+
+/// A finding for the list of links at the end.
+priv struct Ranked {
+    /// The least helpful codes come last.
+    vague: bool
+    severity: shell.Severity
+    code: u32
+    message: str
+}
+
+pub const WIKI: str = "https://www.shellcheck.net/wiki/"
+
+priv const VAGUE: [u32; 10] = [1009, 1019, 1036, 1047, 1062, 1070, 1072, 1073, 1088, 1089]
+
+priv fn is_vague(code: u32) -> bool {
+    for x in VAGUE {
+        if x == code { return true }
+    }
+    false
+}
+
+priv fn colored(number: u32, text: str) -> str { "\u{1b}[${number}m$text\u{1b}[0m" }
+
+pub fn Formatter.painted(f: Formatter, level: str, text: str) -> str {
+    if !f.color { return text.clone() }
+    colored(match level {
+        "error" => 31
+        "warning" => 33
+        "info" | "style" => 32
+        "message" => 1
+        _ => 0
+    }, text)
+}
+
+pub fn Formatter.tty(mut f: Formatter, result: Checked) -> Output {
+    f.rank(result.findings)
+    let out = ""
+    for group in as_found(result) {
+        let i: u64 = 0
+        while i < group.findings.len() {
+            let from = i
+            let line = group.findings[from].start.line
+            while i < group.findings.len() && group.findings[i].start.line == line { i += 1 }
+            let source = if line > 0 { group.lines.get_cloned(line.to_u64() - 1) ?? "" } else { "" }
+            let here = group.findings.slice(from, i)
+            out.push("\n${f.painted("message", "In ${group.file} line $line:")}\n")
+            out.push("${f.painted("source", source)}\n")
+            for x in here { out.push("${f.painted(severity_name(x.severity), pointed(x))}\n") }
+            out.push("\n")
+            let fixes: Vec<limulus.Fix> = []
+            for x in here {
+                if x.fix is .Some(fix) { fixes.push(fix.clone()) }
+            }
+            if !fixes.is_empty() {
+                out.push("${f.painted("message", "Did you mean:")}\n")
+                for changed in excerpt(merged(fixes), group.lines) { out.push("$changed\n") }
+                out.push("\n")
+            }
+        }
+    }
+    Output { out }
+}
+
+/// Only the lines that a fix changes, after the change.
+priv fn excerpt(fix: limulus.Fix, lines: Vec<str>) -> Vec<str> {
+    let first = std.u32.MAX
+    let last: u32 = 0
+    for r in fix.replacements {
+        for at in [r.start, r.end] {
+            first = std.num.min(first, at.line)
+            last = std.num.max(last, at.line)
+        }
+    }
+    if last == 0 || first == 0 || last.to_u64() > lines.len() { return [] }
+    let moved = fix.clone()
+    for r in mut moved.replacements {
+        r.start.line -= first - 1
+        r.end.line -= first - 1
+    }
+    apply(moved, lines.slice(first.to_u64() - 1, last.to_u64()))
+}
+
+priv fn pointed(f: limulus.Finding) -> str {
+    let width: u32 = if f.end.column > f.start.column { f.end.column - f.start.column } else { 0 }
+    let arrow = "^--"
+    if f.start.line == f.end.line && width > 2 && width < 32 {
+        arrow = "^${std.text.repeat("-", width.to_u64() - 2)}^"
+    }
+    let indent = std.text.repeat(" ", f.start.column.to_u64() - 1)
+    "$indent$arrow SC${f.code} (${severity_name(f.severity)}): ${f.message}"
+}
+
+/// Keeps the best findings for the links, one for each code.
+pub fn Formatter.rank(mut f: Formatter, findings: Vec<limulus.Finding>) {
+    for x in findings {
+        f.ranked.push(Ranked { vague: is_vague(x.code), severity: x.severity, code: x.code, message: x.message.clone() })
+    }
+    f.ranked.sort_by { a, b =>
+        if a.vague != b.vague { return if b.vague { .Less } else { .Greater } }
+        let by_severity = a.severity.cmp(b.severity)
+        if !(by_severity is .Equal) { return by_severity }
+        let by_code = a.code.cmp(b.code)
+        if !(by_code is .Equal) { return by_code }
+        std.text.cmp(a.message, b.message)
+    }
+    let kept: Vec<Ranked> = []
+    for x in f.ranked {
+        if kept.len() >= f.wiki_links { break }
+        let known = false
+        for y in kept {
+            if y.code == x.code && y.severity == x.severity { known = true }
+        }
+        if !known { kept.push(x.clone()) }
+    }
+    f.ranked = kept
+}
+
+pub fn Formatter.wiki(f: Formatter) -> str {
+    if f.ranked.is_empty() { return "" }
+    let out = "For more information:\n"
+    for x in f.ranked {
+        let message = x.message.clone()
+        if character_count(message) >= 36 {
+            let short = ""
+            let n: u64 = 0
+            for c: u32 in message.chars() {
+                if n == 33 { break }
+                std.text.push_scalar(mut short, c)
+                n += 1
+            }
+            message = "$short..."
+        }
+        out.push("  ${WIKI}SC${x.code} -- $message\n")
+    }
+    out
+}

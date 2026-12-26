@@ -1,0 +1,218 @@
+/// Commands that run others, stop or handle signals.
+namespace checks
+
+pub fn check_trap_quotes(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let words = c.arguments()
+    if words.is_empty() { return }
+    let .Word(parts) = s.kind(words[0]) else { return }
+    if parts.len() != 1 { return }
+    let .DoubleQuoted(quoted) = s.kind(parts[0]) else { return }
+    for q in quoted {
+        match s.kind(q) {
+            .CommandSubstitution(_) | .Backticks(_) | .DollarArithmetic { .. } => ()
+            .Parameter { content, .. } => {
+                // It doesn't matter when a variable that never changes expands.
+                let name = s.tree.simplified(content)
+                if shell.is_variable_name(name) && is_read_only(s, q, name) { continue }
+            }
+            _ => continue
+        }
+        out.warn(q, 2064, "Use single quotes, otherwise this expands now rather than when signalled.")
+    }
+}
+
+priv fn is_read_only(s: analysis.Script, id: shell.NodeId, name: str) -> bool {
+    let .Some(flow) = s.flow else { return false }
+    let .Some(moment) = flow.before(id) else { return false }
+    flow.variable(moment, name) is .Some(v) && v.must_have(analysis.READONLY)
+}
+
+pub fn check_nonportable_signals(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let words = c.arguments()
+    if words.is_empty() || s.tree.is_flag(words[0]) { return }
+    for word in words[1..] {
+        let .Some(text) = s.tree.literal(word) else { continue }
+        // 0 is for the exit of the shell, and the others are in POSIX.
+        if text != "" && all_digits(text) && !shell.one_of(text, ["0", "1", "2", "3", "6", "9", "14", "15"]) {
+            out.warn(word, 2172, "Trapping signals by number is not well defined. Prefer signal names.")
+        }
+        if shell.one_of(text.lower(), ["kill", "9", "sigkill", "stop", "sigstop"]) {
+            out.error(word, 2173, "SIGKILL/SIGSTOP can not be trapped.")
+        }
+    }
+}
+
+pub fn check_return(s: analysis.Script, c: Called, mut out: analysis.Notes) { check_status_given(s, c, false, mut out) }
+
+pub fn check_exit(s: analysis.Script, c: Called, mut out: analysis.Notes) { check_status_given(s, c, true, mut out) }
+
+priv fn check_status_given(s: analysis.Script, c: Called, exits: bool, mut out: analysis.Notes) {
+    let words = c.arguments()
+    if words.is_empty() { return }
+    let word = words[0]
+    if words.len() > 1 {
+        if exits {
+            out.error(word, 2241, "The exit status can only be one integer 0-255. Use stdout for other data.")
+        } else {
+            out.error(word, 2151, "Only one integer 0-255 can be returned. Use stdout for other data.")
+        }
+        return
+    }
+    let text = s.tree.literal_with(word, { id => status_expansion(s, id) }) ?? "WTF"
+    let negative = text.starts_with("-")
+    let digits = without_prefix(text, "-")
+    if !all_digits(digits) {
+        if exits {
+            out.error(word, 2242, "Can only exit with status 0-255. Other data should be written to stdout/stderr.")
+        } else {
+            let range = if s.dialect is .Ksh | .Dash { "an integer" } else { "0-255" }
+            out.error(word, 2152, "Can only return $range. Other data should be written to stdout.")
+        }
+        return
+    }
+    let large = negative || is_above_255(digits)
+    if !large { return }
+    match s.dialect {
+        .Sh => {
+            out.error(word, 3426, "Return/exit values outside 0-255 are undefined in POSIX sh.")
+            return
+        }
+        .Dash if negative => {
+            out.error(word, 2339, "Dash does not wrap negative return/exit values. Use a positive integer.")
+            return
+        }
+        .BusyboxSh if negative => {
+            out.error(word, 2339, "Busybox does not wrap negative return/exit values. Use a positive integer.")
+            return
+        }
+        _ => ()
+    }
+    if exits {
+        out.warn(word, 2340, "Exit codes wrap to the range of 0-255. Prefer a canonical exit code.")
+    } else if s.dialect is .Bash {
+        out.warn(word, 2341, "Bash wraps return codes to the range 0-255. Prefer a canonical return code.")
+    } else if s.dialect is .BusyboxSh {
+        out.warn(word, 2341, "Busybox wraps return codes to the range 0-255. Prefer a canonical return code.")
+    }
+}
+
+priv fn status_expansion(s: analysis.Script, id: shell.NodeId) -> Option<str> {
+    .Some(match s.kind(id) {
+        .Parameter { .. } | .DollarArithmetic { .. } | .CommandSubstitution(_) | .Backticks(_) => "0"
+        _ => "WTF"
+    })
+}
+
+priv fn is_above_255(digits: str) -> bool {
+    let value: u32 = 0
+    for c: u32 in digits.chars() {
+        value = value * 10 + (c - '0')
+        if value > 255 { return true }
+    }
+    false
+}
+
+pub fn check_interactive_su(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    if c.arguments().len() > 1 { return }
+    for p in s.path(c.id) {
+        match s.kind(p) {
+            .Pipeline { commands, .. } => if commands.len() > 1 { return }
+            .Redirected { redirections, .. } => if !redirections.is_empty() { return }
+            _ => ()
+        }
+    }
+    out.info(c.id, 2117, "To run commands as another user, use su -c or sudo.")
+}
+
+/// Getting this right needs all of ssh's arguments, so this only looks at commands
+/// without any flag.
+pub fn check_ssh_command_string(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let words = c.arguments()
+    if words.len() < 2 || words.any({ w => s.tree.simplified(w).starts_with("-") }) { return }
+    let .Word(parts) = s.kind(words[words.len() - 1]) else { return }
+    if parts.len() != 1 { return }
+    let .DoubleQuoted(quoted) = s.kind(parts[0]) else { return }
+    for q in quoted {
+        if s.tree.is_constant(q) { continue }
+        out.info(q, 2029, "Note that, unescaped, this expands on the client side.")
+        return
+    }
+}
+
+pub fn check_time_parameters(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    if !(s.dialect is .Bash | .Sh) || c.words.len() < 2 { return }
+    let text = s.tree.simplified(c.words[1])
+    if text.starts_with("-") && text != "-p" {
+        out.info(c.words[0], 2023, "The shell may override 'time' as seen in man time(1). Use 'command time ..' for that one.")
+    }
+}
+
+pub fn check_timed_command(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    if analysis.supports_arrays(s.dialect) || c.words.len() < 2 { return }
+    // `time` is parsed with a command as an argument.
+    let timed = c.words[c.words.len() - 1]
+    let .Pipeline { commands, .. } = s.kind(timed) else { return }
+    if commands.len() > 1 {
+        out.warn(c.words[0], 2176, "'time' is undefined for pipelines. time single stage or bash -c instead.")
+    }
+    if !commands.is_empty() && s.kind(commands[0]) is .Redirected { command, .. } && !(s.kind(command) is .SimpleCommand { .. }) {
+        out.warn(timed, 2177, "'time' is undefined for compound commands, time sh -c instead.")
+    }
+}
+
+pub fn check_which(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    out.info(c.place(s), 2230, "'which' is non-standard. Use builtin 'command -v' instead.")
+}
+
+pub fn check_sudo_redirect(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let .Some(around) = s.closest_command(c.id) else { return }
+    let .Redirected { redirections, .. } = s.kind(around) else { return }
+    for r in redirections {
+        let .Redirection { fd, target } = s.kind(r) else { continue }
+        if fd != "" && fd != "&" { continue }
+        let .FileRedirect { op, sign, file } = s.kind(target) else { continue }
+        let text = s.tree.oversimplify(file)
+        if std.text.join(text, "") == "/dev/null" { continue }
+        match op {
+            "<" => out.info(sign, 2024, "sudo/doas/run0 doesn't affect redirects. Use sudo cat file | ..")
+            ">" => out.warn(sign, 2024, "sudo/doas/run0 doesn't affect redirects. Use ..| sudo tee file")
+            ">>" => out.warn(sign, 2024, "sudo/doas/run0 doesn't affect redirects. Use .. | sudo tee -a file")
+            _ => ()
+        }
+    }
+}
+
+pub fn check_sudo_args(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    for o in s.tree.bsd_opts("vAknSbEHPa:g:h:p:u:c:T:r:", c.arguments()) ?? [] {
+        if o.name != "" { continue }
+        let name = s.tree.literal(o.value) ?? ""
+        if shell.one_of(name, [
+            "cd", "command", "declare", "eval", "exec", "exit", "export", "hash", "history", "local", "popd", "pushd",
+            "read", "readonly", "return", "set", "source", "trap", "type", "typeset", "ulimit", "umask", "unset", "wait",
+        ]) {
+            out.warn(c.id, 2232, "Can't use sudo/doas/run0 with builtins like $name. Did you want sudo/doas/run0 sh -c .. instead?")
+        }
+        return
+    }
+}
+
+pub fn check_source_args(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    let words = c.arguments()
+    if s.dialect is .Sh | .Dash && words.len() > 1 {
+        out.warn(words[1], 2240, "The dot command does not support arguments in sh/dash. Set them as variables.")
+    }
+}
+
+pub fn check_eval_array(s: analysis.Script, c: Called, mut out: analysis.Notes) {
+    for word in c.arguments() {
+        for p in s.tree.word_parts(word) {
+            if !s.tree.is_array_expansion(p) { continue }
+            // Like ${arr[@]@Q} and ${@@Q}.
+            if s.kind(p) is .Parameter { content, .. } && shell.braced_modifier(s.tree.simplified(content)).contains("Q") {
+                out.style(p, 2293, "When eval'ing @Q-quoted words, use * rather than @ as the index.")
+            } else {
+                out.warn(p, 2294, "eval negates the benefit of arrays. Drop eval to preserve whitespace/symbols (or eval as string).")
+            }
+        }
+    }
+}

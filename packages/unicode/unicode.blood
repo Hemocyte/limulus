@@ -1,0 +1,49 @@
+/// Classes of characters by their general category, like Haskell's `Data.Char`.
+/// Blood's `is_alphabetic` follows the wider `Alphabetic` property instead, which
+/// also has some marks, numbers and symbols.
+namespace unicode
+
+/// 1 for a letter with a case, 2 for another letter, 3 for a decimal digit, 4 for
+/// another number and 0 for the rest.
+priv fn class(c: u32) -> u32 {
+    let from: u64 = 0
+    let to: u64 = STARTS.len()
+    while to - from > 1 {
+        let middle = (from + to) / 2
+        if STARTS[middle] / 8 <= c { from = middle } else { to = middle }
+    }
+    STARTS[from] % 8
+}
+
+pub fn is_letter(c: u32) -> bool {
+    if c < 128 { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+    let k = class(c)
+    k == 1 || k == 2
+}
+
+/// A letter in upper, lower or title case.
+pub fn is_cased(c: u32) -> bool { if c < 128 { is_letter(c) } else { class(c) == 1 } }
+
+pub fn is_decimal(c: u32) -> bool { if c < 128 { c >= '0' && c <= '9' } else { class(c) == 3 } }
+
+pub fn is_alphanumeric(c: u32) -> bool { if c < 128 { is_letter(c) || is_decimal(c) } else { class(c) != 0 } }
+
+test "classes follow the general category" {
+    // A letter without a case mapping, a letter without case, a circled letter, which
+    // is a symbol, a combining mark, an Arabic digit, a Roman numeral and a fraction.
+    let chars = "aZ_0𝕬あⓐ\u{345}٣Ⅷ½"
+    let letters = ""
+    let cased = ""
+    let decimals = ""
+    let alphanumerics = ""
+    for c: u32 in chars.chars() {
+        if is_letter(c) { letters.push(std.text.from_scalar(c)) }
+        if is_cased(c) { cased.push(std.text.from_scalar(c)) }
+        if is_decimal(c) { decimals.push(std.text.from_scalar(c)) }
+        if is_alphanumeric(c) { alphanumerics.push(std.text.from_scalar(c)) }
+    }
+    assert letters == "aZ𝕬あ"
+    assert cased == "aZ𝕬"
+    assert decimals == "0٣"
+    assert alphanumerics == "aZ0𝕬あ٣Ⅷ½"
+}

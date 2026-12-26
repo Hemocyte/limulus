@@ -1,0 +1,212 @@
+/// Loops.
+namespace checks
+
+pub fn check_for_in_quoted(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .For { words, .. } = s.kind(id) else { return }
+    if words.len() == 1 {
+        let single = words[0]
+        if s.kind(single) is .Word(parts) && parts.len() == 1 {
+            match s.kind(parts[0]) {
+                .DoubleQuoted(quoted) => {
+                    if (quoted.any({ q => s.tree.will_split(q) }) && !s.tree.may_become_multiple(parts[0]))
+                        || (s.tree.literal(parts[0]) ?? "").contains("*")
+                    {
+                        out.error(parts[0], 2066, "Since you double quoted this, it will not word split, and the loop will only run once.")
+                        return
+                    }
+                }
+                .SingleQuoted(_) => {
+                    out.warn(parts[0], 2041, "This is a literal string. To run as a command, use $$(..) instead of '..' . ")
+                    return
+                }
+                _ => ()
+            }
+        }
+        if (s.tree.unquoted_literal(single) ?? "").contains(",") {
+            out.warn(single, 2042, "Use spaces, not commas, to separate loop elements.")
+            return
+        }
+        if !s.tree.will_split(single) && !s.tree.may_become_multiple(single) {
+            out.warn(single, 2043, "This loop will only ever run once. Bad quoting or missing glob/expansion?")
+            return
+        }
+    }
+    for word in words {
+        let .Some(suffix) = s.tree.trailing_unquoted_literal(word) else { continue }
+        if !(s.tree.literal(suffix) ?? "").ends_with(",") { continue }
+        out.with_fix(.Warning, word, 2258, "The trailing comma is part of the value, not a separator. Delete or quote it.", [
+            s.replace_end(suffix, 1, ""),
+        ])
+    }
+}
+
+/// The commands in `$(..)` or backticks.
+priv fn substituted(s: analysis.Script, id: shell.NodeId) -> Vec<shell.NodeId> {
+    match s.kind(id) {
+        .CommandSubstitution(commands) | .Backticks(commands) => commands.clone()
+        _ => []
+    }
+}
+
+pub fn check_for_in_cat(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .For { words, .. } = s.kind(id) else { return }
+    if words.len() != 1 { return }
+    let .Word(parts) = s.kind(words[0]) else { return }
+    for part in parts {
+        let commands = substituted(s, part)
+        if commands.len() != 1 { continue }
+        let .Pipeline { commands: piped, .. } = s.kind(commands[0]) else { continue }
+        if !piped.any({ c => !is_line_based(s, c) }) {
+            out.info(part, 2013, "To read lines rather than words, pipe/redirect to a 'while read' loop.")
+        }
+    }
+}
+
+priv fn is_line_based(s: analysis.Script, id: shell.NodeId) -> bool {
+    for name in ["grep", "fgrep", "egrep", "sed", "cat", "awk", "cut", "sort"] {
+        if s.is_command(id, name) { return true }
+    }
+    false
+}
+
+pub fn check_for_in_ls(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .For { words, .. } = s.kind(id) else { return }
+    if words.len() != 1 { return }
+    let .Word(parts) = s.kind(words[0]) else { return }
+    if parts.len() != 1 { return }
+    let commands = substituted(s, parts[0])
+    if commands.len() != 1 { return }
+    let text = s.tree.oversimplify(commands[0])
+    if text.is_empty() { return }
+    if text[0] == "ls" {
+        let severity: shell.Severity = if text[1..].any({ t => t.starts_with("-") }) { .Warning } else { .Error }
+        out.add(severity, parts[0], 2045, "Iterating over ls output is fragile. Use globs.")
+    } else if text[0] == "find" {
+        out.warn(parts[0], 2044, "For loops over find output are fragile. Use find -exec or a while read loop.")
+    }
+}
+
+priv fn redirects_stdin(s: analysis.Script, redirections: Vec<shell.NodeId>) -> bool {
+    for r in redirections {
+        let .Redirection { fd, target } = s.kind(r) else { continue }
+        if fd == "0" { return true }
+        if fd != "" { continue }
+        let input = match s.kind(target) {
+            .FileRedirect { op, .. } => op == "<"
+            .DescriptorRedirect { op, .. } => op == "<&"
+            .HereString { .. } | .HereDoc { .. } => true
+            _ => false
+        }
+        if input { return true }
+    }
+    false
+}
+
+pub fn check_while_read_pitfalls(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .While { condition, body } = s.kind(id) else { return }
+    if condition.len() != 1 { return }
+    let .Pipeline { commands, .. } = s.kind(condition[0]) else { return }
+    if commands.len() != 1 { return }
+    let .Redirected { redirections, command } = s.kind(commands[0]) else { return }
+    let text = s.tree.oversimplify(command)
+    if text.is_empty() || text[0] != "read" || text.contains("-u") || redirects_stdin(s, redirections) { return }
+    for c in body { check_input_used(s, id, c, mut out) }
+}
+
+/// Looks for commands that read the input that's meant for the loop.
+priv fn check_input_used(s: analysis.Script, around: shell.NodeId, id: shell.NodeId, mut out: analysis.Notes) {
+    let at = id
+    while s.kind(at) is .Background { command } { at = command }
+    let .Pipeline { commands, .. } = s.kind(at) else { return }
+    if commands.is_empty() { return }
+    let .Redirected { redirections, command } = s.kind(commands[0]) else { return }
+    let inside: Vec<Vec<shell.NodeId>> = []
+    if s.kind(command) is .SimpleCommand { assignments, words } {
+        for a in assignments {
+            if s.kind(a) is .Assignment { value, .. } {
+                for p in s.tree.word_parts(value) { inside.append_move(s.tree.command_sequences(p)) }
+            }
+        }
+        for w in words { for p in s.tree.word_parts(w) { inside.append_move(s.tree.command_sequences(p)) } }
+    }
+    let redirected = redirects_stdin(s, redirections)
+    if !redirected { inside.append_move(s.tree.command_sequences(command)) }
+    for list in inside { for c in list { check_input_used(s, around, c, mut out) } }
+    if redirected { return }
+    let name = s.tree.command_basename(command) ?? ""
+    let flag = match name {
+        "ssh" => {
+            if s.tree.has_flag(command, "n") { return }
+            "-n"
+        }
+        "ffmpeg" => "-nostdin"
+        "mplayer" => "-noconsolecontrols"
+        "HandBrakeCLI" => "< /dev/null"
+        _ => return
+    }
+    if (s.tree.command_argv(command) ?? []).any({ w => (s.tree.literal(w) ?? "") == flag }) && name != "HandBrakeCLI" && name != "ssh" {
+        return
+    }
+    out.info(around, 2095, "$name may swallow stdin, preventing this loop from working properly.")
+    let place = if name == "HandBrakeCLI" { command } else { s.tree.command_word_or_this(command) }
+    out.with_fix(.Warning, command, 2095, "Use $name $flag to prevent $name from swallowing stdin.", [
+        s.replace_end(place, 0, " $flag"),
+    ])
+}
+
+pub fn check_loop_keyword_scope(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    if !(s.kind(id) is .SimpleCommand { .. } | .Redirected { .. } | .Annotated { .. }) { return }
+    let .Some(name) = s.tree.command_name(id) else { return }
+    if name != "continue" && name != "break" { return }
+    // What matters around it, from the inside.
+    let first: Option<shell.NodeId> = .None
+    let subshell: Option<str> = .None
+    let looped = false
+    let decided = false
+    for p in s.path(id) {
+        let function = s.tree.is_function(p)
+        let repeats = s.tree.is_loop(p)
+        let reason: Option<str> = if s.scope(p) is .Some(.Subshell(why)) { .Some(why.clone()) } else { .None }
+        if !function && !repeats && reason is .None { continue }
+        if first is .None { first = .Some(p) }
+        if repeats { looped = true }
+        if !function && !decided {
+            subshell = reason
+            decided = true
+        }
+    }
+    if looped {
+        if subshell is .Some(why) { out.warn(id, 2106, "This only exits the subshell caused by the $why.") }
+    } else if first is .Some(f) && s.tree.is_function(f) {
+        out.error(id, 2104, "In functions, use return instead of $name.")
+    } else {
+        out.error(id, 2105, "$name is only valid in loops.")
+    }
+}
+
+priv fn loop_variable(s: analysis.Script, id: shell.NodeId) -> Option<str> {
+    match s.kind(id) {
+        .For { name, .. } => .Some(name.clone())
+        .ArithFor { start, .. } => {
+            let .ArithSequence(items) = s.kind(start) else { return .None }
+            if items.len() != 1 { return .None }
+            let .ArithAssignment { op, target, .. } = s.kind(items[0]) else { return .None }
+            if op != "=" { return .None }
+            let .ArithVariable { name, .. } = s.kind(target) else { return .None }
+            .Some(name.clone())
+        }
+        _ => .None
+    }
+}
+
+pub fn check_loop_variable_reassignment(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Some(name) = loop_variable(s, id) else { return }
+    if name == "_" { return }
+    let path = s.path(id)
+    for i in 1..path.len() {
+        if !(loop_variable(s, path[i]) is .Some(other) && other == name) { continue }
+        out.warn(id, 2165, "This nested loop overrides the index variable of its parent.")
+        out.warn(path[i], 2167, "This parent loop has its index variable overridden.")
+        return
+    }
+}

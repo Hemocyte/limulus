@@ -1,0 +1,313 @@
+/// Where variables are set and used.
+namespace checks
+
+/// An assignment in a subshell that has ended.
+priv struct Lost {
+    place: shell.NodeId
+    reason: str
+}
+
+priv struct Scope {
+    /// Why it's a subshell, or `.None` for a function.
+    reason: Option<str>
+    assigned: Vec<(str, shell.NodeId)> = []
+    /// For a function, what was lost outside it.
+    outside: Map<str, Option<Lost>>
+}
+
+pub fn subshell_assignment_check(s: analysis.Script, mut out: analysis.Notes) {
+    let lost: Map<str, Option<Lost>> = Map.new()
+    let scopes: Vec<Scope> = [Scope { reason: .Some(""), outside: Map.new() }]
+    for event in s.events {
+        match event {
+            .Assignment { place, name, source, .. } => {
+                if !source.is_true_assignment() { continue }
+                lost.insert(name.clone(), .None)
+                scopes[scopes.len() - 1].assigned.push((name.clone(), place))
+            }
+            .Reference { place, name, .. } => {
+                if name == "@" || name == "*" || name == "_" || name == "IFS" { continue }
+                // `export foo=bar` refers to foo, but doesn't read its old value.
+                if s.kind(place) is .Assignment { append, name: set, .. } && !append && set == name { continue }
+                if lost.lookup(name) is .Some(.Some(l)) {
+                    out.info(l.place, 2030, "Modification of $name is local (to subshell caused by ${l.reason}).")
+                    out.info(place, 2031, "$name was modified in a subshell. That change might be lost.")
+                }
+            }
+            .Subshell(reason) => scopes.push(Scope { reason: .Some(reason.clone()), outside: Map.new() })
+            .Function => {
+                // A function runs where it's called, so subshells before its definition
+                // don't matter.
+                scopes.push(Scope { reason: .None, outside: lost })
+                lost = Map.new()
+            }
+            .End => {
+                let .Some(scope) = scopes.try_pop() else { continue }
+                match scope.reason {
+                    .Some(reason) => {
+                        for i in 0..scope.assigned.len() {
+                            // The first assignment is the one to show.
+                            let (name, place) = scope.assigned[scope.assigned.len() - 1 - i].clone()
+                            lost.insert(name, .Some(Lost { place, reason: reason.clone() }))
+                        }
+                    }
+                    .None => {
+                        for item in scope.outside.entries() {
+                            if !lost.contains(item.0) { lost.insert(item.0.clone(), item.1.clone()) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn check_unused_assignments(s: analysis.Script, mut out: analysis.Notes) {
+    if s.settings.allexport { return }
+    let used: Set<str> = Set.new()
+    for event in s.events { if event is .Reference { name, .. } { used.insert(name_at_start(name)) } }
+    let last: Map<str, shell.NodeId> = Map.new()
+    for event in s.events {
+        let .Assignment { base, place, name, .. } = event else { continue }
+        if name.starts_with("_") || !shell.is_variable_name(name) || used.contains(name) { continue }
+        if shell.one_of(name, shell.data.INTERNAL_VARIABLES) { continue }
+        // What bats' `run` sets is for the caller to look at, if at all.
+        let bats = match s.kind(base) {
+            .SimpleCommand { words, .. } => !words.is_empty() && (s.tree.literal(words[0]) ?? "") == "run"
+            .BatsTest { .. } => true
+            _ => false
+        }
+        if !bats { last.insert(name.clone(), place) }
+    }
+    for item in last.entries() {
+        out.warn(item.1, 2034, "${item.0} appears unused. Verify use (or export if used externally).")
+    }
+}
+
+priv fn name_at_start(text: str) -> str {
+    let out = ""
+    for c: u32 in text.chars() {
+        if !shell.is_variable_char(c) { break }
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}
+
+pub fn check_unassigned_references(s: analysis.Script, mut out: analysis.Notes) { check_unassigned(s, false, mut out) }
+
+pub fn check_unassigned_uppercase(s: analysis.Script, mut out: analysis.Notes) { check_unassigned(s, true, mut out) }
+
+priv fn check_unassigned(s: analysis.Script, uppercase: bool, mut out: analysis.Notes) {
+    let written: Set<str> = Set.new()
+    let names: Vec<str> = []
+    for event in s.events {
+        let .Assignment { name, .. } = event else { continue }
+        if written.insert(name.clone()) && shell.is_variable_name(name) { names.push(name.clone()) }
+    }
+    names.sort_by { a, b => std.text.cmp(a, b) }
+    let letters = [letters_of(name) for name in names]
+    let seen: Set<str> = Set.new()
+    for event in s.events {
+        let .Reference { place, name, .. } = event else { continue }
+        if written.contains(name) || !seen.insert(name.clone()) || !shell.is_variable_name(name) { continue }
+        if shell.one_of(name, shell.data.INTERNAL_VARIABLES) { continue }
+        if is_exempt(s, name, place) { continue }
+        let similar = closest(name, names, letters)
+        if uppercase || has_lowercase(name) {
+            let tip = ""
+            if shell.one_of(name, shell.data.COMMON_COMMANDS) {
+                tip = " (for output from commands, use \"$$($name ...)\" )"
+            } else if similar is .Some(match_) {
+                tip = " (did you mean '$match_'?)"
+            }
+            out.warn(place, 2154, "$name is referenced but not assigned$tip.")
+        } else if similar is .Some(match_) {
+            out.info(place, 2153, "Possible misspelling: $name may not be assigned. Did you mean $match_?")
+        }
+    }
+}
+
+priv fn has_lowercase(text: str) -> bool {
+    for c: u32 in text.chars() { if c >= 'a' && c <= 'z' { return true } }
+    false
+}
+
+priv fn is_exempt(s: analysis.Script, name: str, place: shell.NodeId) -> bool {
+    for p in s.path(place) {
+        let .Parameter { content, .. } = s.kind(p) else { continue }
+        let text = s.tree.simplified(content)
+        // It can be an index like ${arr[here]}, or guarded by what's around it, as
+        // in ${here:+foo$here}. ${foo[bar baz]} may not even use bar and baz.
+        if shell.braced_reference(text) != name { return true }
+        let modifier = shell.braced_modifier(text)
+        if modifier.starts_with("+") || modifier.starts_with(":+") { return true }
+    }
+    let .Parameter { content, .. } = s.kind(place) else { return false }
+    let rest = ""
+    let state: u8 = 0
+    for c: u32 in s.tree.simplified(content).chars() {
+        if state == 0 && (c == '#' || c == '!') { continue }
+        if state < 2 && shell.is_variable_char(c) {
+            state = 1
+            continue
+        }
+        state = 2
+        std.text.push_scalar(mut rest, c)
+    }
+    (rest.contains("-") || rest.contains("?")) && matches(rest, "^(\\[.*\\])?:?[-?]")
+}
+
+/// The characters in a name as bits, with the same one for both cases of a letter.
+priv fn letters_of(name: str) -> u64 {
+    let out: u64 = 0
+    for i in 0..name.len() { out |= 1u64 << ((name.byte(i).to_u64() | 32) % 64) }
+    out
+}
+
+/// The most similar name, if it's similar enough to be a misspelling.
+priv fn closest(name: str, names: Vec<str>, letters: Vec<u64>) -> Option<str> {
+    let best: u64 = 3
+    let found: Option<str> = .None
+    let lower = name.lower()
+    let own = letters_of(name)
+    for i in 0..names.len() {
+        // It takes an edit for each character that only one of them has.
+        if (own & ~letters[i]).popcount() >= best || (letters[i] & ~own).popcount() >= best { continue }
+        let candidate: view str = names[i]
+        // None are the same, or it would be assigned.
+        if best == 1 { break }
+        let same = candidate.len() == name.len() && candidate.lower() == lower
+        let distance = if same { 1 } else { edits(name, candidate, best) }
+        if distance < best {
+            best = distance
+            found = .Some(candidate.to_owned())
+        }
+    }
+    let match_ = found?
+    if (match_.len() > 3 && best <= 1) || (match_.len() > 7 && best <= 2) { .Some(match_) } else { .None }
+}
+
+/// The number of characters to add, remove or change to turn one name into another,
+/// or `limit` if it's not below that.
+priv fn edits(a: str, b: str, limit: u64) -> u64 {
+    let longer = std.num.max(a.len(), b.len())
+    let shorter = std.num.min(a.len(), b.len())
+    if longer - shorter >= limit { return limit }
+    let row: Vec<u64> = [i for i in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let corner = row[0]
+        row[0] = i + 1
+        let least = row[0]
+        for j in 0..b.len() {
+            let above = row[j + 1]
+            row[j + 1] = if a.byte(i) == b.byte(j) { corner } else { 1 + std.num.min(corner, std.num.min(above, row[j])) }
+            corner = above
+            least = std.num.min(least, row[j + 1])
+        }
+        // It never gets less in the next rows.
+        if least >= limit { return limit }
+    }
+    row[b.len()]
+}
+
+pub fn check_prefix_assignment_reference(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Parameter { content, .. } = s.kind(id) else { return }
+    let path = s.path(id)
+    for p in path {
+        let .SimpleCommand { assignments, words } = s.kind(p) else { continue }
+        if words.is_empty() { continue }
+        if assignments.is_empty() { return }
+        let name = shell.braced_reference(s.tree.simplified(content))
+        for a in assignments {
+            if s.kind(a) is .Assignment { name: set, indices, .. } && indices.is_empty() && set == name && !path.contains(a) {
+                out.warn(a, 2097, "This assignment is only seen by the forked process.")
+                out.warn(id, 2098, "This expansion will not see the mentioned assignment.")
+            }
+        }
+        return
+    }
+}
+
+/// A `for` loop over the values of arrays.
+priv struct ValueLoop {
+    loop_: shell.NodeId
+    /// The words of the loop that are arrays, with their names.
+    arrays: Vec<(shell.NodeId, str)>
+}
+
+pub fn check_array_value_used_as_index(s: analysis.Script, mut out: analysis.Notes) {
+    let loops: Map<str, ValueLoop> = Map.new()
+    for event in s.events {
+        match event {
+            .Assignment { base, name, array, source, .. } => {
+                if s.kind(base) is .For { .. } && !array && source is .Words(words) {
+                    let arrays: Vec<(shell.NodeId, str)> = []
+                    for w in words { if array_with_values(s, w) is .Some(found) { arrays.push((w, found)) } }
+                    loops.insert(name.clone(), ValueLoop { loop_: base, arrays })
+                } else {
+                    loops.remove(name)
+                }
+            }
+            .Reference { place, name, .. } => {
+                let .Some(l) = loops.lookup(name) else { continue }
+                let .Some(index) = array_indexed_with(s, name, place) else { continue }
+                for a in l.arrays {
+                    if a.1 != index.1 { continue }
+                    if s.is_parent_of(l.loop_, place) {
+                        out.warn(a.0, 2302, "This loops over values. To loop over keys, use \"$${!array[@]}\".")
+                        out.warn(index.0, 2303, "${shell.escape_for_message(name)} is an array value, not a key. Use directly or loop over keys instead.")
+                    }
+                    break
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+/// The name of an array if a word is `${name[@]}`.
+priv fn array_with_values(s: analysis.Script, id: shell.NodeId) -> Option<str> {
+    let parts = s.tree.word_parts(id)
+    if parts.len() != 1 { return .None }
+    let .Parameter { content, .. } = s.kind(parts[0]) else { return .None }
+    let text = s.tree.simplified(content)
+    if shell.braced_modifier(text) != "[@]" || text.starts_with("!") { return .None }
+    .Some(shell.braced_reference(text))
+}
+
+/// The array that a variable is an index of, and where to report that.
+priv fn array_indexed_with(s: analysis.Script, name: str, id: shell.NodeId) -> Option<(shell.NodeId, str)> {
+    let outer = s.parent(id)?
+    match s.kind(id) {
+        .Parameter { content, .. } => {
+            if shell.braced_reference(s.tree.simplified(content)) != name { return .None }
+            // Is it ${arr[$name]}?
+            if !(s.kind(outer) is .Word(_)) { return .None }
+            let .Parameter { content: around, .. } = s.kind(s.parent(outer)?) else { return .None }
+            let parts = s.tree.word_parts(around)
+            if parts.len() < 3 || parts[1] != id { return .None }
+            if !(s.kind(parts[0]) is .Literal(_)) || !(s.kind(parts[2]) is .Literal(_)) { return .None }
+            let text = s.tree.simplified(outer)
+            if !shell.braced_modifier(text).starts_with("[$${VAR}]") { return .None }
+            .Some((id, shell.braced_reference(text)))
+        }
+        .Word(_) => {
+            // Is it ${something[name]}?
+            if !(s.kind(outer) is .Parameter { .. }) { return .None }
+            let text = s.tree.simplified(id)
+            if !shell.braced_modifier(text).starts_with("[$name]") { return .None }
+            .Some((outer, shell.braced_reference(text)))
+        }
+        .ArithVariable { name: used, indices } => {
+            // Is it arr[name] in arithmetic?
+            if used != name || !indices.is_empty() { return .None }
+            let .ArithSequence(items) = s.kind(outer) else { return .None }
+            if items.len() != 1 { return .None }
+            let array = s.parent(outer)?
+            let .ArithVariable { name: found, indices: around } = s.kind(array) else { return .None }
+            if around.len() != 1 || around[0] != outer { return .None }
+            .Some((array, found.clone()))
+        }
+        _ => .None
+    }
+}

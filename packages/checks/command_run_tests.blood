@@ -1,0 +1,258 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkTrapQuotes1" { check_finds("checkTrapQuotes", "trap \"echo $$num\" INT") }
+
+test "prop_checkTrapQuotes1a" { check_finds("checkTrapQuotes", "trap \"echo `ls`\" INT") }
+
+test "prop_checkTrapQuotes2" { check_finds_nothing("checkTrapQuotes", "trap 'echo $$num' INT") }
+
+test "prop_checkTrapQuotes3" { check_finds("checkTrapQuotes", "trap \"echo $$((1+num))\" EXIT DEBUG") }
+
+test "prop_checkTrapQuotes4" { check_finds_nothing("checkTrapQuotes", "readonly num; trap \"echo $$num\" INT") }
+
+test "prop_checkTrapQuotes5" {
+    check_finds_nothing("checkTrapQuotes", "num=1; readonly num; trap \"echo $${num}\" INT")
+}
+
+test "prop_checkTrapQuotes6" { check_finds_nothing("checkTrapQuotes", "declare -r num=1; trap \"echo $$num\" INT") }
+
+test "prop_checkTrapQuotes7" { check_finds_nothing("checkTrapQuotes", "typeset -r num=1; trap \"echo $$num\" INT") }
+
+test "prop_checkTrapQuotes8" { check_finds("checkTrapQuotes", "trap \"echo $$num\" INT; readonly num") }
+
+test "prop_checkTrapQuotes9" { check_finds("checkTrapQuotes", "declare num=1; trap \"echo $$num\" INT") }
+
+test "prop_checkTrapQuotes10" {
+    check_finds_nothing("checkTrapQuotes", "f() { readonly num=1; }; f; trap \"echo $$num\" ERR")
+}
+
+test "prop_checkTrapQuotes11" {
+    check_finds("checkTrapQuotes", "readonly num; f() { local num; trap \"echo $$num\" ERR; }")
+}
+
+test "prop_checkTrapQuotes12" {
+    check_finds_nothing("checkTrapQuotes", "f() { local -r num; trap \"echo $$num\" ERR; }")
+}
+
+test "prop_checkTrapQuotes13" { check_finds("checkTrapQuotes", "readonly num; trap \"echo $$num $$other\" ERR") }
+
+test "prop_checkTrapQuotes14" {
+    check_finds("checkTrapQuotes", "[ \"$$1\" ] && readonly num; trap \"echo $$num\" ERR")
+}
+
+test "prop_checkTrapQuotes15" {
+    check_finds_nothing("checkTrapQuotes", "if [ \"$$1\" ]; then readonly num=1; else readonly num=2; fi; trap \"echo $$num\" ERR")
+}
+
+test "prop_checkTrapQuotes16" { check_finds("checkTrapQuotes", "f() { readonly num=1; }; trap \"echo $$num\" ERR") }
+
+test "prop_checkTrapQuotes17" { check_finds("checkTrapQuotes", "readonly -f num; trap \"echo $$num\" ERR") }
+
+test "prop_checkTrapQuotes18" {
+    check_finds_nothing("checkTrapQuotes", "builtin readonly num; trap \"echo $$num\" ERR")
+}
+
+test "prop_checkTrapQuotes19" { check_finds("checkTrapQuotes", "f() { local -r num; }; f; trap \"echo $$num\" ERR") }
+
+test "prop_checkTrapQuotes20" {
+    check_finds_nothing("checkTrapQuotes", "f() { declare -gr num; }; f; trap \"echo $$num\" ERR")
+}
+
+test "prop_checkReturn1" { check_finds_nothing("checkReturn", "return") }
+
+test "prop_checkReturn2" { check_finds_nothing("checkReturn", "return 1") }
+
+test "prop_checkReturn3" { check_finds_nothing("checkReturn", "return $$var") }
+
+test "prop_checkReturn4" { check_finds_nothing("checkReturn", "return $$((a|b))") }
+
+test "prop_checkReturn5" { check_finds("checkReturn", "return -1") }
+
+test "prop_checkReturn6" { check_finds("checkReturn", "return 1000") }
+
+test "prop_checkReturn7" { check_finds("checkReturn", "return 'hello world'") }
+
+test "prop_checkReturn8A" { check_codes("checkReturn", [], "#!/bin/sh\nf() { return 0; }; f") }
+
+test "prop_checkReturn8B" { check_codes("checkReturn", [], "#!/bin/bash\nf() { return 0; }; f") }
+
+test "prop_checkReturn8C" { check_codes("checkReturn", [], "#!/bin/dash\nf() { return 0; }; f") }
+
+test "prop_checkReturn8D" { check_codes("checkReturn", [], "#!/bin/ksh\nf() { return 0; }; f") }
+
+test "prop_checkReturn8E" { check_codes("checkReturn", [], "#!/bin/busybox sh\nf() { return 0; }; f") }
+
+test "prop_checkReturn9A" { check_codes("checkReturn", [2152], "#!/bin/sh\nf() { return asdf; }; f") }
+
+test "prop_checkReturn9B" { check_codes("checkReturn", [2152], "#!/bin/bash\nf() { return asdf; }; f") }
+
+test "prop_checkReturn9C" { check_codes("checkReturn", [2152], "#!/bin/dash\nf() { return asdf; }; f") }
+
+test "prop_checkReturn9D" { check_codes("checkReturn", [2152], "#!/bin/ksh\nf() { return asdf; }; f") }
+
+test "prop_checkReturn9E" { check_codes("checkReturn", [2152], "#!/bin/busybox sh\nf() { return asdf; }; f") }
+
+test "prop_checkReturn10A" { check_codes("checkReturn", [3426], "#!/bin/sh\nf() { return -1; }; f") }
+
+test "prop_checkReturn10B" { check_codes("checkReturn", [2341], "#!/bin/bash\nf() { return -1; }; f") }
+
+test "prop_checkReturn10C" { check_codes("checkReturn", [2339], "#!/bin/dash\nf() { return -1; }; f") }
+
+test "prop_checkReturn10D" { check_codes("checkReturn", [], "#!/bin/ksh\nf() { return -1; }; f") }
+
+test "prop_checkReturn10E" { check_codes("checkReturn", [2339], "#!/bin/busybox sh\nf() { return -1; }; f") }
+
+test "prop_checkReturn11A" { check_codes("checkReturn", [3426], "#!/bin/sh\nf() { return 1000; }; f") }
+
+test "prop_checkReturn11B" { check_codes("checkReturn", [2341], "#!/bin/bash\nf() { return 1000; }; f") }
+
+test "prop_checkReturn11C" { check_codes("checkReturn", [], "#!/bin/dash\nf() { return 1000; }; f") }
+
+test "prop_checkReturn11D" { check_codes("checkReturn", [], "#!/bin/ksh\nf() { return 1000; }; f") }
+
+test "prop_checkReturn11E" { check_codes("checkReturn", [2341], "#!/bin/busybox sh\nf() { return 1000; }; f") }
+
+test "prop_checkExit1" { check_finds_nothing("checkExit", "exit") }
+
+test "prop_checkExit2" { check_finds_nothing("checkExit", "exit 1") }
+
+test "prop_checkExit3" { check_finds_nothing("checkExit", "exit $$var") }
+
+test "prop_checkExit4" { check_finds_nothing("checkExit", "exit $$((a|b))") }
+
+test "prop_checkExit5" { check_finds("checkExit", "exit -1") }
+
+test "prop_checkExit6" { check_finds("checkExit", "exit 1000") }
+
+test "prop_checkExit7" { check_finds("checkExit", "exit 'hello world'") }
+
+test "prop_checkExit8A" { check_codes("checkExit", [], "#!/bin/sh\nexit 0") }
+
+test "prop_checkExit8B" { check_codes("checkExit", [], "#!/bin/bash\nexit 0") }
+
+test "prop_checkExit8C" { check_codes("checkExit", [], "#!/bin/dash\nexit 0") }
+
+test "prop_checkExit8D" { check_codes("checkExit", [], "#!/bin/ksh\nexit 0") }
+
+test "prop_checkExit8E" { check_codes("checkExit", [], "#!/bin/busybox sh\nexit 0") }
+
+test "prop_checkExit9A" { check_codes("checkExit", [2242], "#!/bin/sh\nexit asdf") }
+
+test "prop_checkExit9B" { check_codes("checkExit", [2242], "#!/bin/bash\nexit asdf") }
+
+test "prop_checkExit9C" { check_codes("checkExit", [2242], "#!/bin/dash\nexit asdf") }
+
+test "prop_checkExit9D" { check_codes("checkExit", [2242], "#!/bin/ksh\nexit adsf") }
+
+test "prop_checkExit9E" { check_codes("checkExit", [2242], "#!/bin/busybox sh\nexit asdf") }
+
+test "prop_checkExit10A" { check_codes("checkExit", [3426], "#!/bin/sh\nexit -1") }
+
+test "prop_checkExit10B" { check_codes("checkExit", [2340], "#!/bin/bash\nexit -1") }
+
+test "prop_checkExit10C" { check_codes("checkExit", [2339], "#!/bin/dash\nexit -1") }
+
+test "prop_checkExit10D" { check_codes("checkExit", [2340], "#!/bin/ksh\nexit -1") }
+
+test "prop_checkExit10E" { check_codes("checkExit", [2339], "#!/bin/busybox sh\nexit -1") }
+
+test "prop_checkExit11A" { check_codes("checkExit", [3426], "#!/bin/sh\nexit 1000") }
+
+test "prop_checkExit11B" { check_codes("checkExit", [2340], "#!/bin/bash\nexit 1000") }
+
+test "prop_checkExit11C" { check_codes("checkExit", [2340], "#!/bin/dash\nexit 1000") }
+
+test "prop_checkExit11D" { check_codes("checkExit", [2340], "#!/bin/ksh\nexit 1000") }
+
+test "prop_checkExit11E" { check_codes("checkExit", [2340], "#!/bin/busybox sh\nexit 1000") }
+
+test "prop_checkNonportableSignals1" { check_finds("checkNonportableSignals", "trap f 8") }
+
+test "prop_checkNonportableSignals2" { check_finds_nothing("checkNonportableSignals", "trap f 0") }
+
+test "prop_checkNonportableSignals3" { check_finds_nothing("checkNonportableSignals", "trap f 14") }
+
+test "prop_checkNonportableSignals4" { check_finds("checkNonportableSignals", "trap f SIGKILL") }
+
+test "prop_checkNonportableSignals5" { check_finds("checkNonportableSignals", "trap f 9") }
+
+test "prop_checkNonportableSignals6" { check_finds("checkNonportableSignals", "trap f stop") }
+
+test "prop_checkNonportableSignals7" { check_finds_nothing("checkNonportableSignals", "trap 'stop' int") }
+
+test "prop_checkInteractiveSu1" { check_finds("checkInteractiveSu", "su; rm file; su $$USER") }
+
+test "prop_checkInteractiveSu2" { check_finds("checkInteractiveSu", "su foo; something; exit") }
+
+test "prop_checkInteractiveSu3" { check_finds_nothing("checkInteractiveSu", "echo rm | su foo") }
+
+test "prop_checkInteractiveSu4" { check_finds_nothing("checkInteractiveSu", "su root < script") }
+
+test "prop_checkSshCmdStr1" { check_finds("checkSshCommandString", "ssh host \"echo $$PS1\"") }
+
+test "prop_checkSshCmdStr2" { check_finds_nothing("checkSshCommandString", "ssh host \"ls foo\"") }
+
+test "prop_checkSshCmdStr3" { check_finds_nothing("checkSshCommandString", "ssh \"$$host\"") }
+
+test "prop_checkSshCmdStr4" { check_finds_nothing("checkSshCommandString", "ssh -i key \"$$host\"") }
+
+test "prop_checkTimeParameters1" { check_finds("checkTimeParameters", "time -f lol sleep 10") }
+
+test "prop_checkTimeParameters2" { check_finds_nothing("checkTimeParameters", "time sleep 10") }
+
+test "prop_checkTimeParameters3" { check_finds_nothing("checkTimeParameters", "time -p foo") }
+
+test "prop_checkTimeParameters4" { check_finds_nothing("checkTimeParameters", "command time -f lol sleep 10") }
+
+test "prop_checkTimedCommand1" { check_finds("checkTimedCommand", "#!/bin/sh\ntime -p foo | bar") }
+
+test "prop_checkTimedCommand2" { check_finds("checkTimedCommand", "#!/bin/dash\ntime ( foo; bar; )") }
+
+test "prop_checkTimedCommand3" { check_finds_nothing("checkTimedCommand", "#!/bin/sh\ntime sleep 1") }
+
+test "prop_checkWhich" { check_finds("deprecate-which", "which '.+'") }
+
+test "prop_checkSudoRedirect1" { check_finds("checkSudoRedirect sudo", "sudo echo 3 > /proc/file") }
+
+test "prop_checkSudoRedirect2" { check_finds("checkSudoRedirect doas", "doas cmd < input") }
+
+test "prop_checkSudoRedirect3" { check_finds("checkSudoRedirect run0", "run0 cmd >> file") }
+
+test "prop_checkSudoRedirect4" { check_finds("checkSudoRedirect sudo", "sudo cmd &> file") }
+
+test "prop_checkSudoRedirect5" { check_finds_nothing("checkSudoRedirect sudo", "sudo cmd 2>&1") }
+
+test "prop_checkSudoRedirect6" { check_finds_nothing("checkSudoRedirect doas", "doas cmd 2> log") }
+
+test "prop_checkSudoRedirect7" { check_finds_nothing("checkSudoRedirect run0", "run0 cmd > /dev/null 2>&1") }
+
+test "prop_checkSudoArgs1" { check_finds("checkSudoArgs sudo", "sudo cd /root") }
+
+test "prop_checkSudoArgs2" { check_finds("checkSudoArgs run0", "run0 export x=3") }
+
+test "prop_checkSudoArgs3" { check_finds_nothing("checkSudoArgs sudo", "sudo ls /usr/local/protected") }
+
+test "prop_checkSudoArgs4" { check_finds_nothing("checkSudoArgs doas", "doas ls && export x=3") }
+
+test "prop_checkSudoArgs5" { check_finds_nothing("checkSudoArgs sudo", "sudo echo ls") }
+
+test "prop_checkSudoArgs6" { check_finds_nothing("checkSudoArgs sudo", "sudo -n -u export ls") }
+
+test "prop_checkSudoArgs7" { check_finds_nothing("checkSudoArgs sudo", "sudo docker export foo") }
+
+test "prop_checkSourceArgs1" { check_finds("checkSourceArgs", "#!/bin/sh\n. script arg") }
+
+test "prop_checkSourceArgs2" { check_finds_nothing("checkSourceArgs", "#!/bin/sh\n. script") }
+
+test "prop_checkSourceArgs3" { check_finds_nothing("checkSourceArgs", "#!/bin/bash\n. script arg") }
+
+test "prop_checkEvalArray1" { check_finds("checkEvalArray", "eval $$@") }
+
+test "prop_checkEvalArray2" { check_finds("checkEvalArray", "eval \"$${args[@]}\"") }
+
+test "prop_checkEvalArray3" { check_finds("checkEvalArray", "eval \"$${args[@]@Q}\"") }
+
+test "prop_checkEvalArray4" { check_finds_nothing("checkEvalArray", "eval \"$${args[*]@Q}\"") }
+
+test "prop_checkEvalArray5" { check_finds_nothing("checkEvalArray", "eval \"$$*\"") }

@@ -1,0 +1,46 @@
+name: Differs from ShellCheck
+description: Limulus and ShellCheck 0.12.0 don't give the same output or exit status
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Some differences are [on purpose](https://github.com/mschieller/limulus#differences-from-shellcheck).
+        Compare with ShellCheck 0.12.0, since other versions differ from it too.
+  - type: textarea
+    id: script
+    attributes:
+      label: Script
+      description: As short as possible. Leave out anything private.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      description: The options matter, and so do a .shellcheckrc and SHELLCHECK_OPTS.
+      placeholder: limulus -s sh script.sh
+    validations:
+      required: true
+  - type: textarea
+    id: limulus
+    attributes:
+      label: Output of Limulus
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: shellcheck
+    attributes:
+      label: Output of ShellCheck
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions
+      description: What `limulus --version` and `shellcheck --version` print, and your system.
+      render: text
+    validations:
+      required: true

@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Chose the real scripts that the comparison uses. Running it again makes a new corpus, so
+that's only for when a fresh set of held-out scripts is needed.
+
+    scripts/pick-corpus SEED              a new corpus
+    scripts/pick-corpus SEED --add N      N more scripts, all held out, and the others not
+
+For each repository in corpus/repositories.txt it takes the current commit, picks scripts at
+random, up to a limit for each repository, and writes corpus/scripts.tsv with the commit and
+SHA-256 of each. A fifth of them, also at random, go to corpus/held-out.txt.
+"""
+import argparse, hashlib, pathlib, random, re, subprocess, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+CLONES = ROOT / ".tools/corpus/clones"
+REAL = ROOT / ".tools/corpus/scripts"
+MANIFEST = ROOT / "corpus/scripts.tsv"
+HELD = ROOT / "corpus/held-out.txt"
+NAME = re.compile(r"\.(sh|bash|dash|ksh|bats|ash|shlib|subr|ebuild|command|init|initd|postinst|preinst|prerm|postrm)$|(^|/)(APKBUILD|PKGBUILD|configure|\.bashrc|\.profile|\.bash_aliases)$")
+# A script without an extension is only known by its first line.
+PLAIN = re.compile(r"(^|/)[^./]+$")
+RARE = re.compile(r"\.(bats|ksh|dash|ash)$")
+SHEBANG = re.compile(rb"^(\xef\xbb\xbf)?#! *\S*[/ ](env +)?(-S +)?(busybox +)?(ba|da|a|k|mk|pdk|z)?sh\b|^#!/sbin/openrc-run")
+
+
+def listing(repository):
+    """The commit of a repository and the paths of what may be scripts, likely and unlikely."""
+    place = CLONES / repository.replace("/", "__")
+    if not place.exists():
+        done = subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout",
+                               f"https://github.com/{repository}", place], capture_output=True, text=True,
+                              env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_TERMINAL_PROMPT": "0"})
+        if done.returncode:
+            print(f"skipped {repository}: {done.stderr.strip()[:100]}")
+            return repository, None, [], []
+    git = lambda *args: subprocess.run(["git", "-C", place, *args], capture_output=True, text=True, check=True).stdout
+    named, plain = [], []
+    for line in git("ls-tree", "-r", "-z", "HEAD").split("\0"):
+        about, _, path = line.partition("\t")
+        if about.startswith("100") and NAME.search(path):
+            named.append(path)
+        elif about.startswith("100755") and PLAIN.search(path):
+            plain.append(path)
+    return repository, git("rev-parse", "HEAD").strip(), named, plain
+
+
+def download(item):
+    repository, commit, path = item
+    url = f"https://raw.githubusercontent.com/{repository}/{commit}/{urllib.parse.quote(path)}"
+    try:
+        with urllib.request.urlopen(url, timeout=30) as answer:
+            return item, answer.read(2_000_000)
+    except OSError as error:
+        print(f"skipped {repository}/{path}: {error}")
+        return item, None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("seed", type=int)
+    parser.add_argument("--add", type=int, default=0)
+    parser.add_argument("--each", type=int, default=24, help="scripts from one repository at most")
+    options = parser.parse_args()
+    rng = random.Random(options.seed)
+    repositories = [x for x in (ROOT / "corpus/repositories.txt").read_text().splitlines() if x and x[0] != "#"]
+    CLONES.mkdir(parents=True, exist_ok=True)
+    REAL.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(8) as pool:
+        listed = list(pool.map(listing, repositories))
+    old = [x.split("\t") for x in MANIFEST.read_text().splitlines()[1:]] if options.add else []
+    have = {(x[1], x[3]) for x in old}
+    chosen = []
+    for repository, commit, named, plain in listed:
+        named = [p for p in named if (repository, p) not in have]
+        plain = [p for p in plain if (repository, p) not in have]
+        rare = [p for p in named if RARE.search(p)]
+        # Up to half as many again of the kinds that are rare elsewhere.
+        for paths, most in (named, options.each), (rare, options.each // 2), (plain, options.each // 2):
+            chosen += [(repository, commit, p) for p in rng.sample(paths, min(most, len(paths)))]
+    chosen = list(dict.fromkeys(chosen))
+    rng.shuffle(chosen)
+    if options.add:
+        chosen = chosen[: options.add * 2]
+    with ThreadPoolExecutor(12) as pool:
+        found = list(pool.map(download, chosen))
+    seen, rows = {x[4] for x in old}, []
+    for (repository, commit, path), data in found:
+        digest = hashlib.sha256(data or b"").hexdigest()
+        if not data or digest in seen or (options.add and len(rows) == options.add):
+            continue
+        if not SHEBANG.search(data) and not NAME.search(path):
+            continue
+        seen.add(digest)
+        identity = digest[:12]
+        (REAL / identity).write_bytes(data)
+        rows.append([identity, repository, commit, path, digest])
+    held = [x[0] for x in rows] if options.add else rng.sample([x[0] for x in rows], round(len(rows) / 5))
+    header = "id\trepository\tcommit\tpath\tsha256\n"
+    MANIFEST.write_text(header + "".join("\t".join(x) + "\n" for x in sorted(old + rows, key=lambda x: (x[1], x[3]))))
+    HELD.write_text("".join(f"{x}\n" for x in sorted(held)))
+    print(f"seed {options.seed}: {len(old) + len(rows)} scripts, {len(held)} held out")
+
+
+main()

@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+"""Writes ShellCheck's `prop_` tests as Blood tests, and docs/upstream-tests.md about where each is.
+
+    scripts/port-tests           writes them
+    scripts/port-tests --check   fails if they're out of date
+
+A small interpreter evaluates the Haskell, with functions that give Blood code instead of a
+result. What it can't convert is in BY_HAND, or in NOT_PORTED with a reason. Any other test makes
+this script fail.
+"""
+import collections, pathlib, re, sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+from haskell import Clauses, Con, Known, Module
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SOURCE = ROOT / ".tools/src/shellcheck/src/ShellCheck"
+CHECKS = ROOT / "packages/checks"
+
+BY_HAND = {
+    "Parser.hs": {
+        "prop_readAnnotationBadDisableMessage": ("shell/parser_tests", '''\
+    let message = syntax_error("readAnnotation", "# shellcheck disable=foo\\n")
+    assert message.contains("Unknown disable value 'foo'")
+    assert !message.contains("Expected '=' after directive key")'''),
+        "prop_readKshCoprocessAndOr": ("shell/parser_tests", '''\
+    let tree = script_tree("#!/bin/ksh\\ntrue && echo data |& read -r -p record")
+    let tops = tree.walk().filter { id => tree.kind(id) is .KshCoprocess { .. } }
+    assert tops.len() == 1
+    assert tree.kind(tops[0]) is .KshCoprocess { command } && tree.kind(command) is .AndIf { .. }'''),
+    },
+    "Analytics.hs": {
+        "prop_verifyOptionalExamples": ("checks/registry_tests", "    check_examples()"),
+    },
+    "Checks/Commands.hs": {
+        "prop_verifyOptionalExamples": ("checks/registry_tests", "    check_examples()"),
+    },
+    "AnalyzerLib.hs": {
+        "prop_supportedShellsResolve": ("analysis/script_tests", '''\
+    for name in ["sh", "bash", "dash", "ksh", "busybox"] { assert shell.shell_for_executable(name) is .Some(_) }'''),
+    },
+}
+TREE = "The graph is built with its steps in order, so there's no renumbering."
+NOT_PORTED = {
+    "Analytics.hs": {
+        "prop_groupByLink1": "Limulus compares neighbours directly. The tests of checkRedirectedNowhere and SC2129 cover it.",
+        "prop_groupByLink2": "As above.",
+    },
+    "CFG.hs": {
+        "prop_testRenumbering": TREE,
+        "prop_testRenumberTopologically": TREE,
+        "prop_testRemoveStructural": "Collapsing steps works on another data structure. The tests of the checks cover it.",
+    },
+    "Fixer.hs": {"prop_pstreeSumsCorrectly": "Limulus sums the shifts without a tree of prefix sums."},
+    "Checks/Custom.hs": {"prop_CustomTestsWork": "It's the constant True."},
+}
+
+
+def text(s):
+    if not isinstance(s, str):
+        raise TypeError(f"not text: {s!r}")
+    out = []
+    for c in s:
+        if c in '\\"':
+            out.append("\\" + c)
+        elif c == "$":
+            out.append("$$")
+        elif c in "\n\r\t":
+            out.append({"\n": "\\n", "\r": "\\r", "\t": "\\t"}[c])
+        elif ord(c) < 32 or ord(c) == 127 or c == "\ufeff" or c == "\xa0" or 0x2000 <= ord(c) < 0x2010:
+            out.append(f"\\u{{{ord(c):x}}}")
+        else:
+            out.append(c)
+    return '"' + "".join(out) + '"'
+
+
+def many(items, one=str):
+    return "[" + ", ".join(one(x) for x in items) + "]"
+
+
+def pair(items):
+    return "(" + ", ".join(items) + ")"
+
+
+def optional(value, one):
+    return ".None" if value == Con("Nothing") else f".Some({one(value.args[0])})"
+
+
+class Claim:
+    """A statement that the test makes, in the test file `where`."""
+
+    def __init__(self, where, statement):
+        self.where, self.statement = where, statement
+
+
+class Sym(Known):
+    """A Blood expression, with how to write what it's compared to."""
+
+    def __init__(self, where, code, show):
+        self.where, self.code, self.show = where, code, show
+
+    def equals(self, other):
+        return Claim(self.where, f"assert {self.code} == {self.show(other)}")
+
+
+class Bool(Sym):
+    def __init__(self, where, code):
+        super().__init__(where, code, None)
+
+
+class Codes(Known):
+    """What ShellCheck's `getErrors` gives for a script."""
+
+    def __init__(self, call):
+        self.call = call
+
+    def equals(self, other):
+        return Claim("limulus/limulus_tests", f"assert {self.call} == {many(other)}")
+
+
+def shell_name(value):
+    return f".{value.name}"
+
+
+# The checks
+
+def finding_file(function):
+    if function not in finding_file.files:
+        for path in CHECKS.glob("*.blood"):
+            for name in re.findall(r"^pub fn (\w+)\(", path.read_text(), re.M):
+                finding_file.files[name] = path.stem
+    return finding_file.files[function]
+
+
+finding_file.files = {}
+
+
+class Check(Known):
+    def __init__(self, name, argument=None):
+        self.name, self.argument = name, argument
+
+    def __call__(self, argument):
+        return Check(self.name, argument)
+
+    def port(self):
+        """The name for the test helpers and the test file."""
+        name = f"checkUnassignedReferences' True" if self.name == "checkUnassignedReferences'" else self.name
+        name = optional_names().get(name, name)
+        registry = (CHECKS / "registry.blood").read_text()
+        m = re.search(r'name: "' + re.escape(name) + r'",?(.*?)\n        (?:Check|OptionalCheck|\})', registry, re.S)
+        if not m:
+            raise KeyError(f"no check {name}")
+        functions = re.findall(r"\b(check_\w+|subshell_assignment_check)\b", m[1])
+        where = f"checks/{finding_file(functions[-1])}_tests"
+        return where, f"{name} {self.argument}" if isinstance(self.argument, str) else name
+
+
+def optional_names():
+    """The names of the optional checks by their functions."""
+    if not optional_names.found:
+        for name in ("Analytics.hs", "Checks/Commands.hs"):
+            source = (SOURCE / name).read_text()
+            for option, function in re.findall(r'cdName = "([^"]+)".*?\}\s*,\s*([^\n]+)\)\n', source, re.S):
+                optional_names.found[function.removeprefix("nodeChecksToTreeCheck [").removesuffix("]")] = option
+    return optional_names.found
+
+
+optional_names.found = {}
+
+
+def finds(helper):
+    def build(check):
+        def on(script):
+            where, name = check.port()
+            return Claim(where, f"{helper}({text(name)}, {text(script)})")
+        return on
+    return build
+
+
+def finds_codes(swapped):
+    def build(check):
+        where, name = check.port()
+        claim = lambda codes, script: Claim(where, f"check_codes({text(name)}, {many(sorted(codes))}, {text(script)})")
+        return (lambda a: lambda b: claim(b, a)) if swapped else (lambda a: lambda b: claim(a, b))
+    return build
+
+
+def fixes(check):
+    return lambda before: lambda after: Claim(
+        "formats/fixes_tests", f"check_fixed({text(check.port()[1])}, {text(before)}, {text(after)})")
+
+
+# The parser
+
+def parses(helper):
+    def build(parser):
+        if isinstance(parser, tuple):
+            # `parser >> string "[@]"`, and what comes after it is always there.
+            parser = f"{parser[0]} +{parser[2]}"
+        name = parser.name if isinstance(parser, Con) else parser
+        return lambda script: Claim("shell/parser_tests", f"{helper}({text(name)}, {text(script)})")
+    return build
+
+
+# Whole scripts
+
+def sources(function):
+    """A `siFindSource` in a test as rules, of which the first that applies counts."""
+    return [rule for c in function if (rule := one_source(*c))]
+
+
+def one_source(patterns, body):
+    if body[1] == ("var", "return") or body[0] == "apply" and body[1] == ("var", "return"):
+        found = body[2][1]
+    else:
+        return None  # An error, and so is no rule at all.
+    fields = []
+    script, external, paths, name = patterns
+    if script[0] == "literal":
+        fields.append(f"script: .Some({text(script[1])})")
+    if external[0] == "con":
+        inner = f".Some({external[2][0][1].lower()})" if external[1] == "Just" else ".None"
+        fields.append(f"external: .Some({inner})")
+    if paths[0] == "list":
+        fields.append(f"paths: .Some({many([p[1] for p in paths[1]], text)})")
+    if name[0] == "literal":
+        fields.append(f"name: .Some({text(name[1])})")
+    fields.append(f"path: {text(found)}")
+    return f"Lookup {{ {', '.join(fields)} }}"
+
+
+def checker(spec, files=(), config=None, lookups=(), excluded=None):
+    fields = dict(spec.fields)
+    script = fields.pop("csScript")
+    options = {}
+    if "csFilename" in fields:
+        options["filename"] = text(fields.pop("csFilename"))
+    if (codes := fields.pop("csExcludedWarnings", excluded)):
+        options["excluded"] = many(codes)
+    included = fields.pop("csIncludedWarnings", Con("Nothing"))
+    if included != Con("Nothing"):
+        options["included"] = f".Some({many(included.args[0])})"
+    for theirs, ours in (("csCheckSourced", "check_sourced"), ("csIgnoreRC", "ignore_config")):
+        if fields.pop(theirs, Con("False")) == Con("True"):
+            options[ours] = "true"
+    if "csShellTypeOverride" in fields:
+        options["shell"] = optional(fields.pop("csShellTypeOverride"), shell_name)
+    if "csOptionalChecks" in fields:
+        options["optional_checks"] = many(fields.pop("csOptionalChecks"), text)
+    if "csExtendedAnalysis" in fields:
+        depth = fields.pop("csExtendedAnalysis").args[0].name.removeprefix("ExtendedAnalysis")
+        options["data_flow"] = f".Some(.{ {'None': 'Off'}.get(depth, depth) })"
+    if fields:
+        raise KeyError(f"options {fields}")
+    mock = []
+    if options:
+        mock.append("options: limulus.Options { " .replace("limulus.", "") + ", ".join(f"{k}: {v}" for k, v in options.items()) + " }")
+    if files:
+        mock.append("files: " + many([pair(map(text, f)) for f in files]))
+    if config is not None:
+        mock.append(f"config: .Some({text(config)})")
+    if lookups:
+        mock.append(f"lookups: {many(lookups)}")
+    return Codes(f"codes_of({text(script)}, Mock {{{' ' + ', '.join(mock) + ' ' if mock else ''}}})")
+
+
+def spec_for(script, **fields):
+    return Con("emptyCheckSpec", (), {"csScript": script, **fields})
+
+
+def with_editor_config(config):
+    return lambda name: lambda script: Codes(f"codes_with_editorconfig({text(config)}, {text(name)}, {text(script)})")
+
+
+def includes(files):
+    return lambda script: checker(spec_for(script, csExcludedWarnings=[2148]), files)
+
+
+def element(code):
+    def among(result):
+        return Claim("limulus/limulus_tests", f"assert {result.call}.contains({code})")
+    return among
+
+
+def not_element(code):
+    def among(result):
+        return Claim("limulus/limulus_tests", f"assert !{result.call}.contains({code})")
+    return among
+
+
+def null(value):
+    return value.equals([])
+
+
+def negated(value):
+    if isinstance(value, Bool):
+        return Bool(value.where, f"!{value.code}")
+    if isinstance(value, Claim) and value.statement.startswith("check_ok("):
+        # `isOk` is false for both a warning and a syntax error.
+        return Claim(value.where, value.statement.replace("check_ok(", "check_not_ok(", 1))
+    raise TypeError(f"not {value!r}")
+
+
+# The rest
+
+def literal_of(token):
+    """`getLiteralString (T_DollarSingleQuoted ..)`."""
+    if token.name != "T_DollarSingleQuoted":
+        raise TypeError(token)
+    return Sym("shell/ast_tests", f"decode_escapes({text(token.args[1])})", lambda other: text(other.args[0]))
+
+
+def in_ast(function, show=text):
+    return lambda s: Sym("shell/ast_tests", f"{function}({text(s)})", show)
+
+
+def texts(items):
+    return many(items, text)
+
+
+def in_editorconfig(function, show):
+    return lambda config: lambda path: Sym("editorconfig/editorconfig_tests", f"{function}({text(config)}, {text(path)})", show)
+
+
+def options_of(words):
+    """`checkGetOpts words flags arguments parser`."""
+    def build(flags):
+        def with_arguments(arguments):
+            def with_parser(parser):
+                kind = parser("words")
+                if kind == "generic":
+                    call = f"generic_options_in({text(words)})"
+                else:
+                    (gnu, any_long), spec, long = kind
+                    rules = [f"spec: {text(spec)}"]
+                    if long:
+                        rules.append("long: " + many([name + (":" if takes == Con("True") else "") for name, takes in long], text))
+                    if gnu == Con("False"):
+                        rules.append("flags_first: true")
+                    if any_long == Con("True"):
+                        rules.append("any_long: true")
+                    call = f"options_in({text(words)}, OptRules {{ {', '.join(rules)} }})"
+                return Claim("shell/ast_tests", f"assert {call} == ({texts(flags)}, {texts(arguments)})")
+            return with_parser
+        return with_arguments
+    return build
+
+
+def change(function):
+    return lambda start: lambda end: lambda new: lambda order: f"{function}({start}, {end}, {text(new)}, {order})"
+
+
+def fixed(expected):
+    return lambda before: lambda fix: Claim(
+        "formats/fixes_tests", f"check_applied({text(before)}, {many([r for f in fix for r in f])}, {text(expected)})")
+
+
+def overlaps(expected):
+    return lambda a: lambda b: Claim("formats/fixes_tests", f"check_overlap({a}, {b}, {expected})")
+
+
+def replaces(start):
+    return lambda end: lambda old: lambda new: Sym(
+        "formats/fixes_tests", f"replaced_in({start}, {end}, {text(old)}, {text(new)})", text)
+
+
+def side(name):
+    return lambda n: f"{name}({n})"
+
+
+def groups(changes):
+    show = lambda other: many(other, lambda g: f"({g[0].name.lower()}, {many(g[1])})")
+    return Sym("formats/diff_tests", f"groups_of({many(changes)})", show)
+
+
+BUILTINS = {
+    "verify": finds("check_finds"), "verifyTree": finds("check_finds"),
+    "verifyNot": finds("check_finds_nothing"), "verifyNotTree": finds("check_finds_nothing"),
+    "verifyTreeFix": fixes,
+    "unlines": lambda lines: "".join(x + "\n" for x in lines),
+    "isOk": parses("check_ok"), "isWarning": parses("check_warns"), "isNotOk": parses("check_refused"),
+    "readAnnotationWithoutPrefix": lambda sandboxed: f"readAnnotationWithoutPrefix {sandboxed.name}",
+    "readDollarVariable": "readDollarVariable", "anyChar": 1, "string": len,
+    "readBackTicked": lambda quoted: f"readBackTicked {quoted.name}",
+    "null": null, "not": negated, "elem": element, "notElem": not_element, "traceShowId": lambda x: x,
+    "return": lambda x: x,
+    "emptyCheckSpec": Con("emptyCheckSpec"),
+    "check": includes([]),
+    "checkWithSpec": lambda files: lambda spec: checker(spec, files),
+    "mockedSystemInterface": lambda files: files,
+    "getErrors": lambda files: lambda spec: checker(spec, files),
+    "checkWithIncludes": includes,
+    "checkRecursive": lambda files: lambda script: checker(
+        spec_for(script, csExcludedWarnings=[2148], csCheckSourced=Con("True")), files),
+    "checkOptionIncludes": lambda codes: lambda script: checker(spec_for(script, csIncludedWarnings=codes, csCheckSourced=Con("True"))),
+    "checkWithRc": lambda config: lambda spec: checker(spec, config=config),
+    "error": lambda message: "this isn't read",
+    "checkWithIncludesAndSourcePath": lambda files: lambda f: lambda spec: checker(spec, files, lookups=sources(f)),
+    "checkWithRcIncludesAndSourcePath": lambda config: lambda files: lambda f: lambda spec: checker(spec, files, config, sources(f)),
+    "checkWithEditorConfig": with_editor_config,
+    "getLiteralString": literal_of,
+    "executableFromShebang": in_ast("executable_from_shebang"),
+    "isVariableName": lambda s: Bool("shell/ast_tests", f"is_variable_name({text(s)})"),
+    "getBracedReference": in_ast("braced_reference"),
+    "getBracedModifier": in_ast("braced_modifier"),
+    "getIndexReferences": in_ast("index_references", texts),
+    "getOffsetReferences": in_ast("offset_references", texts),
+    "matchesGlob": lambda pattern: lambda path: Bool("editorconfig/editorconfig_tests", f"matches({text(pattern)}, {text(path)})"),
+    "parseEditorConfig": in_editorconfig("settings_text", text),
+    "invalidDirectiveLines": in_editorconfig("invalid_lines", many),
+    "isEditorConfigRoot": lambda config: Bool("editorconfig/editorconfig_tests", f"is_root({text(config)})"),
+    "invalidRootLines": lambda config: Sym(
+        "editorconfig/editorconfig_tests", f"invalid_root({text(config)})",
+        lambda other: f".Some({other[0]})" if other else ".None"),
+    "checkGetOpts": options_of,
+    "getOpts": lambda how: lambda spec: lambda long: lambda _: (how, spec, long),
+    "getGenericOpts": lambda _: "generic",
+    "getPrintfFormats": lambda s: Sym("checks/command_output_tests", f"formats_in({text(s)})", text),
+    "getVariablesFromLiteral": lambda s: Sym("analysis/script_tests", f"names_used({text(s)})", texts),
+    "determineShellTest": lambda s: Sym("analysis/script_tests", f"dialect_of_script({text(s)}, .None)", lambda other: f".Some({shell_name(other)})"),
+    "determineShellTest'": lambda fallback: lambda s: Sym(
+        "analysis/script_tests", f"dialect_of_script({text(s)}, {optional(fallback, shell_name)})", lambda other: f".Some({shell_name(other)})"),
+    "tFromStart": change("at_start"), "tFromEnd": change("at_end"),
+    "testFix": lambda changes: changes, "testFixes": fixed,
+    "assertOverlap": overlaps("true"), "assertNoOverlap": overlaps("false"), "doReplace": replaces,
+    "b": side("both"), "l": side("old"), "r": side("new"), "groupDiff": groups,
+    "countDelta": lambda changes: Sym("formats/diff_tests", f"counted({many(changes)})", lambda other: f"({other[0]}, {other[1]})"),
+}
+
+
+class Names(dict):
+    """The builtins, and a check for each name that looks like one."""
+
+    def __init__(self, swapped):
+        super().__init__(BUILTINS, verifyCodes=finds_codes(swapped), verifyCodesTree=finds_codes(swapped))
+
+    def __contains__(self, name):
+        return super().__contains__(name) or re.fullmatch(r"(check|read|allspacing|spacing|subshellAssignmentCheck).*", name) is not None
+
+    def __getitem__(self, name):
+        if super().__contains__(name):
+            return super().__getitem__(name)
+        return Check(name) if name.startswith(("check", "subshell")) else Con(name)
+
+
+def statements(value):
+    if isinstance(value, tuple) and len(value) == 3 and value[1] == "and":
+        return statements(value[0]) + statements(value[2])
+    if isinstance(value, Bool):
+        return [Claim(value.where, f"assert {value.code}")]
+    if isinstance(value, Claim):
+        return [value]
+    raise TypeError(f"{value!r} isn't a test")
+
+
+def chunks(source):
+    """Each test with its lines."""
+    now = None
+    for line in source.splitlines():
+        if re.match(r"prop_[\w']+", line):
+            if now:
+                yield now
+            now = [re.match(r"prop_[\w']+", line)[0], line]
+        elif now and (not line.strip() or line[0] in " \t"):
+            now[1] += "\n" + line
+        elif now:
+            yield now
+            now = None
+    if now:
+        yield now
+
+
+def evaluate(name, source, swapped):
+    return Module(source + "\n").evaluate(name, Names(swapped))
+
+
+def main():
+    files, account, problems = collections.defaultdict(list), [], []
+    for path in sorted(SOURCE.rglob("*.hs")):
+        key = str(path.relative_to(SOURCE))
+        source = path.read_text()
+        for name, chunk in chunks(source):
+            if name in NOT_PORTED.get(key, {}):
+                account.append((key, name, None))
+                continue
+            if name in BY_HAND.get(key, {}):
+                where, body = BY_HAND[key][name]
+            else:
+                try:
+                    claims = statements(evaluate(name, chunk, key == "Checks/Commands.hs"))
+                    where = claims[0].where
+                    body = "\n".join(f"    {c.statement}" for c in claims)
+                except Exception as error:  # Any failure is a test to look at.
+                    problems.append(f"{key}: {name}: {type(error).__name__}: {error}")
+                    continue
+            files[where].append((key, name, body))
+            account.append((key, name, where))
+        # Another way of counting, to notice a test that was missed.
+        if (n := len(re.findall(r"^prop_", source, re.M))) != (m := sum(a[0] == key for a in account)) and not problems:
+            problems.append(f"{key} has {n} tests, not {m}")
+    if problems:
+        print(*problems[:40], f"{len(problems)} problems", sep="\n", file=sys.stderr)
+        return 1
+
+    contents = {}
+    for where, tests in files.items():
+        package = where.split("/")[0]
+        used = collections.Counter(name for _, name, _ in tests)
+        page = [f"// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.", f"namespace {package}", ""]
+        for key, name, body in tests:
+            title = name if used[name] == 1 else f"{name} in {key}"
+            if body.count("\n") == 0 and len(body) < 90:
+                page += [f'test "{title}" {{ {body.strip()} }}', ""]
+            else:
+                page += [f'test "{title}" {{', body, "}", ""]
+        contents[ROOT / "packages" / f"{where}.blood"] = "\n".join(page)
+    contents[ROOT / "docs/upstream-tests.md"] = summary(account)
+
+    stale = []
+    for path, content in contents.items():
+        if not path.exists() or path.read_text() != content:
+            stale.append(path)
+            if "--check" not in sys.argv:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+    missing = sum(where is None for _, _, where in account)
+    print(f"{len(account)} upstream tests: {len(account) - missing} ported, {missing} not")
+    if stale and "--check" in sys.argv:
+        print("out of date:", *(p.relative_to(ROOT) for p in stale), file=sys.stderr)
+        return 1
+    return 0
+
+
+def summary(account):
+    missing = [(key, name) for key, name, where in account if where is None]
+    counts = collections.Counter((key, where) for key, _, where in account if where)
+    page = ["# Upstream tests", "",
+            f"`scripts/port-tests` writes this page. ShellCheck 0.12.0 has {len(account)} tests: "
+            f"{len(account) - len(missing)} are ported and {len(missing)} aren't.", "",
+            "A ported test has the same name as upstream.", "",
+            "## Not ported", "", "| Test | Reason |", "| --- | --- |"]
+    page += [f"| `{name}` in {key} | {NOT_PORTED[key][name]} |" for key, name in missing]
+    page += ["", "## Ported", "", "| ShellCheck | Tests | Limulus |", "| --- | ---: | --- |"]
+    page += [f"| {key} | {n} | [{where}.blood](../packages/{where}.blood) |" for (key, where), n in sorted(counts.items())]
+    return "\n".join(page) + "\n"
+
+
+sys.exit(main())

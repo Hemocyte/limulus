@@ -1,0 +1,466 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_subshellAssignmentCheck" {
+    check_finds("subshellAssignmentCheck", "cat foo | while read bar; do a=$$bar; done; echo \"$$a\"")
+}
+
+test "prop_subshellAssignmentCheck2" {
+    check_finds_nothing("subshellAssignmentCheck", "while read bar; do a=$$bar; done < file; echo \"$$a\"")
+}
+
+test "prop_subshellAssignmentCheck3" { check_finds("subshellAssignmentCheck", "( A=foo; ); rm $$A") }
+
+test "prop_subshellAssignmentCheck4" { check_finds_nothing("subshellAssignmentCheck", "( A=foo; rm $$A; )") }
+
+test "prop_subshellAssignmentCheck5" {
+    check_finds("subshellAssignmentCheck", "cat foo | while read cow; do true; done; echo $$cow;")
+}
+
+test "prop_subshellAssignmentCheck6" { check_finds("subshellAssignmentCheck", "( export lol=$$(ls); ); echo $$lol;") }
+
+test "prop_subshellAssignmentCheck6a" { check_finds("subshellAssignmentCheck", "( typeset -a lol=a; ); echo $$lol;") }
+
+test "prop_subshellAssignmentCheck7" {
+    check_finds("subshellAssignmentCheck", "cmd | while read foo; do (( n++ )); done; echo \"$$n lines\"")
+}
+
+test "prop_subshellAssignmentCheck8" { check_finds("subshellAssignmentCheck", "n=3 & echo $$((n++))") }
+
+test "prop_subshellAssignmentCheck9" { check_finds("subshellAssignmentCheck", "read n & n=foo$$n") }
+
+test "prop_subshellAssignmentCheck10" { check_finds("subshellAssignmentCheck", "(( n <<= 3 )) & (( n |= 4 )) &") }
+
+test "prop_subshellAssignmentCheck11" {
+    check_finds("subshellAssignmentCheck", "cat /etc/passwd | while read line; do let n=n+1; done\necho $$n")
+}
+
+test "prop_subshellAssignmentCheck12" {
+    check_finds("subshellAssignmentCheck", "cat /etc/passwd | while read line; do let ++n; done\necho $$n")
+}
+
+test "prop_subshellAssignmentCheck13" {
+    check_finds("subshellAssignmentCheck", "#!/bin/bash\necho foo | read bar; echo $$bar")
+}
+
+test "prop_subshellAssignmentCheck14" {
+    check_finds_nothing("subshellAssignmentCheck", "#!/bin/ksh93\necho foo | read bar; echo $$bar")
+}
+
+test "prop_subshellAssignmentCheck15" {
+    check_finds_nothing("subshellAssignmentCheck", "#!/bin/ksh\ncat foo | while read bar; do a=$$bar; done\necho \"$$a\"")
+}
+
+test "prop_subshellAssignmentCheck16" { check_finds_nothing("subshellAssignmentCheck", "(set -e); echo $$@") }
+
+test "prop_subshellAssignmentCheck17" {
+    check_finds_nothing("subshellAssignmentCheck", "foo=$${ { bar=$$(baz); } 2>&1; }; echo $$foo $$bar")
+}
+
+test "prop_subshellAssignmentCheck18" { check_finds("subshellAssignmentCheck", "( exec {n}>&2; ); echo $$n") }
+
+test "prop_subshellAssignmentCheck19" {
+    check_finds_nothing("subshellAssignmentCheck", "#!/bin/bash\nshopt -s lastpipe; echo a | read -r b; echo \"$$b\"")
+}
+
+test "prop_subshellAssignmentCheck20" {
+    check_finds("subshellAssignmentCheck", "@test 'foo' { a=1; }\n@test 'bar' { echo $$a; }\n")
+}
+
+test "prop_subshellAssignmentCheck21" {
+    check_finds_nothing("subshellAssignmentCheck", "test1() { echo foo | if [[ $$var ]]; then echo $$var; fi; }; test2() { echo $$var; }")
+}
+
+test "prop_subshellAssignmentCheck22" {
+    check_finds_nothing("subshellAssignmentCheck", "( [[ -n $$foo || -z $$bar ]] ); echo $$foo $$bar")
+}
+
+test "prop_subshellAssignmentCheck23" { check_finds_nothing("subshellAssignmentCheck", "( export foo ); echo $$foo") }
+
+test "prop_subshellAssignmentCheck24" {
+    check_finds_nothing("subshellAssignmentCheck", "( read -r a _ c <<< 'x y z'; ); echo $$_")
+}
+
+test "prop_subshellAssignmentCheck25" { check_finds_nothing("subshellAssignmentCheck", "( _=discard; ); echo $$_") }
+
+test "prop_subshellAssignmentCheck26" { check_finds_nothing("subshellAssignmentCheck", "( a=1; ); f() { echo $$a; }") }
+
+test "prop_subshellAssignmentCheck27" {
+    check_finds_nothing("subshellAssignmentCheck", "#!/usr/bin/env bats\n@test 'foo' { run true; [ \"$$status\" -eq 0 ]; }\nf() { run true; [ \"$$status\" -eq 0 ]; }\n@test 'bar' { f; }")
+}
+
+test "prop_subshellAssignmentCheck28" { check_finds("subshellAssignmentCheck", "f() { ( a=1; ); }; echo $$a") }
+
+test "prop_subshellAssignmentCheck29" { check_finds("subshellAssignmentCheck", "f() { ( a=1; ); echo $$a; }") }
+
+test "prop_subshellAssignmentCheck30" { check_finds_nothing("subshellAssignmentCheck", "( f() { a=1; }; ); echo $$a") }
+
+test "prop_subshellAssignmentCheck31" {
+    check_finds_nothing("subshellAssignmentCheck", "#!/usr/bin/env bats\n@test 'foo' { export a=1; }\n@test 'bar' { export a=2; }")
+}
+
+test "prop_subshellAssignmentCheck32" { check_finds_nothing("subshellAssignmentCheck", "( a=1; ); declare -x a=2; echo $$a") }
+
+test "prop_subshellAssignmentCheck33" { check_finds("subshellAssignmentCheck", "( a=1; ); export a+=2") }
+
+test "prop_subshellAssignmentCheck34" {
+    check_finds("subshellAssignmentCheck", "f() { cmd | while read x; do n=1; done; }; f; echo $$n")
+}
+
+test "prop_subshellAssignmentCheck35" {
+    check_finds_nothing("subshellAssignmentCheck", "#!/usr/bin/env bats\n@test 'foo' { f() { a=1; }; }\n@test 'bar' { f; echo $$a; }")
+}
+
+test "prop_subshellAssignmentCheck40" {
+    check_finds_nothing("subshellAssignmentCheck", "#!/usr/bin/env bats\n@test 'foo' { ( run true; ) & run true; echo $$status; }")
+}
+
+test "prop_subshellAssignmentCheck41" { check_finds("subshellAssignmentCheck", "( run true; ); echo $$status") }
+
+test "prop_subshellAssignmentCheck42" {
+    check_finds_nothing("subshellAssignmentCheck", "#!/usr/bin/env bats\n@test 'foo' { run true | cat; }\n@test 'bar' { true; }")
+}
+
+test "prop_checkUnused0" { check_finds_nothing("checkUnusedAssignments", "var=foo; echo $$var") }
+
+test "prop_checkUnused1" { check_finds("checkUnusedAssignments", "var=foo; echo $$bar") }
+
+test "prop_checkUnused2" { check_finds_nothing("checkUnusedAssignments", "var=foo; export var;") }
+
+test "prop_checkUnused3" { check_finds("checkUnusedAssignments", "for f in *; do echo '$$f'; done") }
+
+test "prop_checkUnused4" { check_finds("checkUnusedAssignments", "local i=0") }
+
+test "prop_checkUnused5" { check_finds_nothing("checkUnusedAssignments", "read lol; echo $$lol") }
+
+test "prop_checkUnused6" { check_finds_nothing("checkUnusedAssignments", "var=4; (( var++ ))") }
+
+test "prop_checkUnused7" { check_finds_nothing("checkUnusedAssignments", "var=2; $$((var))") }
+
+test "prop_checkUnused8" { check_finds("checkUnusedAssignments", "var=2; var=3;") }
+
+test "prop_checkUnused9" { check_finds_nothing("checkUnusedAssignments", "read ''") }
+
+test "prop_checkUnused10" { check_finds_nothing("checkUnusedAssignments", "read -p 'test: '") }
+
+test "prop_checkUnused11" { check_finds_nothing("checkUnusedAssignments", "bar=5; export foo[$$bar]=3") }
+
+test "prop_checkUnused12" { check_finds_nothing("checkUnusedAssignments", "read foo; echo $${!foo}") }
+
+test "prop_checkUnused13" { check_finds_nothing("checkUnusedAssignments", "x=(1); (( x[0] ))") }
+
+test "prop_checkUnused14" { check_finds_nothing("checkUnusedAssignments", "x=(1); n=0; echo $${x[n]}") }
+
+test "prop_checkUnused15" { check_finds_nothing("checkUnusedAssignments", "x=(1); n=0; (( x[n] ))") }
+
+test "prop_checkUnused16" { check_finds_nothing("checkUnusedAssignments", "foo=5; declare -x foo") }
+
+test "prop_checkUnused16b" {
+    check_finds_nothing("checkUnusedAssignments", "f() { local -x foo; foo=42; bar; }; f")
+}
+
+test "prop_checkUnused17" {
+    check_finds_nothing("checkUnusedAssignments", "read -i 'foo' -e -p 'Input: ' bar; $$bar;")
+}
+
+test "prop_checkUnused18" {
+    check_finds_nothing("checkUnusedAssignments", "a=1; arr=( [$$a]=42 ); echo \"$${arr[@]}\"")
+}
+
+test "prop_checkUnused19" { check_finds_nothing("checkUnusedAssignments", "a=1; let b=a+1; echo $$b") }
+
+test "prop_checkUnused20" { check_finds_nothing("checkUnusedAssignments", "a=1; PS1='$$a'") }
+
+test "prop_checkUnused21" { check_finds_nothing("checkUnusedAssignments", "a=1; trap 'echo $$a' INT") }
+
+test "prop_checkUnused22" { check_finds_nothing("checkUnusedAssignments", "a=1; [ -v a ]") }
+
+test "prop_checkUnused23" { check_finds_nothing("checkUnusedAssignments", "a=1; [ -R a ]") }
+
+test "prop_checkUnused24" { check_finds_nothing("checkUnusedAssignments", "mapfile -C a b; echo $${b[@]}") }
+
+test "prop_checkUnused25" { check_finds_nothing("checkUnusedAssignments", "readarray foo; echo $${foo[@]}") }
+
+test "prop_checkUnused26" { check_finds_nothing("checkUnusedAssignments", "declare -F foo") }
+
+test "prop_checkUnused27" { check_finds("checkUnusedAssignments", "var=3; [ var -eq 3 ]") }
+
+test "prop_checkUnused28" { check_finds_nothing("checkUnusedAssignments", "var=3; [[ var -eq 3 ]]") }
+
+test "prop_checkUnused29" { check_finds_nothing("checkUnusedAssignments", "var=(a b); declare -p var") }
+
+test "prop_checkUnused30" { check_finds("checkUnusedAssignments", "let a=1") }
+
+test "prop_checkUnused31" { check_finds("checkUnusedAssignments", "let 'a=1'") }
+
+test "prop_checkUnused32" { check_finds("checkUnusedAssignments", "let a=b=c; echo $$a") }
+
+test "prop_checkUnused33" { check_finds_nothing("checkUnusedAssignments", "a=foo; [[ foo =~ ^{$$a}$$ ]]") }
+
+test "prop_checkUnused34" { check_finds_nothing("checkUnusedAssignments", "foo=1; (( t = foo )); echo $$t") }
+
+test "prop_checkUnused35" { check_finds_nothing("checkUnusedAssignments", "a=foo; b=2; echo $${a:b}") }
+
+test "prop_checkUnused36" { check_finds_nothing("checkUnusedAssignments", "if [[ -v foo ]]; then true; fi") }
+
+test "prop_checkUnused37" { check_finds_nothing("checkUnusedAssignments", "fd=2; exec {fd}>&-") }
+
+test "prop_checkUnused38" { check_finds("checkUnusedAssignments", "(( a=42 ))") }
+
+test "prop_checkUnused39" { check_finds_nothing("checkUnusedAssignments", "declare -x -f foo") }
+
+test "prop_checkUnused40" {
+    check_finds_nothing("checkUnusedAssignments", "arr=(1 2); num=2; echo \"$${arr[@]:num}\"")
+}
+
+test "prop_checkUnused41" { check_finds_nothing("checkUnusedAssignments", "@test 'foo' {\ntrue\n}\n") }
+
+test "prop_checkUnused42" {
+    check_finds_nothing("checkUnusedAssignments", "DEFINE_string foo '' ''; echo \"$${FLAGS_foo}\"")
+}
+
+test "prop_checkUnused43" { check_finds("checkUnusedAssignments", "DEFINE_string foo '' ''") }
+
+test "prop_checkUnused44" { check_finds_nothing("checkUnusedAssignments", "DEFINE_string \"foo$$ibar\" x y") }
+
+test "prop_checkUnused45" { check_finds("checkUnusedAssignments", "readonly foo=bar") }
+
+test "prop_checkUnused46" { check_finds("checkUnusedAssignments", "readonly foo=(bar)") }
+
+test "prop_checkUnused47" { check_finds_nothing("checkUnusedAssignments", "a=1; alias hello='echo $$a'") }
+
+test "prop_checkUnused48" { check_finds_nothing("checkUnusedAssignments", "_a=1") }
+
+test "prop_checkUnused49" {
+    check_finds_nothing("checkUnusedAssignments", "declare -A array; key=a; [[ -v array[$$key] ]]")
+}
+
+test "prop_checkUnused50" {
+    check_finds_nothing("checkUnusedAssignments", "foofunc() { :; }; typeset -fx foofunc")
+}
+
+test "prop_checkUnused51" { check_finds("checkUnusedAssignments", "x[y[z=1]]=1; echo $${x[@]}") }
+
+test "prop_checkUnused52" { check_finds_nothing("checkUnusedAssignments", "set -o allexport\nfoo=bar") }
+
+test "prop_checkUnused53" { check_finds_nothing("checkUnusedAssignments", "run --separate-stderr true") }
+
+test "prop_checkUnused54" {
+    check_finds_nothing("checkUnusedAssignments", "#!/usr/bin/env bats\n@test 'foo' { true; }")
+}
+
+test "prop_checkUnused55" { check_finds("checkUnusedAssignments", "run=1") }
+
+test "prop_checkUnused56" { check_finds_nothing("checkUnusedAssignments", "run foo bar") }
+
+test "prop_checkUnused57" {
+    check_finds("checkUnusedAssignments", "#!/usr/bin/env bats\n@test 'foo' { output=$$(true); }")
+}
+
+test "prop_checkUnassignedReferences1" { check_finds("checkUnassignedReferences", "echo $$foo") }
+
+test "prop_checkUnassignedReferences2" { check_finds_nothing("checkUnassignedReferences", "foo=hello; echo $$foo") }
+
+test "prop_checkUnassignedReferences3" { check_finds("checkUnassignedReferences", "MY_VALUE=3; echo $$MYVALUE") }
+
+test "prop_checkUnassignedReferences4" { check_finds_nothing("checkUnassignedReferences", "RANDOM2=foo; echo $$RANDOM") }
+
+test "prop_checkUnassignedReferences5" {
+    check_finds_nothing("checkUnassignedReferences", "declare -A foo=([bar]=baz); echo $${foo[bar]}")
+}
+
+test "prop_checkUnassignedReferences6" { check_finds_nothing("checkUnassignedReferences", "foo=..; echo $${foo-bar}") }
+
+test "prop_checkUnassignedReferences7" { check_finds_nothing("checkUnassignedReferences", "getopts ':h' foo; echo $$foo") }
+
+test "prop_checkUnassignedReferences8" { check_finds_nothing("checkUnassignedReferences", "let 'foo = 1'; echo $$foo") }
+
+test "prop_checkUnassignedReferences9" { check_finds_nothing("checkUnassignedReferences", "echo $${foo-bar}") }
+
+test "prop_checkUnassignedReferences10" { check_finds_nothing("checkUnassignedReferences", "echo $${foo:?}") }
+
+test "prop_checkUnassignedReferences11" {
+    check_finds_nothing("checkUnassignedReferences", "declare -A foo; echo \"$${foo[@]}\"")
+}
+
+test "prop_checkUnassignedReferences12" {
+    check_finds_nothing("checkUnassignedReferences", "typeset -a foo; echo \"$${foo[@]}\"")
+}
+
+test "prop_checkUnassignedReferences13" { check_finds_nothing("checkUnassignedReferences", "f() { local foo; echo $$foo; }") }
+
+test "prop_checkUnassignedReferences14" { check_finds_nothing("checkUnassignedReferences", "foo=; echo $$foo") }
+
+test "prop_checkUnassignedReferences15" { check_finds_nothing("checkUnassignedReferences", "f() { true; }; export -f f") }
+
+test "prop_checkUnassignedReferences16" {
+    check_finds_nothing("checkUnassignedReferences", "declare -A foo=( [a b]=bar ); echo $${foo[a b]}")
+}
+
+test "prop_checkUnassignedReferences17" { check_finds_nothing("checkUnassignedReferences", "USERS=foo; echo $$USER") }
+
+test "prop_checkUnassignedReferences18" { check_finds_nothing("checkUnassignedReferences", "FOOBAR=42; export FOOBAR=") }
+
+test "prop_checkUnassignedReferences19" { check_finds_nothing("checkUnassignedReferences", "readonly foo=bar; echo $$foo") }
+
+test "prop_checkUnassignedReferences20" { check_finds_nothing("checkUnassignedReferences", "printf -v foo bar; echo $$foo") }
+
+test "prop_checkUnassignedReferences21" { check_finds("checkUnassignedReferences", "echo $${#foo}") }
+
+test "prop_checkUnassignedReferences22" { check_finds_nothing("checkUnassignedReferences", "echo $${!os*}") }
+
+test "prop_checkUnassignedReferences23" { check_finds("checkUnassignedReferences", "declare -a foo; foo[bar]=42;") }
+
+test "prop_checkUnassignedReferences24" { check_finds_nothing("checkUnassignedReferences", "declare -A foo; foo[bar]=42;") }
+
+test "prop_checkUnassignedReferences25" { check_finds_nothing("checkUnassignedReferences", "declare -A foo=(); foo[bar]=42;") }
+
+test "prop_checkUnassignedReferences26" { check_finds_nothing("checkUnassignedReferences", "a::b() { foo; }; readonly -f a::b") }
+
+test "prop_checkUnassignedReferences27" { check_finds_nothing("checkUnassignedReferences", ": $${foo:=bar}") }
+
+test "prop_checkUnassignedReferences28" {
+    check_finds_nothing("checkUnassignedReferences", "#!/bin/ksh\necho \"$${.sh.version}\"\n")
+}
+
+test "prop_checkUnassignedReferences29" {
+    check_finds_nothing("checkUnassignedReferences", "if [[ -v foo ]]; then echo $$foo; fi")
+}
+
+test "prop_checkUnassignedReferences30" {
+    check_finds_nothing("checkUnassignedReferences", "if [[ -v foo[3] ]]; then echo $${foo[3]}; fi")
+}
+
+test "prop_checkUnassignedReferences31" {
+    check_finds_nothing("checkUnassignedReferences", "X=1; if [[ -v foo[$$X+42] ]]; then echo $${foo[$$X+42]}; fi")
+}
+
+test "prop_checkUnassignedReferences32" {
+    check_finds_nothing("checkUnassignedReferences", "if [[ -v \"foo[1]\" ]]; then echo $${foo[@]}; fi")
+}
+
+test "prop_checkUnassignedReferences33" {
+    check_finds_nothing("checkUnassignedReferences", "f() { local -A foo; echo \"$${foo[@]}\"; }")
+}
+
+test "prop_checkUnassignedReferences34" { check_finds_nothing("checkUnassignedReferences", "declare -A foo; (( foo[bar] ))") }
+
+test "prop_checkUnassignedReferences35" { check_finds_nothing("checkUnassignedReferences", "echo $${arr[foo-bar]:?fail}") }
+
+test "prop_checkUnassignedReferences36" {
+    check_finds_nothing("checkUnassignedReferences", "read -a foo -r <<<\"foo bar\"; echo \"$$foo\"")
+}
+
+test "prop_checkUnassignedReferences37" {
+    check_finds_nothing("checkUnassignedReferences", "var=howdy; printf -v 'array[0]' %s \"$$var\"; printf %s \"$${array[0]}\";")
+}
+
+test "prop_checkUnassignedReferences38" { check_finds("check-unassigned-uppercase", "echo $$VAR") }
+
+test "prop_checkUnassignedReferences39" { check_finds_nothing("checkUnassignedReferences", "builtin export var=4; echo $$var") }
+
+test "prop_checkUnassignedReferences40" { check_finds_nothing("checkUnassignedReferences", ": $${foo=bar}") }
+
+test "prop_checkUnassignedReferences41" {
+    check_finds_nothing("checkUnassignedReferences", "mapfile -t files 123; echo \"$${files[@]}\"")
+}
+
+test "prop_checkUnassignedReferences42" {
+    check_finds_nothing("checkUnassignedReferences", "mapfile files -t; echo \"$${files[@]}\"")
+}
+
+test "prop_checkUnassignedReferences43" {
+    check_finds_nothing("checkUnassignedReferences", "mapfile --future files; echo \"$${files[@]}\"")
+}
+
+test "prop_checkUnassignedReferences_minusNPlain" {
+    check_finds_nothing("checkUnassignedReferences", "if [ -n \"$$x\" ]; then echo $$x; fi")
+}
+
+test "prop_checkUnassignedReferences_minusZPlain" {
+    check_finds_nothing("checkUnassignedReferences", "if [ -z \"$$x\" ]; then echo \"\"; fi")
+}
+
+test "prop_checkUnassignedReferences_minusNBraced" {
+    check_finds_nothing("checkUnassignedReferences", "if [ -n \"$${x}\" ]; then echo $$x; fi")
+}
+
+test "prop_checkUnassignedReferences_minusZBraced" {
+    check_finds_nothing("checkUnassignedReferences", "if [ -z \"$${x}\" ]; then echo \"\"; fi")
+}
+
+test "prop_checkUnassignedReferences_minusNDefault" {
+    check_finds_nothing("checkUnassignedReferences", "if [ -n \"$${x:-}\" ]; then echo $$x; fi")
+}
+
+test "prop_checkUnassignedReferences_minusZDefault" {
+    check_finds_nothing("checkUnassignedReferences", "if [ -z \"$${x:-}\" ]; then echo \"\"; fi")
+}
+
+test "prop_checkUnassignedReferences50" { check_finds_nothing("checkUnassignedReferences", "echo $${foo:+bar}") }
+
+test "prop_checkUnassignedReferences51" { check_finds_nothing("checkUnassignedReferences", "echo $${foo:+$$foo}") }
+
+test "prop_checkUnassignedReferences52" { check_finds_nothing("checkUnassignedReferences", "wait -p pid; echo $$pid") }
+
+test "prop_checkUnassignedReferences53" { check_finds("checkUnassignedReferences", "x=($$foo)") }
+
+test "prop_checkUnassignedReferences54" {
+    check_finds_nothing("checkUnassignedReferences", "f() { run true; echo \"$$status $$output $${lines[0]}\"; }")
+}
+
+test "prop_checkUnassignedReferences55" {
+    check_finds_nothing("checkUnassignedReferences", "#!/usr/bin/env bats\n@test 'foo' { run_wrapper; echo \"$$status $$stderr\"; }")
+}
+
+test "prop_checkUnassignedReferences56" { check_finds("checkUnassignedReferences", "f() { run true; echo $$stderr; }") }
+
+test "prop_checkUnassignedReferences57" {
+    check_finds_nothing("checkUnassignedReferences", "f() { run -1 --separate-stderr false; echo \"$$stderr $${stderr_lines[0]}\"; }")
+}
+
+test "prop_checkUnassignedReferences58" { check_finds("checkUnassignedReferences", "echo $$stderr") }
+
+test "prop_checkUnassignedReferences59" {
+    check_finds_nothing("checkUnassignedReferences", "compgen -V files -G '*'; echo \"$${files[@]}\"")
+}
+
+test "prop_checkUnassignedReferences60" {
+    check_finds_nothing("checkUnassignedReferences", "compgen -A function -V funcs; echo \"$${funcs[@]}\"")
+}
+
+test "prop_checkPrefixAssign1" { check_finds("checkPrefixAssignmentReference", "var=foo echo $$var") }
+
+test "prop_checkPrefixAssign2" { check_finds_nothing("checkPrefixAssignmentReference", "var=$$(echo $$var) cmd") }
+
+test "prop_checkArrayValueUsedAsIndex1" {
+    check_finds("checkArrayValueUsedAsIndex", "for i in $${arr[@]}; do echo $${arr[i]}; done")
+}
+
+test "prop_checkArrayValueUsedAsIndex2" {
+    check_finds("checkArrayValueUsedAsIndex", "for i in $${arr[@]}; do echo $${arr[$$i]}; done")
+}
+
+test "prop_checkArrayValueUsedAsIndex3" {
+    check_finds("checkArrayValueUsedAsIndex", "for i in $${arr[@]}; do echo $$((arr[i])); done")
+}
+
+test "prop_checkArrayValueUsedAsIndex4" {
+    check_finds("checkArrayValueUsedAsIndex", "for i in $${arr1[@]} $${arr2[@]}; do echo $${arr1[$$i]}; done")
+}
+
+test "prop_checkArrayValueUsedAsIndex5" {
+    check_finds("checkArrayValueUsedAsIndex", "for i in $${arr1[@]} $${arr2[@]}; do echo $${arr2[$$i]}; done")
+}
+
+test "prop_checkArrayValueUsedAsIndex7" {
+    check_finds_nothing("checkArrayValueUsedAsIndex", "for i in $${arr[@]}; do echo $${arr[K]}; done")
+}
+
+test "prop_checkArrayValueUsedAsIndex8" {
+    check_finds_nothing("checkArrayValueUsedAsIndex", "for i in $${arr[@]}; do i=42; echo $${arr[i]}; done")
+}
+
+test "prop_checkArrayValueUsedAsIndex9" {
+    check_finds_nothing("checkArrayValueUsedAsIndex", "for i in $${arr[@]}; do echo $${arr2[i]}; done")
+}

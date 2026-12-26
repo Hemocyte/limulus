@@ -1,0 +1,310 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkUselessBang1" { check_finds("checkUselessBang", "set -e; ! true; rest") }
+
+test "prop_checkUselessBang2" { check_finds_nothing("checkUselessBang", "! true; rest") }
+
+test "prop_checkUselessBang3" { check_finds("checkUselessBang", "set -e; while true; do ! true; done") }
+
+test "prop_checkUselessBang4" { check_finds_nothing("checkUselessBang", "set -e; if ! true; then true; fi") }
+
+test "prop_checkUselessBang5" { check_finds_nothing("checkUselessBang", "set -e; ( ! true )") }
+
+test "prop_checkUselessBang6" { check_finds("checkUselessBang", "set -e; { ! true; }") }
+
+test "prop_checkUselessBang7" { check_finds_nothing("checkUselessBang", "set -e; x() { ! [ x ]; }") }
+
+test "prop_checkUselessBang8" { check_finds_nothing("checkUselessBang", "set -e; if { ! true; }; then true; fi") }
+
+test "prop_checkUselessBang9" { check_finds_nothing("checkUselessBang", "set -e; while ! true; do true; done") }
+
+test "prop_checkUselessBang10" { check_finds("checkUselessBang", "set -e\nshellcheck disable=SC0000\n! true\nrest") }
+
+test "prop_checkSetESuppressed1" { check_finds("check-set-e-suppressed", "set -e; f(){ :; }; x=$$(f)") }
+
+test "prop_checkSetESuppressed2" { check_finds_nothing("check-set-e-suppressed", "f(){ :; }; x=$$(f)") }
+
+test "prop_checkSetESuppressed3" { check_finds_nothing("check-set-e-suppressed", "set -e; f(){ :; }; x=$$(set -e; f)") }
+
+test "prop_checkSetESuppressed4" { check_finds("check-set-e-suppressed", "set -e; f(){ :; }; baz=$$(set -e; f) || :") }
+
+test "prop_checkSetESuppressed5" {
+    check_finds_nothing("check-set-e-suppressed", "set -e; f(){ :; }; baz=$$(echo \"\") || :")
+}
+
+test "prop_checkSetESuppressed6" { check_finds("check-set-e-suppressed", "set -e; f(){ :; }; f && echo") }
+
+test "prop_checkSetESuppressed7" { check_finds("check-set-e-suppressed", "set -e; f(){ :; }; f || echo") }
+
+test "prop_checkSetESuppressed8" { check_finds_nothing("check-set-e-suppressed", "set -e; f(){ :; }; echo && f") }
+
+test "prop_checkSetESuppressed9" { check_finds_nothing("check-set-e-suppressed", "set -e; f(){ :; }; echo || f") }
+
+test "prop_checkSetESuppressed10" { check_finds("check-set-e-suppressed", "set -e; f(){ :; }; ! f") }
+
+test "prop_checkSetESuppressed11" { check_finds("check-set-e-suppressed", "set -e; f(){ :; }; if f; then :; fi") }
+
+test "prop_checkSetESuppressed12" { check_finds("check-set-e-suppressed", "set -e; f(){ :; }; if set -e; f; then :; fi") }
+
+test "prop_checkSetESuppressed13" { check_finds("check-set-e-suppressed", "set -e; f(){ :; }; while f; do :; done") }
+
+test "prop_checkSetESuppressed14" {
+    check_finds("check-set-e-suppressed", "set -e; f(){ :; }; while set -e; f; do :; done")
+}
+
+test "prop_checkSetESuppressed15" { check_finds("check-set-e-suppressed", "set -e; f(){ :; }; until f; do :; done") }
+
+test "prop_checkSetESuppressed16" {
+    check_finds("check-set-e-suppressed", "set -e; f(){ :; }; until set -e; f; do :; done")
+}
+
+test "prop_checkSetESuppressed17" { check_finds_nothing("check-set-e-suppressed", "set -e; f(){ :; }; g(){ :; }; g f") }
+
+test "prop_checkSetESuppressed18" {
+    check_finds_nothing("check-set-e-suppressed", "set -e; shopt -s inherit_errexit; f(){ :; }; x=$$(f)")
+}
+
+test "prop_checkSetESuppressed19" {
+    check_finds_nothing("check-set-e-suppressed", "set -e; set -o posix; f(){ :; }; x=$$(f)")
+}
+
+test "prop_checkSetESuppressed20" { check_finds("check-set-e-suppressed", "set -e; set -o pipefail; f(){ :; }; x=$$(f)") }
+
+test "prop_checkSetESuppressed21" {
+    check_finds("check-set-e-suppressed", "set -e; set +o inherit_errexit; f(){ :; }; x=$$(f)")
+}
+
+test "prop_checkSetESuppressed22" { check_finds("check-set-e-suppressed", "set -e; set -o vi; f(){ :; }; x=$$(f)") }
+
+test "prop_checkSetESuppressed23" { check_finds("check-set-e-suppressed", "set -e; set -o noglob; f(){ :; }; x=$$(f)") }
+
+test "prop_checkSetESuppressed24" {
+    check_finds_nothing("check-set-e-suppressed", "set -e; shopt -s inherit_errexit; set -o pipefail; f(){ :; }; x=$$(f)")
+}
+
+test "prop_checkSetESuppressed24B" {
+    check_finds_nothing("check-set-e-suppressed", "builtin set -e; builtin shopt -s inherit_errexit; builtin set -o pipefail; f(){ :; }; x=$$(f)")
+}
+
+test "prop_checkSetESuppressed25" {
+    check_finds("check-set-e-suppressed", "set -e; shopt -u inherit_errexit; set -o pipefail; f(){ :; }; x=$$(f)")
+}
+
+test "prop_checkSetESuppressed26" {
+    check_finds("check-set-e-suppressed", "set -e; set -euo pipefail; f(){ :; }; x=$$(f)")
+}
+
+test "prop_checkSetESuppressed27" {
+    check_finds("check-set-e-suppressed", "builtin set -e; builtin set -euo pipefail; f(){ :; }; x=$$(f)")
+}
+
+test "prop_checkExtraMaskedReturns1" { check_finds("check-extra-masked-returns", "cat < <(ls)") }
+
+test "prop_checkExtraMaskedReturns2" { check_finds("check-extra-masked-returns", "read -ra arr <(ls)") }
+
+test "prop_checkExtraMaskedReturns3" { check_finds("check-extra-masked-returns", "ls >(cat)") }
+
+test "prop_checkExtraMaskedReturns4" { check_finds("check-extra-masked-returns", "false | true") }
+
+test "prop_checkExtraMaskedReturns5" { check_finds_nothing("check-extra-masked-returns", "set -o pipefail; false | true") }
+
+test "prop_checkExtraMaskedReturns6" { check_finds_nothing("check-extra-masked-returns", "false | true || true") }
+
+test "prop_checkExtraMaskedReturns7" { check_finds("check-extra-masked-returns", "true $$(false)") }
+
+test "prop_checkExtraMaskedReturns8" { check_finds("check-extra-masked-returns", "x=$$(false)$$(true)") }
+
+test "prop_checkExtraMaskedReturns9" { check_finds_nothing("check-extra-masked-returns", "x=$$(false)true") }
+
+test "prop_checkExtraMaskedReturns10" { check_finds("check-extra-masked-returns", "x=`false``false`") }
+
+test "prop_checkExtraMaskedReturns11" { check_finds("check-extra-masked-returns", "x=\"$$(false)$$(true)\"") }
+
+test "prop_checkExtraMaskedReturns12" { check_finds("check-extra-masked-returns", "x=\"$$(false)\"\"$$(true)\"") }
+
+test "prop_checkExtraMaskedReturns13" { check_finds("check-extra-masked-returns", "true <<<$$(false)") }
+
+test "prop_checkExtraMaskedReturns14" { check_finds_nothing("check-extra-masked-returns", "echo asdf | false") }
+
+test "prop_checkExtraMaskedReturns15" { check_finds_nothing("check-extra-masked-returns", "readonly x=$$(false)") }
+
+test "prop_checkExtraMaskedReturns16" { check_finds("check-extra-masked-returns", "readarray -t files < <(ls)") }
+
+test "prop_checkExtraMaskedReturns17" { check_finds_nothing("check-extra-masked-returns", "x=( $$(false) false )") }
+
+test "prop_checkExtraMaskedReturns18" { check_finds("check-extra-masked-returns", "x=( $$(false) $$(false) )") }
+
+test "prop_checkExtraMaskedReturns19" { check_finds_nothing("check-extra-masked-returns", "x=( $$(false) [4]=false )") }
+
+test "prop_checkExtraMaskedReturns20" { check_finds("check-extra-masked-returns", "x=( $$(false) [4]=$$(false) )") }
+
+test "prop_checkExtraMaskedReturns21" { check_finds("check-extra-masked-returns", "cat << foo\n $$(false)\nfoo") }
+
+test "prop_checkExtraMaskedReturns22" { check_finds("check-extra-masked-returns", "[[ $$(false) ]]") }
+
+test "prop_checkExtraMaskedReturns23" { check_finds_nothing("check-extra-masked-returns", "x=$$(false) y=z") }
+
+test "prop_checkExtraMaskedReturns24" { check_finds_nothing("check-extra-masked-returns", "x=$$(( $$(date +%s) ))") }
+
+test "prop_checkExtraMaskedReturns25" { check_finds("check-extra-masked-returns", "echo $$(( $$(date +%s) ))") }
+
+test "prop_checkExtraMaskedReturns26" { check_finds_nothing("check-extra-masked-returns", "x=( $$(false) )") }
+
+test "prop_checkExtraMaskedReturns27" { check_finds("check-extra-masked-returns", "x=$$(false) false") }
+
+test "prop_checkExtraMaskedReturns28" { check_finds("check-extra-masked-returns", "x=$$(false) y=$$(false)") }
+
+test "prop_checkExtraMaskedReturns29" { check_finds_nothing("check-extra-masked-returns", "false < <(set -e)") }
+
+test "prop_checkExtraMaskedReturns30" { check_finds_nothing("check-extra-masked-returns", "false < <(shopt -s cdspell)") }
+
+test "prop_checkExtraMaskedReturns31" {
+    check_finds_nothing("check-extra-masked-returns", "false < <(dirname \"$${BASH_SOURCE[0]}\")")
+}
+
+test "prop_checkExtraMaskedReturns32" {
+    check_finds_nothing("check-extra-masked-returns", "false < <(basename \"$${BASH_SOURCE[0]}\")")
+}
+
+test "prop_checkExtraMaskedReturns33" { check_finds_nothing("check-extra-masked-returns", "{ false || true; } | true") }
+
+test "prop_checkExtraMaskedReturns34" { check_finds_nothing("check-extra-masked-returns", "{ false || :; } | true") }
+
+test "prop_checkExtraMaskedReturns35" { check_finds("check-extra-masked-returns", "f() { local -r x=$$(false); }") }
+
+test "prop_checkExtraMaskedReturns36" { check_finds_nothing("check-extra-masked-returns", "time false") }
+
+test "prop_checkExtraMaskedReturns37" { check_finds_nothing("check-extra-masked-returns", "time $$(time false)") }
+
+test "prop_checkExtraMaskedReturns38" {
+    check_finds("check-extra-masked-returns", "x=$$(time time time false) time $$(time false)")
+}
+
+test "prop_checkExtraMaskedReturns39" {
+    check_finds_nothing("check-extra-masked-returns", "eval \"$$(false || echo exit 42)\"")
+}
+
+test "prop_checkExtraMaskedReturns40" {
+    check_finds_nothing("check-extra-masked-returns", "eval \"$$(git rev-parse --parseopt -- \"$$@\" || echo exit $$?)\"")
+}
+
+test "prop_checkExtraMaskedReturns41" { check_finds("check-extra-masked-returns", "true \"$$(false || cat)\"") }
+
+test "prop_checkBatsTestDoesNotUseNegation1" {
+    check_finds("checkBatsTestDoesNotUseNegation", "#!/usr/bin/env/bats\n@test \"name\" { ! true;  false; }")
+}
+
+test "prop_checkBatsTestDoesNotUseNegation2" {
+    check_finds("checkBatsTestDoesNotUseNegation", "#!/usr/bin/env/bats\n@test \"name\" { ! [[ -e test ]]; false; }")
+}
+
+test "prop_checkBatsTestDoesNotUseNegation3" {
+    check_finds("checkBatsTestDoesNotUseNegation", "#!/usr/bin/env/bats\n@test \"name\" { ! [ -e test ]; false; }")
+}
+
+test "prop_checkBatsTestDoesNotUseNegation4" {
+    check_finds_nothing("checkBatsTestDoesNotUseNegation", "#!/usr/bin/env/bats\n@test \"name\" { run ! true; }")
+}
+
+test "prop_checkBatsTestDoesNotUseNegation5" {
+    check_finds_nothing("checkBatsTestDoesNotUseNegation", "#!/usr/bin/env/bats\n@test \"name\" { ! [[ -e test ]] || false; }")
+}
+
+test "prop_checkBatsTestDoesNotUseNegation6" {
+    check_finds_nothing("checkBatsTestDoesNotUseNegation", "#!/usr/bin/env/bats\n@test \"name\" { ! [ -e test ] || false; }")
+}
+
+test "prop_checkBatsTestDoesNotUseNegation7" {
+    check_codes("checkBatsTestDoesNotUseNegation", [2314], "#!/usr/bin/env/bats\n@test \"name\" { ! true; }")
+}
+
+test "prop_checkBatsTestDoesNotUseNegation8" {
+    check_codes("checkBatsTestDoesNotUseNegation", [2315], "#!/usr/bin/env/bats\n@test \"name\" { ! [[ -e test ]]; }")
+}
+
+test "prop_checkBatsTestDoesNotUseNegation9" {
+    check_codes("checkBatsTestDoesNotUseNegation", [2315], "#!/usr/bin/env/bats\n@test \"name\" { ! [ -e test ]; }")
+}
+
+test "prop_checkCommandIsUnreachable1" { check_finds("checkCommandIsUnreachable", "foo; bar; exit; baz") }
+
+test "prop_checkCommandIsUnreachable2" { check_finds("checkCommandIsUnreachable", "die() { exit; }; foo; bar; die; baz") }
+
+test "prop_checkCommandIsUnreachable3" { check_finds_nothing("checkCommandIsUnreachable", "foo; bar || exit; baz") }
+
+test "prop_checkCommandIsUnreachable4" { check_finds_nothing("checkCommandIsUnreachable", "f() { foo; };    # Maybe sourced") }
+
+test "prop_checkCommandIsUnreachable5" { check_finds("checkCommandIsUnreachable", "f() { foo; }; exit  # Not sourced") }
+
+test "prop_checkCommandIsUnreachable6" {
+    check_finds_nothing("checkCommandIsUnreachable", "f() { case x in *) : ;;& foo) return;; esac; echo x; }; f")
+}
+
+test "prop_checkCommandIsUnreachable7" {
+    check_finds("checkCommandIsUnreachable", "f() { case x in *) return;; foo) return;; esac; echo x; }; f")
+}
+
+test "prop_checkCommandIsUnreachable8" {
+    check_finds("checkCommandIsUnreachable", "f() { case x in foo) : ;;& *) return;; esac; echo x; }; f")
+}
+
+test "prop_checkCommandIsUnreachable9" {
+    check_finds_nothing("checkCommandIsUnreachable", "f() { case x in *) : ;;& foo) return;; bar) return;; esac; echo x; }; f")
+}
+
+test "prop_checkCommandIsUnreachable10" {
+    check_finds_nothing("checkCommandIsUnreachable", "f() { case x in *) : ;& foo) : ;;& bar) return;; esac; echo x; }; f")
+}
+
+test "prop_checkCommandIsUnreachable11" {
+    check_finds("checkCommandIsUnreachable", "f() { case x in *) : ;& foo) return;; esac; echo x; }; f")
+}
+
+test "prop_checkCommandIsUnreachable12" {
+    check_finds_nothing("checkCommandIsUnreachable", "f() { case x in *) : ;;& foo) return;; *) :;; esac; echo x; }; f")
+}
+
+test "prop_checkOverwrittenExitCode1" { check_finds("checkOverwrittenExitCode", "x; [ $$? -eq 1 ] || [ $$? -eq 2 ]") }
+
+test "prop_checkOverwrittenExitCode2" { check_finds_nothing("checkOverwrittenExitCode", "x; [ $$? -eq 1 ]") }
+
+test "prop_checkOverwrittenExitCode3" { check_finds("checkOverwrittenExitCode", "x; echo \"Exit is $$?\"; [ $$? -eq 0 ]") }
+
+test "prop_checkOverwrittenExitCode4" { check_finds_nothing("checkOverwrittenExitCode", "x; [ $$? -eq 0 ] && echo Success") }
+
+test "prop_checkOverwrittenExitCode5" { check_finds("checkOverwrittenExitCode", "x; if [ $$? -eq 0 ]; then var=$$?; fi") }
+
+test "prop_checkOverwrittenExitCode5a" { check_finds("checkOverwrittenExitCode", "x; if [ $$? -eq 0 ]; then exit $$?; fi") }
+
+test "prop_checkOverwrittenExitCode6" { check_finds("checkOverwrittenExitCode", "x; [ $$? -gt 0 ] && fail=$$?") }
+
+test "prop_checkOverwrittenExitCode6a" { check_finds("checkOverwrittenExitCode", "x; [ $$? -eq 0 ] && exit $$?") }
+
+test "prop_checkOverwrittenExitCode7" { check_finds_nothing("checkOverwrittenExitCode", "[ 1 -eq 2 ]; status=$$?") }
+
+test "prop_checkOverwrittenExitCode8" { check_finds_nothing("checkOverwrittenExitCode", "[ 1 -eq 2 ]; exit $$?") }
+
+test "prop_checkOverwrittenExitCode9" {
+    check_finds_nothing("checkOverwrittenExitCode", "[[ -e \"./lockfile\" ]] || retval=$$?")
+}
+
+test "prop_checkOverwrittenExitCode10" {
+    check_finds_nothing("checkOverwrittenExitCode", "[ -e \"./lockfile\" ] || retval=$$?")
+}
+
+test "prop_checkOverwrittenExitCode11" { check_finds_nothing("checkOverwrittenExitCode", "[ 1 -eq 2 ] && status=$$?") }
+
+test "prop_checkOverwrittenExitCode12" { check_finds("checkOverwrittenExitCode", "x; printf '%d' $$?; [ $$? -eq 0 ]") }
+
+test "prop_checkOverwrittenExitCode13" { check_finds_nothing("checkOverwrittenExitCode", "read -r x; [ $$? -eq 0 ]") }
+
+test "prop_checkOverwrittenExitCode14" { check_finds_nothing("checkOverwrittenExitCode", "x; echo $$! > pid; [ $$? -eq 0 ]") }
+
+test "prop_checkOverwrittenExitCode15" {
+    check_finds_nothing("checkOverwrittenExitCode", "x; printf \"%s\" \"$$passwd\" >> /etc/passwd; [ $$? -gt 0 ]")
+}
+
+test "prop_checkOverwrittenExitCode16" {
+    check_finds_nothing("checkOverwrittenExitCode", "x & echo $$! > /var/something/pid; [ $$? -eq 0 ] || ...")
+}

@@ -1,0 +1,212 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkAssignAteCommand1" { check_finds("checkAssignAteCommand", "A=ls -l") }
+
+test "prop_checkAssignAteCommand2" { check_finds("checkAssignAteCommand", "A=ls --sort=$$foo") }
+
+test "prop_checkAssignAteCommand3" { check_finds("checkAssignAteCommand", "A=cat foo | grep bar") }
+
+test "prop_checkAssignAteCommand4" { check_finds_nothing("checkAssignAteCommand", "A=foo ls -l") }
+
+test "prop_checkAssignAteCommand5" { check_finds("checkAssignAteCommand", "PAGER=cat grep bar") }
+
+test "prop_checkAssignAteCommand6" { check_finds_nothing("checkAssignAteCommand", "PAGER=\"cat\" grep bar") }
+
+test "prop_checkAssignAteCommand7" { check_finds("checkAssignAteCommand", "here=pwd") }
+
+test "prop_checkArithmeticOpCommand1" { check_finds("checkArithmeticOpCommand", "i=i + 1") }
+
+test "prop_checkArithmeticOpCommand2" { check_finds("checkArithmeticOpCommand", "foo=bar * 2") }
+
+test "prop_checkArithmeticOpCommand3" { check_finds_nothing("checkArithmeticOpCommand", "foo + opts") }
+
+test "prop_checkWrongArit" { check_finds("checkWrongArithmeticAssignment", "i=i+1") }
+
+test "prop_checkWrongArit2" { check_finds("checkWrongArithmeticAssignment", "n=2; i=n*2") }
+
+test "prop_checkArrayAsString1" { check_finds("checkArrayAsString", "a=$$@") }
+
+test "prop_checkArrayAsString2" { check_finds("checkArrayAsString", "a=\"$${arr[@]}\"") }
+
+test "prop_checkArrayAsString3" { check_finds("checkArrayAsString", "a=*.png") }
+
+test "prop_checkArrayAsString4" { check_finds("checkArrayAsString", "a={1..10}") }
+
+test "prop_checkArrayAsString5" { check_finds_nothing("checkArrayAsString", "a='*.gif'") }
+
+test "prop_checkArrayAsString6" { check_finds_nothing("checkArrayAsString", "a=$$*") }
+
+test "prop_checkArrayAsString7" { check_finds_nothing("checkArrayAsString", "a=( $$@ )") }
+
+test "prop_checkArrayWithoutIndex1" { check_finds("checkArrayWithoutIndex", "foo=(a b); echo $$foo") }
+
+test "prop_checkArrayWithoutIndex2" {
+    check_finds_nothing("checkArrayWithoutIndex", "foo='bar baz'; foo=($$foo); echo $${foo[0]}")
+}
+
+test "prop_checkArrayWithoutIndex3" {
+    check_finds("checkArrayWithoutIndex", "coproc foo while true; do echo cow; done; echo $$foo")
+}
+
+test "prop_checkArrayWithoutIndex4" { check_finds("checkArrayWithoutIndex", "coproc tail -f log; echo $$COPROC") }
+
+test "prop_checkArrayWithoutIndex5" { check_finds("checkArrayWithoutIndex", "a[0]=foo; echo $$a") }
+
+test "prop_checkArrayWithoutIndex6" { check_finds("checkArrayWithoutIndex", "echo $$PIPESTATUS") }
+
+test "prop_checkArrayWithoutIndex7" { check_finds("checkArrayWithoutIndex", "a=(a b); a+=c") }
+
+test "prop_checkArrayWithoutIndex8" { check_finds("checkArrayWithoutIndex", "declare -a foo; foo=bar;") }
+
+test "prop_checkArrayWithoutIndex9" { check_finds("checkArrayWithoutIndex", "read -r -a arr <<< 'foo bar'; echo \"$$arr\"") }
+
+test "prop_checkArrayWithoutIndex10" { check_finds("checkArrayWithoutIndex", "read -ra arr <<< 'foo bar'; echo \"$$arr\"") }
+
+test "prop_checkArrayWithoutIndex11" { check_finds_nothing("checkArrayWithoutIndex", "read -rpfoobar r; r=42") }
+
+test "prop_checkArrayWithoutIndex12" { check_finds_nothing("checkArrayWithoutIndex", "#!/bin/sh\nPIPESTATUS=foo") }
+
+test "prop_checkCommarrays1" { check_finds("checkCommarrays", "a=(1, 2)") }
+
+test "prop_checkCommarrays2" { check_finds("checkCommarrays", "a+=(1,2,3)") }
+
+test "prop_checkCommarrays3" { check_finds_nothing("checkCommarrays", "cow=(1 \"foo,bar\" 3)") }
+
+test "prop_checkCommarrays4" { check_finds_nothing("checkCommarrays", "cow=('one,' 'two')") }
+
+test "prop_checkCommarrays5" { check_finds("checkCommarrays", "a=([a]=b, [c]=d)") }
+
+test "prop_checkCommarrays6" { check_finds("checkCommarrays", "a=([a]=b,[c]=d,[e]=f)") }
+
+test "prop_checkCommarrays7" { check_finds("checkCommarrays", "a=(1,2)") }
+
+test "prop_checkPS11 in Analytics.hs" { check_finds("checkPS1Assignments", "PS1='\\033[1;35m\\$$ '") }
+
+test "prop_checkPS11a in Analytics.hs" { check_finds("checkPS1Assignments", "export PS1='\\033[1;35m\\$$ '") }
+
+test "prop_checkPSf2 in Analytics.hs" { check_finds("checkPS1Assignments", "PS1='\\h \\e[0m\\$$ '") }
+
+test "prop_checkPS13 in Analytics.hs" { check_finds("checkPS1Assignments", "PS1=$$'\\x1b[c '") }
+
+test "prop_checkPS14 in Analytics.hs" { check_finds("checkPS1Assignments", "PS1=$$'\\e[3m; '") }
+
+test "prop_checkPS14a in Analytics.hs" { check_finds("checkPS1Assignments", "export PS1=$$'\\e[3m; '") }
+
+test "prop_checkPS15 in Analytics.hs" { check_finds_nothing("checkPS1Assignments", "PS1='\\[\\033[1;35m\\]\\$$ '") }
+
+test "prop_checkPS16 in Analytics.hs" { check_finds_nothing("checkPS1Assignments", "PS1='\\[\\e1m\\e[1m\\]\\$$ '") }
+
+test "prop_checkPS17 in Analytics.hs" { check_finds_nothing("checkPS1Assignments", "PS1='e033x1B'") }
+
+test "prop_checkPS18 in Analytics.hs" { check_finds_nothing("checkPS1Assignments", "PS1='\\[\\e\\]'") }
+
+test "prop_checkOverridingPath1" { check_finds("checkOverridingPath", "PATH=\"$$var/$$foo\"") }
+
+test "prop_checkOverridingPath2" { check_finds("checkOverridingPath", "PATH=\"mydir\"") }
+
+test "prop_checkOverridingPath3" { check_finds("checkOverridingPath", "PATH=/cow/foo") }
+
+test "prop_checkOverridingPath4" { check_finds_nothing("checkOverridingPath", "PATH=/cow/foo/bin") }
+
+test "prop_checkOverridingPath5" { check_finds_nothing("checkOverridingPath", "PATH='/bin:/sbin'") }
+
+test "prop_checkOverridingPath6" { check_finds_nothing("checkOverridingPath", "PATH=\"$$var/$$foo\" cmd") }
+
+test "prop_checkOverridingPath7" { check_finds_nothing("checkOverridingPath", "PATH=$$OLDPATH") }
+
+test "prop_checkOverridingPath8" { check_finds_nothing("checkOverridingPath", "PATH=$$PATH:/stuff") }
+
+test "prop_checkTildeInPath1" { check_finds("checkTildeInPath", "PATH=\"$$PATH:~/bin\"") }
+
+test "prop_checkTildeInPath2" { check_finds("checkTildeInPath", "PATH='~foo/bin'") }
+
+test "prop_checkTildeInPath3" { check_finds_nothing("checkTildeInPath", "PATH=~/bin") }
+
+test "prop_checkTildeInPath4" { check_finds("checkTildeInPath", "export PATH=\"$$PATH:~/b\"") }
+
+test "prop_checkTildeInPath5" { check_finds("checkTildeInPath", "export PATH=$$PATH:\"~/c\"") }
+
+test "prop_checkTildeInPath6" { check_finds("checkTildeInPath", "declare -x PATH=\"$$PATH:~/d\"") }
+
+test "prop_checkTildeInPath7" { check_finds("checkTildeInPath", "typeset -x PATH=\"$$PATH:~/e\"") }
+
+test "prop_checkTildeInPath8" { check_finds("checkTildeInPath", "f() { local PATH=\"$$PATH:~/f\"; }") }
+
+test "prop_checkSuspiciousIFS1" { check_finds("checkSuspiciousIFS", "IFS=\"\\n\"") }
+
+test "prop_checkSuspiciousIFS2" { check_finds_nothing("checkSuspiciousIFS", "IFS=$$'\\t'") }
+
+test "prop_checkSuspiciousIFS3" { check_finds("checkSuspiciousIFS", "IFS=' \\t\\n'") }
+
+test "prop_checkArrayAssignmentIndices1" { check_finds("checkArrayAssignmentIndices", "declare -A foo; foo=(bar)") }
+
+test "prop_checkArrayAssignmentIndices2" { check_finds_nothing("checkArrayAssignmentIndices", "declare -a foo; foo=(bar)") }
+
+test "prop_checkArrayAssignmentIndices3" { check_finds_nothing("checkArrayAssignmentIndices", "declare -A foo; foo=([i]=bar)") }
+
+test "prop_checkArrayAssignmentIndices4" { check_finds("checkArrayAssignmentIndices", "typeset -A foo; foo+=(bar)") }
+
+test "prop_checkArrayAssignmentIndices5" { check_finds("checkArrayAssignmentIndices", "arr=( [foo]= bar )") }
+
+test "prop_checkArrayAssignmentIndices6" { check_finds("checkArrayAssignmentIndices", "arr=( [foo] = bar )") }
+
+test "prop_checkArrayAssignmentIndices7" { check_finds_nothing("checkArrayAssignmentIndices", "arr=( var=value )") }
+
+test "prop_checkArrayAssignmentIndices8" { check_finds_nothing("checkArrayAssignmentIndices", "arr=( [foo]=bar )") }
+
+test "prop_checkArrayAssignmentIndices9" { check_finds_nothing("checkArrayAssignmentIndices", "arr=( [foo]=\"\" )") }
+
+test "prop_checkArrayAssignmentIndices10" { check_finds("checkArrayAssignmentIndices", "declare -A arr; arr=( var=value )") }
+
+test "prop_checkArrayAssignmentIndices11" { check_finds("checkArrayAssignmentIndices", "arr=( 1=value )") }
+
+test "prop_checkArrayAssignmentIndices12" { check_finds("checkArrayAssignmentIndices", "arr=( $$a=value )") }
+
+test "prop_checkArrayAssignmentIndices13" { check_finds("checkArrayAssignmentIndices", "arr=( $$((1+1))=value )") }
+
+test "prop_checkAssignToSelf1" { check_finds("checkAssignToSelf", "x=$$x") }
+
+test "prop_checkAssignToSelf2" { check_finds("checkAssignToSelf", "x=$${x}") }
+
+test "prop_checkAssignToSelf3" { check_finds("checkAssignToSelf", "x=\"$$x\"") }
+
+test "prop_checkAssignToSelf4" { check_finds_nothing("checkAssignToSelf", "x=$$x mycmd") }
+
+test "prop_checkPlusEqualsNumber1" { check_finds("checkPlusEqualsNumber", "x+=1") }
+
+test "prop_checkPlusEqualsNumber2" { check_finds("checkPlusEqualsNumber", "x+=42") }
+
+test "prop_checkPlusEqualsNumber3" { check_finds_nothing("checkPlusEqualsNumber", "(( x += 1 ))") }
+
+test "prop_checkPlusEqualsNumber4" { check_finds_nothing("checkPlusEqualsNumber", "declare -i x=0; x+=1") }
+
+test "prop_checkPlusEqualsNumber5" { check_finds_nothing("checkPlusEqualsNumber", "x+='1'") }
+
+test "prop_checkPlusEqualsNumber6" { check_finds_nothing("checkPlusEqualsNumber", "n=foo; x+=n") }
+
+test "prop_checkPlusEqualsNumber7" { check_finds("checkPlusEqualsNumber", "n=4; x+=n") }
+
+test "prop_checkPlusEqualsNumber8" { check_finds("checkPlusEqualsNumber", "n=4; x+=$$n") }
+
+test "prop_checkPlusEqualsNumber9" { check_finds_nothing("checkPlusEqualsNumber", "declare -ia var; var[x]+=1") }
+
+test "prop_checkPS11 in Checks/ShellSupport.hs" { check_finds("checkPS1Assignments", "PS1='\\033[1;35m\\$$ '") }
+
+test "prop_checkPS11a in Checks/ShellSupport.hs" { check_finds("checkPS1Assignments", "export PS1='\\033[1;35m\\$$ '") }
+
+test "prop_checkPSf2 in Checks/ShellSupport.hs" { check_finds("checkPS1Assignments", "PS1='\\h \\e[0m\\$$ '") }
+
+test "prop_checkPS13 in Checks/ShellSupport.hs" { check_finds("checkPS1Assignments", "PS1=$$'\\x1b[c '") }
+
+test "prop_checkPS14 in Checks/ShellSupport.hs" { check_finds("checkPS1Assignments", "PS1=$$'\\e[3m; '") }
+
+test "prop_checkPS14a in Checks/ShellSupport.hs" { check_finds("checkPS1Assignments", "export PS1=$$'\\e[3m; '") }
+
+test "prop_checkPS15 in Checks/ShellSupport.hs" { check_finds_nothing("checkPS1Assignments", "PS1='\\[\\033[1;35m\\]\\$$ '") }
+
+test "prop_checkPS16 in Checks/ShellSupport.hs" { check_finds_nothing("checkPS1Assignments", "PS1='\\[\\e1m\\e[1m\\]\\$$ '") }
+
+test "prop_checkPS17 in Checks/ShellSupport.hs" { check_finds_nothing("checkPS1Assignments", "PS1='e033x1B'") }
+
+test "prop_checkPS18 in Checks/ShellSupport.hs" { check_finds_nothing("checkPS1Assignments", "PS1='\\[\\e\\]'") }

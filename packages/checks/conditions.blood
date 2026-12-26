@@ -1,0 +1,841 @@
+/// `[ ]`, `[[ ]]`, `test` and combinations of them.
+namespace checks
+
+pub fn check_shorthand_if(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .OrIf { left, right } = s.kind(id) else { return }
+    let .AndIf { right: then, .. } = s.kind(left) else { return }
+    let .Pipeline { commands, .. } = s.kind(right) else { return }
+    if commands.len() == 1 {
+        if s.tree.is_assignment(commands[0]) { return }
+        if s.tree.command_basename(commands[0]) is .Some(name)
+            && shell.one_of(name, ["echo", "exit", "return", "printf", "true", ":"])
+        {
+            return
+        }
+    }
+    if s.is_condition(id) || s.is_test_command(then) { return }
+    out.info(left, 2015, "Note that A && B || C is not if-then-else. C may run when A is true.")
+}
+
+pub fn check_unquoted_n(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .TestUnary { double, op, operand } = s.kind(id) else { return }
+    if double || op != "-n" || !s.tree.will_split(operand) { return }
+    // There's SC2198 for these.
+    if s.tree.word_parts(operand).any({ p => s.tree.is_array_expansion(p) }) { return }
+    out.error(operand, 2070, "-n doesn't work with unquoted arguments. Quote or use [[ ]].")
+}
+
+priv fn is_arithmetic_op(op: str) -> bool { shell.one_of(op, shell.data.ARITHMETIC_BINARY_TEST_OPS) }
+
+priv fn without_escape(op: view str) -> str { without_prefix(op, "\\") }
+
+priv fn numeric_operator(op: str) -> str {
+    match without_escape(op) {
+        "<" => "-lt"
+        ">" => "-gt"
+        "<=" => "-le"
+        ">=" => "-ge"
+        _ => "the numerical equivalent"
+    }
+}
+
+priv fn string_operator(op: str, escape: str) -> str {
+    match op {
+        "-ge" => "! a $escape< b"
+        "-gt" => "$escape>"
+        "-le" => "! a $escape> b"
+        "-lt" => "$escape<"
+        "-eq" => "="
+        "-ne" => "!="
+        _ => "the string equivalent"
+    }
+}
+
+pub fn check_number_comparisons(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .TestBinary { double, op, left, right } = s.kind(id) else { return }
+    let plain = without_escape(op)
+    let strict = plain == "<" || plain == ">"
+    let loose = plain == "<=" || plain == ">="
+    let is_sh = s.dialect is .Sh
+    let escape = if double { "" } else { "\\" }
+    if strict || loose {
+        if is_number(s, left) || is_number(s, right) {
+            if strict {
+                out.error(id, 2071, "$op is for string comparisons. Use ${numeric_operator(op)} instead.")
+            } else if !is_sh {
+                out.error(id, 2071, "$op is not a valid operator. Use ${numeric_operator(op)} .")
+            }
+        } else {
+            check_decimals(s, left, mut out)
+            check_decimals(s, right, mut out)
+            if loose && !is_sh {
+                let opposite = if plain == "<=" { ">" } else { "<" }
+                out.error(id, 2122, "$op is not a valid operator. Use '! a $escape$opposite b' instead.")
+            }
+            if !double && (op == "<" || op == ">") {
+                match s.dialect {
+                    // Unsupported, and found by the checks for the dialect.
+                    .Sh => ()
+                    .Dash | .BusyboxSh => out.error(id, 2073, "Escape \\$op to prevent it redirecting.")
+                    _ => out.error(id, 2073, "Escape \\$op to prevent it redirecting (or switch to [[ .. ]]).")
+                }
+            }
+        }
+    }
+    if is_arithmetic_op(op) {
+        check_decimals(s, left, mut out)
+        check_decimals(s, right, mut out)
+        check_string_operand(s, left, op, double, mut out)
+        check_string_operand(s, right, op, double, mut out)
+    }
+}
+
+priv fn check_decimals(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    if has_floating_point(s) { return }
+    let text = s.tree.oversimplify(id)
+    if text.len() == 1 && text[0].contains(".") && matches(text[0], "^[-+]?[0-9]+\\.[0-9]+$$") {
+        out.error(id, 2072, "Decimals are not supported. Either use integers only, or use bc or awk to compare.")
+    }
+}
+
+priv fn check_string_operand(s: analysis.Script, id: shell.NodeId, op: str, double: bool, mut out: analysis.Notes) {
+    let numeric = true
+    for c: u32 in s.tree.only_literal(id).chars() {
+        if !is_digit(c) && c != '+' && c != '-' && c != '.' && c != ' ' { numeric = false }
+    }
+    if numeric { return }
+    let text = s.tree.literal_or(id, "\u{0}")
+    let is_variable = shell.is_variable_name(text)
+    let kind = if is_variable { "a variable" } else { "an arithmetic expression" }
+    let fix = if is_variable { "$$var" } else { "$$((expr))" }
+    if !double {
+        out.error(id, 2170, "Invalid number for $op. Use ${string_operator(op, "\\")} to compare as string (or use $fix to expand as $kind).")
+        return
+    }
+    if is_variable && !s.tree.word_parts(id).any({ p => s.tree.is_quotes(p) }) && is_assigned(s, text) { return }
+    out.warn(id, 2309, "$op treats this as $kind. Use ${string_operator(op, "")} to compare as string (or expand explicitly with $fix).")
+}
+
+priv fn is_number(s: analysis.Script, id: shell.NodeId) -> bool {
+    let parts = s.tree.word_parts(id)
+    if parts.len() == 1 {
+        match s.kind(parts[0]) {
+            .DollarArithmetic { .. } => return true
+            .Parameter { content, .. } => {
+                let name = shell.braced_reference(s.tree.simplified(content))
+                let .Some(flow) = s.flow else { return false }
+                let .Some(moment) = flow.before(parts[0]) else { return false }
+                let .Some(variable) = flow.variable(moment, name) else { return false }
+                return variable.may_be_number()
+            }
+            _ => ()
+        }
+    }
+    let text = s.tree.oversimplify(id)
+    text.len() == 1 && all_digits(text[0])
+}
+
+pub fn check_single_bracket_operators(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .TestBinary { double, op, .. } = s.kind(id) else { return }
+    if !double && op == "=~" && analysis.supports_arrays(s.dialect) {
+        out.error(id, 2074, "Can't use =~ in [ ]. Use [[..]] instead.")
+    }
+}
+
+pub fn check_double_bracket_operators(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .TestBinary { double, op, .. } = s.kind(id) else { return }
+    if double && (op == "\\<" || op == "\\>") {
+        out.error(id, 2075, "Escaping $op is required in [..], but invalid in [[..]]")
+    }
+}
+
+pub fn check_conditional_and_ors(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .TestAnd { double, op, .. } => match (double, op.clone()) {
+            (false, "&&") => out.error(id, 2107, "Instead of [ a && b ], use [ a ] && [ b ].")
+            (true, "-a") => out.error(id, 2108, "In [[..]], use && instead of -a.")
+            (false, "-a") => out.warn(id, 2166, "Prefer [ p ] && [ q ] as [ p -a q ] is not well defined.")
+            _ => ()
+        }
+        .TestOr { double, op, .. } => match (double, op.clone()) {
+            (false, "||") => out.error(id, 2109, "Instead of [ a || b ], use [ a ] || [ b ].")
+            (true, "-o") => out.error(id, 2110, "In [[..]], use || instead of -o.")
+            (false, "-o") => out.warn(id, 2166, "Prefer [ p ] || [ q ] as [ p -o q ] is not well defined.")
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+pub fn check_quoted_cond_regex(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .TestBinary { op, right, .. } = s.kind(id) else { return }
+    if op != "=~" { return }
+    let .Word(parts) = s.kind(right) else { return }
+    if parts.len() != 1 || !s.tree.is_quotes(parts[0]) { return }
+    if s.tree.literal(right) is .Some(text) && !matches(text, "[][*.+()|]") { return }
+    out.warn(right, 2076, "Remove quotes from right-hand side of =~ to match as a regex rather than literally.")
+}
+
+pub fn check_globbed_regex(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .TestBinary { double, op, right, .. } = s.kind(id) else { return }
+    if double && op == "=~" && analysis.is_confused_glob_regex(s.tree.simplified(right)) {
+        out.warn(right, 2049, "=~ is for regex, but this looks like a glob. Use = instead.")
+    }
+}
+
+priv fn is_equality(op: str) -> bool { op == "=" || op == "==" || op == "!=" }
+
+pub fn check_constant_ifs(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .TestBinary { double, op, left, right } = s.kind(id) else { return }
+    if (double && is_arithmetic_op(op)) || op == "-nt" || op == "-ot" || op == "-ef" { return }
+    if s.tree.is_constant(left) && s.tree.is_constant(right) {
+        out.warn(id, 2050, "This expression is constant. Did you forget the $$ on a variable?")
+    } else if is_equality(op) && !s.tree.words_can_be_equal(left, right) {
+        out.warn(id, 2193, "The arguments to this comparison can never be equal. Make sure your syntax is correct.")
+    }
+}
+
+pub fn check_literal_breaking_test(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .TestWord { word, .. } => {
+            let .Word(parts) = s.kind(word) else { return }
+            if s.tree.is_constant(word) { return }
+            for p in parts {
+                if (s.tree.literal(p) ?? "").contains("=") {
+                    out.error(p, 2077, "You need spaces around the comparison operator.")
+                    return
+                }
+            }
+            check_tautology(s, word, "Argument to implicit -n is always true due to literal strings.", mut out)
+        }
+        .TestUnary { op, operand, .. } => {
+            if !(s.kind(operand) is .Word(_)) { return }
+            if op == "-n" { check_tautology(s, operand, "Argument to -n is always true due to literal strings.", mut out) }
+            if op == "-z" { check_tautology(s, operand, "Argument to -z is always false due to literal strings.", mut out) }
+        }
+        _ => ()
+    }
+}
+
+priv fn check_tautology(s: analysis.Script, word: shell.NodeId, message: str, mut out: analysis.Notes) {
+    for p in s.tree.word_parts(word) {
+        if (s.tree.literal(p) ?? "") != "" {
+            out.error(p, 2157, message.clone())
+            return
+        }
+    }
+}
+
+pub fn check_constant_nullary(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .TestWord { word, .. } = s.kind(id) else { return }
+    if !s.tree.is_constant(word) { return }
+    match s.tree.only_literal(word) {
+        "false" => out.error(word, 2158, "[ false ] is true. Remove the brackets.")
+        "0" => out.error(word, 2159, "[ 0 ] is true. Use 'false' instead.")
+        "true" => out.style(word, 2160, "Instead of '[ true ]', just use 'true'.")
+        "1" => out.style(word, 2161, "Instead of '[ 1 ]', use 'true'.")
+        _ => out.error(word, 2078, "This expression is constant. Did you forget a $$ somewhere?")
+    }
+}
+
+pub fn check_comparison_against_glob(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .TestBinary { double, op, right, .. } = s.kind(id) else { return }
+    if !is_equality(op) { return }
+    if double && s.kind(right) is .Word(parts) && parts.len() == 1 && s.kind(parts[0]) is .Parameter { .. } {
+        out.warn(right, 2053, "Quote the right-hand side of $op in [[ ]] to prevent glob matching.")
+        return
+    }
+    if !s.tree.is_glob(right) { return }
+    if !double {
+        // Busybox doesn't match globs either way.
+        out.error(right, 2081, if s.dialect is .Bash | .Ksh {
+            "[ .. ] can't match globs. Use [[ .. ]] or case statement."
+        } else {
+            "[ .. ] can't match globs. Use a case statement."
+        })
+    } else if s.dialect is .BusyboxSh {
+        out.error(right, 2330, "BusyBox [[ .. ]] does not support glob matching. Use a case statement.")
+    }
+}
+
+pub fn check_case_against_glob(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Case { items, .. } = s.kind(id) else { return }
+    for item in items {
+        for pattern in item.patterns {
+            let .Word(parts) = s.kind(pattern) else { continue }
+            // If it's already a glob, that's probably what was meant.
+            if s.tree.is_glob(pattern) || !parts.any({ p => s.tree.is_quoteable_expansion(p) }) { continue }
+            out.warn(pattern, 2254, "Quote expansions in case patterns to match literally rather than as a glob.")
+        }
+    }
+}
+
+/// A comparison with the constant on the right.
+priv struct Comparison {
+    left: shell.NodeId
+    op: str
+    right: shell.NodeId
+}
+
+/// The comparison that a command makes, where `or` tells which chains to look into.
+priv fn comparison_of(s: analysis.Script, id: shell.NodeId, or: bool) -> Option<Comparison> {
+    let at = id
+    while true {
+        match s.kind(at) {
+            .OrIf { left, .. } if or => at = left
+            .AndIf { left, .. } if !or => at = left
+            .Pipeline { commands, .. } => {
+                if commands.len() != 1 { return .None }
+                at = commands[0]
+            }
+            .Redirected { command, .. } => at = command
+            .Condition { inner, .. } => at = inner
+            .TestBinary { op, left, right, .. } => {
+                return match (s.tree.is_constant(left), s.tree.is_constant(right)) {
+                    (true, false) => .Some(Comparison { left: right, op: op.clone(), right: left })
+                    (false, true) => .Some(Comparison { left, op: op.clone(), right })
+                    _ => .None
+                }
+            }
+            _ => return .None
+        }
+    }
+    .None
+}
+
+pub fn check_or_neq(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .TestOr { double, left, right, .. } => {
+            let .TestBinary { op: op1, left: left1, right: right1, .. } = s.kind(left) else { return }
+            let .TestBinary { op: op2, left: left2, right: right2, .. } = s.kind(right) else { return }
+            if op1 != op2 || (op1 != "-ne" && op1 != "!=") || !differ(s, left1, left2, right1, right2) { return }
+            if s.tree.is_glob(right1) || s.tree.is_glob(right2) { return }
+            out.warn(id, 2055, "You probably wanted ${if double { "&&" } else { "-a" }} here, otherwise it's always true.")
+        }
+        .ArithBinary { op, left, right } => {
+            if op != "||" { return }
+            let .ArithBinary { op: op1, left: left1, .. } = s.kind(left) else { return }
+            let .ArithBinary { op: op2, left: left2, .. } = s.kind(right) else { return }
+            if op1 == "!=" && op2 == "!=" && s.tree.same(left1, left2) {
+                out.warn(id, 2056, "You probably wanted && here, otherwise it's always true.")
+            }
+        }
+        .OrIf { left, right } => {
+            let .Some(a) = comparison_of(s, left, true) else { return }
+            let .Some(b) = comparison_of(s, right, true) else { return }
+            if a.op != b.op || (a.op != "-ne" && a.op != "!=") || !differ(s, a.left, b.left, a.right, b.right) { return }
+            if s.tree.is_glob(a.right) || s.tree.is_glob(b.right) { return }
+            out.warn(id, 2252, "You probably wanted && here, otherwise it's always true.")
+        }
+        _ => ()
+    }
+}
+
+/// Whether two comparisons compare the same thing with different ones.
+priv fn differ(s: analysis.Script, left1: shell.NodeId, left2: shell.NodeId, right1: shell.NodeId, right2: shell.NodeId) -> bool {
+    s.tree.same(left1, left2) && !s.tree.same(right1, right2)
+}
+
+priv fn are_different_constants(s: analysis.Script, op: str, a: shell.NodeId, b: shell.NodeId) -> bool {
+    match op {
+        "-eq" => s.tree.is_literal_number(a) && s.tree.is_literal_number(b)
+        "=" | "==" => s.tree.is_literal(a) && s.tree.is_literal(b)
+        _ => false
+    }
+}
+
+pub fn check_and_eq(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .TestAnd { double, left, right, .. } => {
+            let .TestBinary { op: op1, left: left1, right: right1, .. } = s.kind(left) else { return }
+            let .TestBinary { op: op2, left: left2, right: right2, .. } = s.kind(right) else { return }
+            if op1 != op2 || !are_different_constants(s, op1, right1, right2) { return }
+            if !differ(s, left1, left2, right1, right2) { return }
+            out.warn(id, 2333, "You probably wanted ${if double { "||" } else { "-o" }} here, otherwise it's always false.")
+        }
+        .ArithBinary { op, left, right } => {
+            if op != "&&" { return }
+            let .ArithBinary { op: op1, left: left1, right: right1 } = s.kind(left) else { return }
+            let .ArithBinary { op: op2, left: left2, right: right2 } = s.kind(right) else { return }
+            if op1 != "==" || op2 != "==" || !s.tree.same(left1, left2) { return }
+            if s.tree.is_literal_number(right1) && s.tree.is_literal_number(right2) {
+                out.warn(id, 2334, "You probably wanted || here, otherwise it's always false.")
+            }
+        }
+        .AndIf { left, right } => {
+            let .Some(a) = comparison_of(s, left, false) else { return }
+            let .Some(b) = comparison_of(s, right, false) else { return }
+            if a.op != b.op || !are_different_constants(s, a.op, a.right, b.right) { return }
+            if !differ(s, a.left, b.left, a.right, b.right) { return }
+            out.warn(id, 2333, "You probably wanted || here, otherwise it's always false.")
+        }
+        _ => ()
+    }
+}
+
+pub fn check_valid_cond_ops(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .TestBinary { op, .. } => {
+            if !shell.one_of(op, shell.data.BINARY_TEST_OPS) { out.warn(id, 2057, "Unknown binary operator.") }
+        }
+        .TestUnary { op, .. } => {
+            if !shell.one_of(op, shell.data.UNARY_TEST_OPS) { out.warn(id, 2058, "Unknown unary operator.") }
+        }
+        _ => ()
+    }
+}
+
+pub fn check_should_use_grep_q(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let at = id
+    let op = "-n"
+    match s.kind(id) {
+        .TestWord { word, .. } => at = word
+        .TestUnary { op: used, operand, .. } => {
+            if used != "-n" && used != "-z" { return }
+            at = operand
+            op = used.clone()
+        }
+        _ => return
+    }
+    while true {
+        match s.kind(at) {
+            .Word(inner) | .DoubleQuoted(inner) | .CommandSubstitution(inner) => {
+                if inner.len() != 1 { return }
+                at = inner[0]
+            }
+            _ => break
+        }
+    }
+    let .Pipeline { commands, .. } = s.kind(at) else { return }
+    if commands.is_empty() { return }
+    let .Some(name) = s.tree.command_basename(commands[commands.len() - 1]) else { return }
+    if !shell.one_of(name, ["grep", "egrep", "fgrep", "bz3grep", "bzgrep", "xzgrep", "zgrep", "zipgrep", "zstdgrep"]) { return }
+    let not = if op == "-n" { "" } else { "! " }
+    out.style(id, 2143, "Use $not$name -q instead of comparing output with [ $op .. ].")
+}
+
+pub fn check_return_against_zero(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .TestBinary { op, left, right, .. } => check_status_comparison(s, id, op, left, right, mut out)
+        .ArithBinary { op, left, right } => {
+            if shell.one_of(op, [">", "<", ">=", "<=", "==", "!="]) { check_status_comparison(s, id, op, left, right, mut out) }
+        }
+        .ArithUnary { op, operand } => if op == "!" && is_exit_code(s, operand) { check_status(s, id, operand, false, mut out) }
+        .ArithSequence(items) => if items.len() == 1 && is_exit_code(s, items[0]) { check_status(s, id, items[0], false, mut out) }
+        _ => ()
+    }
+}
+
+priv fn check_status_comparison(
+    s: analysis.Script,
+    id: shell.NodeId,
+    op: str,
+    left: shell.NodeId,
+    right: shell.NodeId,
+    mut out: analysis.Notes,
+) {
+    let not_equal = op == "-ne" || op == "!="
+    if is_exit_code(s, left) && (s.tree.literal(right) ?? "") == "0" {
+        check_status(s, id, left, !not_equal && op != "-gt", mut out)
+    } else if is_exit_code(s, right) && (s.tree.literal(left) ?? "") == "0" {
+        check_status(s, id, right, !not_equal, mut out)
+    }
+}
+
+priv fn is_exit_code(s: analysis.Script, id: shell.NodeId) -> bool {
+    let parts = s.tree.word_parts(id)
+    parts.len() == 1 && s.kind(parts[0]) is .Parameter { content, .. } && s.tree.simplified(content) == "?"
+}
+
+/// Reports a test of `$?`, where `success` is whether it's true for 0.
+priv fn check_status(s: analysis.Script, id: shell.NodeId, place: shell.NodeId, success: bool, mut out: analysis.Notes) {
+    if !is_only_test(s, id) || is_first_in_function(s, id) { return }
+    out.style(place, 2181, "Check exit code directly with e.g. 'if ${if success { "" } else { "! " }}mycmd;', not indirectly with $$?.")
+}
+
+/// Whether a test is all there is in its command, since those like
+/// `[[ $? -eq 0 || $? -eq 4 ]]` can be annoying to rewrite.
+priv fn is_only_test(s: analysis.Script, id: shell.NodeId) -> bool {
+    let at = id
+    while s.parent(at) is .Some(p) {
+        match s.kind(p) {
+            .Condition { .. } | .ArithCommand { .. } => return true
+            .TestUnary { op, .. } | .ArithUnary { op, .. } => if op != "!" { return false }
+            .TestGroup { .. } | .ArithGroup { .. } => ()
+            .ArithSequence(items) => if items.len() != 1 { return false }
+            _ => return false
+        }
+        at = p
+    }
+    false
+}
+
+/// Whether a function starts with this command, so that it looks at what ran before.
+priv fn is_first_in_function(s: analysis.Script, id: shell.NodeId) -> bool {
+    let .Some(command) = s.closest_command(id) else { return false }
+    for p in s.path(id) { if s.tree.is_function(p) { return first_command(s, p) == command } }
+    false
+}
+
+priv fn first_command(s: analysis.Script, id: shell.NodeId) -> shell.NodeId {
+    let at = id
+    while true {
+        match s.kind(at) {
+            .Function { body, .. } => at = body
+            .BraceGroup(commands) | .Subshell(commands) | .Pipeline { commands, .. } => {
+                if commands.is_empty() { return at }
+                at = commands[0]
+            }
+            .Annotated { command, .. } => at = command
+            .AndIf { left, .. } | .OrIf { left, .. } => at = left
+            .Redirected { command, .. } => {
+                let .If { branches, .. } = s.kind(command) else { return at }
+                if branches.is_empty() || branches[0].condition.is_empty() { return at }
+                at = branches[0].condition[0]
+            }
+            _ => return at
+        }
+    }
+    at
+}
+
+pub fn check_subshell_as_test(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Subshell(commands) = s.kind(id) else { return }
+    if commands.len() != 1 { return }
+    let at = commands[0]
+    while true {
+        match s.kind(at) {
+            .Negated { command } => at = command
+            .AndIf { left, .. } | .OrIf { left, .. } => at = left
+            _ => break
+        }
+    }
+    let .Pipeline { commands: piped, .. } = s.kind(at) else { return }
+    if piped.len() != 1 { return }
+    let .Redirected { command, .. } = s.kind(piped[0]) else { return }
+    let .SimpleCommand { assignments, words } = s.kind(command) else { return }
+    if !assignments.is_empty() || words.len() < 2 { return }
+    let message = "(..) is a subshell. Did you mean [ .. ], a test expression?"
+    if s.tree.literal(words[0]) is .Some(op) && shell.one_of(op, shell.data.UNARY_TEST_OPS) { out.error(id, 2204, message.clone()) }
+    if s.tree.literal(words[1]) is .Some(op) && shell.one_of(op, shell.data.BINARY_TEST_OPS) { out.warn(id, 2205, message.clone()) }
+}
+
+pub fn check_empty_condition(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    if s.kind(id) is .TestEmpty { .. } { out.style(id, 2212, "Use 'false' instead of empty [/[[ conditionals.") }
+}
+
+/// A pattern of a `case` whose branch ends there.
+priv struct Pattern {
+    id: shell.NodeId
+    exact: Option<Vec<shell.Wild>>
+    fuzzy: Vec<shell.Wild>
+}
+
+pub fn check_unmatchable_cases(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Case { word, items } = s.kind(id) else { return }
+    if s.tree.is_constant(word) {
+        out.warn(word, 2194, "This word is constant. Did you forget the $$ on a variable?")
+    } else {
+        let target = s.tree.pseudo_glob(word)
+        for item in items {
+            // Something can always match a word that's only an expansion.
+            if target == [shell.Wild.Many] { break }
+            for p in item.patterns {
+                if shell.globs_overlap(target, s.tree.pseudo_glob(p)) { continue }
+                out.warn(p, 2195, "This pattern will never match the case statement's word. Double check them.")
+            }
+        }
+    }
+    let patterns: Vec<Pattern> = []
+    for item in items {
+        if !(item.end is .Break) { continue }
+        for p in item.patterns {
+            patterns.push(Pattern { id: p, exact: s.tree.exact_pseudo_glob(p), fuzzy: s.tree.pseudo_glob(p) })
+        }
+    }
+    for i in 0..patterns.len() {
+        let .Some(exact) = patterns[i].exact else { continue }
+        for j in i + 1..patterns.len() {
+            if !shell.glob_includes(exact, patterns[j].fuzzy) { continue }
+            let first = patterns[i].id
+            let later = patterns[j].id
+            out.warn(first, 2221, "This pattern always overrides a later one${line_of(s, later)}")
+            out.warn(later, 2222, "This pattern never matches because of a previous pattern${line_of(s, first)}")
+            break
+        }
+    }
+}
+
+/// The test in `[ ]`, if that's all a command is.
+priv fn condition_in(s: analysis.Script, id: shell.NodeId) -> Option<shell.NodeId> {
+    let .Pipeline { commands, .. } = s.kind(id) else { return .None }
+    if commands.len() != 1 { return .None }
+    let .Redirected { command, .. } = s.kind(commands[0]) else { return .None }
+    let .Condition { inner, .. } = s.kind(command) else { return .None }
+    .Some(inner)
+}
+
+pub fn check_unnecessarily_inverted_test(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .TestUnary { op: "!", operand, .. } => {
+            match s.kind(operand) {
+                .TestUnary { op, .. } => suggest_opposite(id, op, false, mut out)
+                .TestBinary { double, op, .. } => {
+                    let .Some(opposite) = opposite_of(op) else { return }
+                    out.style(id, 2335, "Use a $opposite b instead of ! a $op b.")
+                }
+                _ => ()
+            }
+        }
+        // test ! -n x
+        .SimpleCommand { words, .. } => {
+            if words.len() == 4 && s.is_command(id, "test") && (s.tree.literal(words[1]) ?? "") == "!" {
+                suggest_opposite(id, s.tree.literal(words[2]) ?? "", false, mut out)
+            }
+        }
+        .Negated { command } => {
+            if condition_in(s, command) is .Some(inner) {
+                match s.kind(inner) {
+                    .TestUnary { op, .. } => suggest_opposite(id, op, true, mut out)
+                    .TestBinary { double, op, .. } => {
+                        let .Some(opposite) = opposite_of(op) else { return }
+                        out.style(id, 2335, if double {
+                            "Use [[ a $opposite b ]] instead of ! [[ a $op b ]]."
+                        } else {
+                            "Use [ a $opposite b ] instead of ! [ a $op b ]."
+                        })
+                    }
+                    _ => ()
+                }
+                return
+            }
+            // ! test -z x
+            let .Pipeline { commands, .. } = s.kind(command) else { return }
+            if commands.len() != 1 { return }
+            let .Redirected { command: test_, .. } = s.kind(commands[0]) else { return }
+            let .SimpleCommand { words, .. } = s.kind(test_) else { return }
+            if words.len() != 3 || !s.is_command(test_, "test") { return }
+            match s.tree.literal(words[1]) ?? "" {
+                "-n" => out.style(id, 2237, "Use test -z .. instead of ! test -n ..")
+                "-z" => out.style(id, 2237, "Use test -n .. instead of ! test -z ..")
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn suggest_opposite(id: shell.NodeId, op: str, outside: bool, mut out: analysis.Notes) {
+    match (op.clone(), outside) {
+        ("-n", false) => out.style(id, 2236, "Use -z instead of ! -n.")
+        ("-z", false) => out.style(id, 2236, "Use -n instead of ! -z.")
+        ("-n", true) => out.style(id, 2237, "Use [ -z .. ] instead of ! [ -n .. ].")
+        ("-z", true) => out.style(id, 2237, "Use [ -n .. ] instead of ! [ -z .. ].")
+        _ => ()
+    }
+}
+
+priv fn opposite_of(op: str) -> Option<str> {
+    .Some(match op {
+        "=" | "==" => "!="
+        "!=" => "="
+        "-eq" => "-ne"
+        "-ne" => "-eq"
+        "-le" => "-gt"
+        "-gt" => "-le"
+        "-ge" => "-lt"
+        "-lt" => "-ge"
+        _ => return .None
+    })
+}
+
+pub fn check_nullary_expansion_test(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .TestWord { word, .. } = s.kind(id) else { return }
+    let parts = s.tree.word_parts(word)
+    if parts.len() == 1 && s.tree.is_command_substitution(parts[0]) {
+        out.with_fix(.Style, word, 2243, "Prefer explicit -n to check for output (or run command without [/[[ to check for success).", [
+            s.replace_start(word, 0, "-n "),
+        ])
+    } else if !parts.any({ p => s.tree.is_constant(p) }) {
+        // Constants get SC2157 and the like.
+        out.with_fix(.Style, word, 2244, "Prefer explicit -n to check non-empty string (or use =/-ne to check boolean/integer).", [
+            s.replace_start(word, 0, "-n "),
+        ])
+    }
+}
+
+pub fn check_default_case(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Case { items, .. } = s.kind(id) else { return }
+    for item in items {
+        for p in item.patterns {
+            if s.tree.exact_pseudo_glob(p) is .Some(glob) && shell.glob_includes(glob, [.Many]) { return }
+        }
+    }
+    out.info(id, 2249, "Consider adding a default *) case, even if it just exits with error.")
+}
+
+/// Whether a command in `( )` is a test, or a combination of them.
+priv fn is_test_structure(s: analysis.Script, id: shell.NodeId) -> bool {
+    match s.kind(id) {
+        .Negated { command } => is_test_structure(s, command)
+        .AndIf { left, right } | .OrIf { left, right } => is_test_structure(s, left) && is_test_structure(s, right)
+        .Pipeline { commands, .. } => {
+            if commands.len() != 1 { return false }
+            let .Redirected { command, .. } = s.kind(commands[0]) else { return false }
+            match s.kind(command) {
+                .BraceGroup(inner) | .Subshell(inner) => {
+                    for c in inner { if !is_test_structure(s, c) { return false } }
+                    true
+                }
+                _ => is_plain_test(s, id)
+            }
+        }
+        _ => false
+    }
+}
+
+priv fn is_plain_test(s: analysis.Script, id: shell.NodeId) -> bool {
+    let .Pipeline { commands, .. } = s.kind(id) else { return false }
+    if commands.len() != 1 { return false }
+    let .Redirected { command, .. } = s.kind(commands[0]) else { return false }
+    s.kind(command) is .Condition { .. } || s.is_command(command, "test")
+}
+
+priv fn sets_variables(s: analysis.Script, id: shell.NodeId) -> bool {
+    for n in s.inside(id) {
+        match s.kind(n) {
+            .ArithAssignment { .. } | .BraceSubstitution { .. } => return true
+            .ArithUnary { op, .. } => if op.contains("++") || op.contains("--") { return true }
+            .Parameter { content, .. } => {
+                let modifier = shell.braced_modifier(s.tree.simplified(content))
+                if modifier.starts_with("=") || modifier.starts_with(":=") { return true }
+            }
+            _ => ()
+        }
+    }
+    false
+}
+
+pub fn check_subshelled_tests(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Subshell(commands) = s.kind(id) else { return }
+    for c in commands { if !is_test_structure(s, c) { return } }
+    if sets_variables(s, id) { return }
+    // `if (test)` and `while (test)`. This also finds `if true; then ( test ); fi`, but
+    // it's still right there.
+    for p in s.path(id)[1..] {
+        match s.kind(p) {
+            .Redirected { redirections, .. } if redirections.is_empty() => ()
+            .Pipeline { commands: piped, .. } if piped.len() == 1 => ()
+            .Annotated { .. } => ()
+            .If { .. } | .While { .. } | .Until { .. } => {
+                out.style(id, 2233, "Remove superfluous (..) around condition to avoid subshell overhead.")
+                return
+            }
+            _ => break
+        }
+    }
+    let is_body = s.parent(id) is .Some(p) && s.tree.is_function(p)
+    if commands.len() == 1 && is_plain_test(s, commands[0]) && !is_body {
+        out.style(id, 2234, "Remove superfluous (..) around test command to avoid subshell overhead.")
+    } else {
+        out.style(id, 2235, "Use { ..; } instead of (..) to avoid subshell overhead.")
+    }
+}
+
+pub fn check_bad_test_and_or(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    match s.kind(id) {
+        .Pipeline { pipes, commands } => {
+            if commands.len() < 2 { return }
+            for i in 0..pipes.len() {
+                if !(s.kind(pipes[i]) is .Pipe("|")) { continue }
+                if s.is_test_command(commands[i]) || (i + 1 < commands.len() && s.is_test_command(commands[i + 1])) {
+                    out.with_fix(.Warning, pipes[i], 2266, "Use || for logical OR. Single | will pipe.", [
+                        s.replace_end(pipes[i], 0, "|"),
+                    ])
+                }
+            }
+        }
+        .Background { command } => {
+            let at = command
+            while true {
+                match s.kind(at) {
+                    .AndIf { right, .. } | .OrIf { right, .. } => at = right
+                    .Pipeline { commands, .. } if !commands.is_empty() => at = commands[commands.len() - 1]
+                    _ => break
+                }
+            }
+            if !s.is_test_command(at) { return }
+            out.with_fix(.Error, id, 2265, "Use && for logical AND. Single & will background and return true.", [
+                s.replace_end(id, 0, "&"),
+            ])
+        }
+        _ => ()
+    }
+}
+
+pub fn check_comparison_with_leading_x(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let left = id
+    let right = id
+    match s.kind(id) {
+        .TestBinary { op, left: l, right: r, .. } => {
+            if !is_equality(op) { return }
+            left = l
+            right = r
+        }
+        .SimpleCommand { words, .. } => {
+            if words.len() != 4 || (s.tree.literal(words[0]) ?? "") != "test" || !is_equality(s.tree.literal(words[2]) ?? "") {
+                return
+            }
+            left = words[1]
+            right = words[3]
+        }
+        _ => return
+    }
+    let .Some(a) = without_x(s, left) else { return }
+    let .Some(b) = without_x(s, right) else { return }
+    out.with_fix(.Style, left, 2268, "Avoid x-prefix in comparisons as it no longer serves a purpose.", [a, b])
+}
+
+priv fn without_x(s: analysis.Script, id: shell.NodeId) -> Option<analysis.Change> {
+    let parts = s.tree.word_parts(id)
+    if parts.is_empty() { return .None }
+    match s.kind(parts[0]) {
+        .Literal(text) if text.starts_with("x") || text.starts_with("X") => {
+            // An unquoted x on its own becomes quotes, and others can just go.
+            let alone = text.len() == 1 && s.kind(id) is .Word(all) && all.len() == 1 && all[0] == parts[0]
+            .Some(s.replace_start(parts[0], 1, if alone { "\"\"" } else { "" }))
+        }
+        .SingleQuoted(text) if text.starts_with("x") || text.starts_with("X") => .Some(s.replace_start(parts[0], 2, "'"))
+        _ => .None
+    }
+}
+
+pub fn check_require_double_bracket(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    if !(s.dialect is .Bash | .Ksh | .BusyboxSh) { return }
+    let .Condition { double, closed_double, inner } = s.kind(id) else { return }
+    if double { return }
+    // It isn't known well enough where operators like < and -o are to replace them.
+    let simple = match s.kind(inner) {
+        .TestBinary { op, .. } => !op.contains("<") && !op.contains(">")
+        .TestUnary { .. } | .TestWord { .. } => true
+        _ => false
+    }
+    let changes: Vec<analysis.Change> = []
+    if simple {
+        changes.push(s.replace_start(id, 0, "["))
+        if !closed_double { changes.push(s.replace_end(id, 0, "]")) }
+    }
+    out.with_fix(.Style, id, 2292, "Prefer [[ ]] over [ ] for tests in Bash/Ksh/Busybox.", changes)
+}
+
+pub fn check_require_double_equals(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    if s.dialect is .Bash && s.kind(id) is .TestBinary { op: "=", .. } {
+        out.style(id, 2338, "Prefer == over = for string comparisons in Bash tests.")
+    }
+}
+
+pub fn check_unary_test_a(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    if s.kind(id) is .TestUnary { op: "-a", .. } {
+        out.with_fix(.Style, id, 2331, "For file existence, prefer standard -e over legacy -a.", [s.replace_start(id, 2, "-e")])
+    }
+}

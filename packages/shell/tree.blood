@@ -1,0 +1,457 @@
+/// The syntax tree of a shell script, shaped like ShellCheck's `AST.hs`.
+///
+/// Nodes live in one array and refer to each other by `NodeId`. ShellCheck's checks
+/// look up positions, parents and data flow by token id, so a port of them can keep
+/// side tables indexed by `NodeId` and leave this tree as it is. New syntax is a new
+/// `Kind` plus its line in `Tree.children`.
+///
+/// Ids follow ShellCheck's order too, which decides the order of findings at one
+/// place. The words of a command have increasing ids. A node's id is mostly larger
+/// than those of the nodes inside it, but some take theirs first, like backticks and
+/// operators.
+namespace shell
+
+@derive(Copy, Eq, Hash, Ord, Show)
+pub struct NodeId { pub index: u64 }
+
+/// A half-open range of characters (not bytes) in the script as it was given,
+/// also for code inside backticks, which is unescaped before it's parsed.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start: u32
+    pub end: u32
+}
+
+@derive(Eq, Show)
+pub struct Node {
+    pub span: Span
+    pub kind: Kind
+}
+
+@derive(Eq, Show)
+pub enum Kind {
+    // Arithmetic
+    ArithBinary { op: str, left: NodeId, right: NodeId }
+    ArithAssignment { op: str, target: NodeId, value: NodeId }
+    ArithVariable { name: str, indices: Vec<NodeId> }
+    ArithExpansion { parts: Vec<NodeId> }
+    ArithSequence { items: Vec<NodeId> }
+    ArithGroup { inner: NodeId }
+    ArithTernary { condition: NodeId, yes: NodeId, no: NodeId }
+    /// `op` is `-`, `!`, `++|` for a prefix and `|++` for a postfix operator.
+    ArithUnary { op: str, operand: NodeId }
+    // Conditions, in `[ ]` or, where `double`, in `[[ ]]`
+    TestAnd { double: bool, op: str, left: NodeId, right: NodeId }
+    TestOr { double: bool, op: str, left: NodeId, right: NodeId }
+    TestBinary { double: bool, op: str, left: NodeId, right: NodeId }
+    TestUnary { double: bool, op: str, operand: NodeId }
+    TestGroup { double: bool, inner: NodeId }
+    TestWord { double: bool, word: NodeId }
+    TestEmpty { double: bool }
+    // Words and what they're made of
+    Word { parts: Vec<NodeId> }
+    Literal { text: str }
+    SingleQuoted { text: str }
+    DoubleQuoted { parts: Vec<NodeId> }
+    /// `$'..'`, with its escapes as written.
+    DollarSingleQuoted { text: str }
+    DollarDoubleQuoted { parts: Vec<NodeId> }
+    Glob { text: str }
+    Extglob { op: str, alternatives: Vec<NodeId> }
+    BraceExpansion { items: Vec<NodeId> }
+    /// `${..}`, or `$name` where not `braced`.
+    Parameter { braced: bool, content: NodeId }
+    /// The operator in `${a%b}` or `${a/b/c}`.
+    ParameterOperator { text: str }
+    CommandSubstitution { commands: Vec<NodeId> }
+    /// `${ ..; }` or, where `piped`, `${| ..; }`.
+    BraceSubstitution { piped: bool, commands: Vec<NodeId> }
+    Backticks { commands: Vec<NodeId> }
+    ProcessSubstitution { direction: str, commands: Vec<NodeId> }
+    DollarArithmetic { inner: NodeId }
+    DollarBracket { inner: NodeId }
+    Array { items: Vec<NodeId> }
+    ArrayElement { indices: Vec<NodeId>, value: NodeId }
+    /// An index before `parse` has decided whether it's arithmetic. None are left
+    /// in a finished tree.
+    RawIndex { input: Window }
+    /// A node whose id is taken before its contents are known.
+    Placeholder
+    // Commands
+    Assignment { append: bool, name: str, indices: Vec<NodeId>, value: NodeId }
+    SimpleCommand { assignments: Vec<NodeId>, words: Vec<NodeId> }
+    /// Every command is wrapped in one, with or without redirections.
+    Redirected { redirections: Vec<NodeId>, command: NodeId }
+    /// `fd` is empty, `&`, digits or `{name}`.
+    Redirection { fd: str, target: NodeId }
+    /// `sign` is the `Operator`, whose text is `op`.
+    FileRedirect { op: str, sign: NodeId, file: NodeId }
+    DescriptorRedirect { op: str, sign: NodeId, target: str }
+    Operator { text: str }
+    HereDoc { dashed: bool, quoted: bool, token: str, parts: Vec<NodeId> }
+    HereString { word: NodeId }
+    Pipeline { pipes: Vec<NodeId>, commands: Vec<NodeId> }
+    /// `|` or `|&`.
+    Pipe { text: str }
+    Negated { command: NodeId }
+    AndIf { left: NodeId, right: NodeId }
+    OrIf { left: NodeId, right: NodeId }
+    Background { command: NodeId }
+    /// ksh's `command |&`.
+    KshCoprocess { command: NodeId }
+    Condition { double: bool, closed_double: bool, inner: NodeId }
+    ArithCommand { inner: NodeId }
+    Subshell { commands: Vec<NodeId> }
+    BraceGroup { commands: Vec<NodeId> }
+    If { branches: Vec<Branch>, otherwise: Vec<NodeId> }
+    While { condition: Vec<NodeId>, body: Vec<NodeId> }
+    Until { condition: Vec<NodeId>, body: Vec<NodeId> }
+    For { name: str, words: Vec<NodeId>, body: Vec<NodeId> }
+    ArithFor { start: NodeId, condition: NodeId, step: NodeId, body: Vec<NodeId> }
+    Select { name: str, words: Vec<NodeId>, body: Vec<NodeId> }
+    Case { word: NodeId, items: Vec<CaseItem> }
+    Function { keyword: bool, parentheses: bool, name: str, body: NodeId }
+    /// `body` is a `CoprocessBody`.
+    Coprocess { name: Option<NodeId>, body: NodeId }
+    CoprocessBody { command: NodeId }
+    BatsTest { name: str, body: NodeId }
+    /// A command after `# shellcheck` directives.
+    Annotated { directives: Vec<Directive>, command: NodeId }
+    /// `source file` and the script in the file, an `Include`.
+    SourceCommand { command: NodeId, include: NodeId }
+    Include { script: NodeId }
+    /// `shebang` is a literal without its `#!`, or an empty one.
+    Script { shebang: NodeId, commands: Vec<NodeId> }
+}
+
+/// The kinds without what's in them, for tables and sets.
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum KindName {
+    ArithBinary, ArithAssignment, ArithVariable, ArithExpansion, ArithSequence, ArithGroup,
+    ArithTernary, ArithUnary, TestAnd, TestOr, TestBinary, TestUnary, TestGroup, TestWord,
+    TestEmpty, Word, Literal, SingleQuoted, DoubleQuoted, DollarSingleQuoted, DollarDoubleQuoted,
+    Glob, Extglob, BraceExpansion, Parameter, ParameterOperator, CommandSubstitution,
+    BraceSubstitution, Backticks, ProcessSubstitution, DollarArithmetic, DollarBracket, Array,
+    ArrayElement, RawIndex, Placeholder, Assignment, SimpleCommand, Redirected, Redirection,
+    FileRedirect, DescriptorRedirect, Operator, HereDoc, HereString, Pipeline, Pipe, Negated, AndIf,
+    OrIf, Background, KshCoprocess, Condition, ArithCommand, Subshell, BraceGroup, If, While, Until,
+    For, ArithFor, Select, Case, Function, Coprocess, CoprocessBody, BatsTest, Annotated,
+    SourceCommand, Include, Script,
+}
+
+pub fn Kind.name(kind: Kind) -> KindName {
+    match kind {
+        .ArithBinary => .ArithBinary
+        .ArithAssignment => .ArithAssignment
+        .ArithVariable => .ArithVariable
+        .ArithExpansion => .ArithExpansion
+        .ArithSequence => .ArithSequence
+        .ArithGroup => .ArithGroup
+        .ArithTernary => .ArithTernary
+        .ArithUnary => .ArithUnary
+        .TestAnd => .TestAnd
+        .TestOr => .TestOr
+        .TestBinary => .TestBinary
+        .TestUnary => .TestUnary
+        .TestGroup => .TestGroup
+        .TestWord => .TestWord
+        .TestEmpty => .TestEmpty
+        .Word => .Word
+        .Literal => .Literal
+        .SingleQuoted => .SingleQuoted
+        .DoubleQuoted => .DoubleQuoted
+        .DollarSingleQuoted => .DollarSingleQuoted
+        .DollarDoubleQuoted => .DollarDoubleQuoted
+        .Glob => .Glob
+        .Extglob => .Extglob
+        .BraceExpansion => .BraceExpansion
+        .Parameter => .Parameter
+        .ParameterOperator => .ParameterOperator
+        .CommandSubstitution => .CommandSubstitution
+        .BraceSubstitution => .BraceSubstitution
+        .Backticks => .Backticks
+        .ProcessSubstitution => .ProcessSubstitution
+        .DollarArithmetic => .DollarArithmetic
+        .DollarBracket => .DollarBracket
+        .Array => .Array
+        .ArrayElement => .ArrayElement
+        .RawIndex => .RawIndex
+        .Placeholder => .Placeholder
+        .Assignment => .Assignment
+        .SimpleCommand => .SimpleCommand
+        .Redirected => .Redirected
+        .Redirection => .Redirection
+        .FileRedirect => .FileRedirect
+        .DescriptorRedirect => .DescriptorRedirect
+        .Operator => .Operator
+        .HereDoc => .HereDoc
+        .HereString => .HereString
+        .Pipeline => .Pipeline
+        .Pipe => .Pipe
+        .Negated => .Negated
+        .AndIf => .AndIf
+        .OrIf => .OrIf
+        .Background => .Background
+        .KshCoprocess => .KshCoprocess
+        .Condition => .Condition
+        .ArithCommand => .ArithCommand
+        .Subshell => .Subshell
+        .BraceGroup => .BraceGroup
+        .If => .If
+        .While => .While
+        .Until => .Until
+        .For => .For
+        .ArithFor => .ArithFor
+        .Select => .Select
+        .Case => .Case
+        .Function => .Function
+        .Coprocess => .Coprocess
+        .CoprocessBody => .CoprocessBody
+        .BatsTest => .BatsTest
+        .Annotated => .Annotated
+        .SourceCommand => .SourceCommand
+        .Include => .Include
+        .Script => .Script
+    }
+}
+
+/// The dialects ShellCheck knows.
+@derive(Copy, Eq, Hash, Show, std.arena.Ordinal)
+pub enum Shell {
+    Sh
+    Bash
+    Dash
+    Ksh
+    BusyboxSh
+}
+
+@derive(Eq, Show)
+pub struct Branch {
+    pub condition: Vec<NodeId>
+    pub body: Vec<NodeId>
+}
+
+@derive(Copy, Eq, Show)
+pub enum CaseEnd {
+    /// `;;` or `esac`
+    Break
+    /// `;&`
+    FallThrough
+    /// `;;&`
+    Continue
+}
+
+@derive(Eq, Show)
+pub struct CaseItem {
+    pub patterns: Vec<NodeId>
+    pub body: Vec<NodeId>
+    pub end: CaseEnd
+}
+
+/// One `key=value` of a `# shellcheck` comment. Unknown keys are left out, as
+/// ShellCheck leaves them out.
+@derive(Eq, Show)
+pub enum Directive {
+    /// Codes from `from` up to but not including `to`.
+    Disable { from: u64, to: u64 }
+    Enable { name: str }
+    Source { path: str }
+    SourcePath { path: str }
+    Shell { name: str }
+    ExternalSources { allowed: bool }
+    ExtendedAnalysis { mode: str }
+}
+
+pub struct Tree {
+    pub nodes: Vec<Node> = []
+    /// ShellCheck's position of each node.
+    pub ranges: Vec<Range> = []
+    /// The names of the script and the files it sources, for `Position.file`.
+    pub files: Vec<str> = []
+    pub root: NodeId = NodeId { index: 0 }
+    /// Where parsing stopped because of an unmatched keyword or parenthesis.
+    /// Everything before it is in the tree.
+    pub stopped_at: Option<u32> = .None
+}
+
+pub fn Tree.kind(t: Tree, id: NodeId) -> view Kind from { t } { t.nodes[id.index].kind }
+
+/// ShellCheck's position of a node, which is what findings are reported at.
+pub fn Tree.range(t: Tree, id: NodeId) -> Range { t.ranges[id.index] }
+
+pub fn Tree.span(t: Tree, id: NodeId) -> Span { t.nodes[id.index].span }
+
+/// The nodes directly inside `id`, in ShellCheck's order: that of its constructor
+/// fields, which isn't always the order in the source.
+pub fn Tree.children(t: Tree, id: NodeId) -> Vec<NodeId> { children_of(t.kind(id)) }
+
+pub fn children_of(kind: Kind) -> Vec<NodeId> {
+    let out: Vec<NodeId> = []
+    push_children(kind, mut out)
+    out
+}
+
+/// `children_of` for walking a tree, which would allocate a list for every node.
+pub fn push_children(kind: Kind, mut out: Vec<NodeId>) {
+    match kind {
+        .ArithBinary { left, right, .. }
+        | .TestAnd { left, right, .. }
+        | .TestOr { left, right, .. }
+        | .TestBinary { left, right, .. }
+        | .AndIf { left, right }
+        | .OrIf { left, right } => {
+            out.push(left)
+            out.push(right)
+        }
+        .ArithAssignment { target, value, .. } => {
+            out.push(target)
+            out.push(value)
+        }
+        .ArithTernary { condition, yes, no } => {
+            out.push(condition)
+            out.push(yes)
+            out.push(no)
+        }
+        .ArithGroup { inner }
+        | .TestGroup { inner, .. }
+        | .DollarArithmetic { inner }
+        | .DollarBracket { inner }
+        | .Condition { inner, .. }
+        | .ArithCommand { inner } => out.push(inner)
+        .ArithUnary { operand, .. } | .TestUnary { operand, .. } => out.push(operand)
+        .TestWord { word, .. } | .HereString { word } => out.push(word)
+        .ArithVariable { indices, .. } => out.append_copy(indices)
+        .ArithExpansion { parts }
+        | .Word { parts }
+        | .DoubleQuoted { parts }
+        | .DollarDoubleQuoted { parts }
+        | .HereDoc { parts, .. } => out.append_copy(parts)
+        .ArithSequence { items } | .BraceExpansion { items } | .Array { items } => out.append_copy(items)
+        .Extglob { alternatives, .. } => out.append_copy(alternatives)
+        .Parameter { content, .. } => out.push(content)
+        .CommandSubstitution { commands }
+        | .BraceSubstitution { commands, .. }
+        | .Backticks { commands }
+        | .ProcessSubstitution { commands, .. }
+        | .Subshell { commands }
+        | .BraceGroup { commands } => out.append_copy(commands)
+        .Script { shebang, commands } => {
+            out.push(shebang)
+            out.append_copy(commands)
+        }
+        .SourceCommand { command, include } => {
+            out.push(command)
+            out.push(include)
+        }
+        .Include { script } => out.push(script)
+        .ArrayElement { indices, value } | .Assignment { indices, value, .. } => {
+            out.append_copy(indices)
+            out.push(value)
+        }
+        .SimpleCommand { assignments, words } => {
+            out.append_copy(assignments)
+            out.append_copy(words)
+        }
+        .Redirected { redirections, command } => {
+            out.append_copy(redirections)
+            out.push(command)
+        }
+        .Redirection { target, .. } => out.push(target)
+        .FileRedirect { sign, file, .. } => {
+            out.push(sign)
+            out.push(file)
+        }
+        .DescriptorRedirect { sign, .. } => out.push(sign)
+        .Pipeline { pipes, commands } => {
+            out.append_copy(pipes)
+            out.append_copy(commands)
+        }
+        .Negated { command }
+        | .Background { command }
+        | .KshCoprocess { command }
+        | .CoprocessBody { command }
+        | .Annotated { command, .. } => out.push(command)
+        .If { branches, otherwise } => {
+            for b in branches {
+                out.append_copy(b.condition)
+                out.append_copy(b.body)
+            }
+            out.append_copy(otherwise)
+        }
+        .While { condition, body } | .Until { condition, body } => {
+            out.append_copy(condition)
+            out.append_copy(body)
+        }
+        .For { words, body, .. } | .Select { words, body, .. } => {
+            out.append_copy(words)
+            out.append_copy(body)
+        }
+        .ArithFor { start, condition, step, body } => {
+            out.push(start)
+            out.push(condition)
+            out.push(step)
+            out.append_copy(body)
+        }
+        .Case { word, items } => {
+            out.push(word)
+            for item in items {
+                out.append_copy(item.patterns)
+                out.append_copy(item.body)
+            }
+        }
+        .Function { body, .. } | .BatsTest { body, .. } => out.push(body)
+        // ShellCheck doesn't look inside the name either.
+        .Coprocess { body, .. } => out.push(body)
+        .TestEmpty
+        | .Literal
+        | .SingleQuoted
+        | .DollarSingleQuoted
+        | .Glob
+        | .ParameterOperator
+        | .RawIndex
+        | .Placeholder
+        | .Operator
+        | .Pipe => ()
+    }
+}
+
+/// The most nodes on a way down from the root. It can be more than the nesting, since each
+/// `&&` in a list has the ones before it inside.
+pub fn Tree.height(t: Tree) -> u64 {
+    let most: u64 = 0
+    // Each level of the tree at a time.
+    let level: Vec<NodeId> = [t.root]
+    let below: Vec<NodeId> = []
+    while !level.is_empty() {
+        most += 1
+        below.clear()
+        for id in level { push_children(t.kind(id), mut below) }
+        std.mem.swap(mut level, mut below)
+    }
+    most
+}
+
+/// Every node under and including the root, each before the nodes inside it.
+pub fn Tree.walk(t: Tree) -> Vec<NodeId> { t.walk_from(t.root) }
+
+pub fn Tree.walk_from(t: Tree, root: NodeId) -> Vec<NodeId> {
+    let out: Vec<NodeId> = []
+    let next: Vec<NodeId> = [root]
+    while next.try_pop() is .Some(id) {
+        out.push(id)
+        t.push_reversed(id, mut next)
+    }
+    out
+}
+
+/// Puts the children on a stack, with the first of them on top.
+pub fn Tree.push_reversed(t: Tree, id: NodeId, mut stack: Vec<NodeId>) {
+    let from = stack.len()
+    push_children(t.kind(id), mut stack)
+    let to = stack.len()
+    while from + 1 < to {
+        to -= 1
+        stack.swap(from, to)
+        from += 1
+    }
+}

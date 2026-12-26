@@ -1,0 +1,148 @@
+/// Runs the ported tests of the parser, which name ShellCheck's parsers.
+namespace shell
+
+/// Runs a parser until it's done. Whether it succeeded.
+priv fn run_named(mut p: Parser, name: str) -> bool needs { std.test.Asserts } {
+    match name {
+        "allspacing" => all_spacing(mut p) is .Some(_)
+        "spacing" => {
+            let _ = spacing(mut p)
+            true
+        }
+        "readAndOr" => and_or(mut p) is .Some(_)
+        "readAnnotation" => directive_line(mut p) is .Some(_)
+        "readAnnotationWithoutPrefix False" => settings(mut p, false) is .Some(_)
+        "readAnyComment" => any_comment(mut p) is .Some(_)
+        "readArithmeticContents" => arithmetic(mut p) is .Some(_)
+        "readArithmeticExpression" => arithmetic_command(mut p) is .Some(_)
+        "readAssignmentWord" => assignment(mut p, true) is .Some(_)
+        "readBackTicked False" => backticks(mut p, false) is .Some(_)
+        "readBatsTest" => bats_test(mut p) is .Some(_)
+        "readBraced" => brace_expansion(mut p) is .Some(_)
+        "readBraceGroup" => brace_group(mut p) is .Some(_)
+        "readCaseClause" => case_command(mut p) is .Some(_)
+        "readCompoundCommand" => compound(mut p) is .Some(_)
+        "readCondition" => condition(mut p) is .Some(_)
+        "readConditionCommand" => condition_command(mut p) is .Some(_)
+        "readConfigKVs" => config_directives(mut p) is .Some(_)
+        "readCoProc" => coprocess(mut p) is .Some(_)
+        "readDollarArithmetic" => dollar_arithmetic(mut p) is .Some(_)
+        "readDollarBraceCommandExpansion" => brace_substitution(mut p) is .Some(_)
+        "readDollarBraced" => parameter(mut p) is .Some(_)
+        "readDollarDoubleQuote" => dollar_double_quoted(mut p) is .Some(_)
+        "readDollarExpansion" => command_substitution(mut p) is .Some(_)
+        "readDollarExpression" => dollar_expression(mut p) is .Some(_)
+        "readDollarSingleQuote" => dollar_single_quoted(mut p) is .Some(_)
+        "readDollarVariable" => plain_variable(mut p) is .Some(_)
+        "readDoubleQuoted" => double_quoted(mut p) is .Some(_)
+        "readExtglob" => extglob(mut p) is .Some(_)
+        "readForClause" => for_loop(mut p) is .Some(_)
+        "readFunctionDefinition" => function(mut p) is .Some(_)
+        "readGlob" => glob(mut p) is .Some(_)
+        "readHereString" => here_string(mut p) is .Some(_)
+        "readIfClause" => conditional(mut p) is .Some(_)
+        "readIoFile" => file_redirect(mut p) is .Some(_)
+        "readIoRedirect" => redirection(mut p) is .Some(_)
+        "readNormalWord" => word(mut p) is .Some(_)
+        "readPipeline" => pipeline(mut p) is .Some(_)
+        "readProcSub" => process_substitution(mut p) is .Some(_)
+        "readScript" => script_file(mut p, false) is .Some(_)
+        "readSelectClause" => select_loop(mut p) is .Some(_)
+        "readShebang" => read_shebang(mut p) is .Some(_)
+        "readSimpleCommand" => simple_command(mut p) is .Some(_)
+        "readSingleQuoted" => single_quoted(mut p) is .Some(_)
+        "readSubshell" => subshell(mut p) is .Some(_)
+        "readTerm" => command_list(mut p) is .Some(_)
+        "readUntilClause" => until_loop(mut p) is .Some(_)
+        "readWhileClause" => while_loop(mut p) is .Some(_)
+        _ => {
+            std.test.assert_msg(false, "no parser $name")
+            false
+        }
+    }
+}
+
+/// Whether the parser takes all of the text, and whether it has something to say.
+@derive(Copy)
+priv struct Outcome {
+    accepted: bool
+    clean: bool
+}
+
+/// A `+n` after the name of a parser is for any `n` characters after what it reads.
+priv fn outcome(name: str, text: str) -> Outcome needs { std.test.Asserts } {
+    let p = Parser.new(ParseOptions { filename: "-" })
+    let window = p.load(text)
+    p.index = window.from
+    p.end = window.to
+    let accepted = run_named(mut p, before(name, " +"))
+    if name.contains(" +") {
+        let more = std.text.parse_u64(name[(name.find(" +") ?? 0) + 2..]) ?? 0
+        for _ in 0..more { p.advance() }
+    }
+    accepted = accepted && p.eof() is .Some(_)
+    Outcome { accepted, clean: p.notes.is_empty() && p.problems.is_empty() }
+}
+
+/// `isOk`: it's fine and there's nothing to say about it.
+priv fn check_ok(name: str, text: str) needs { std.test.Asserts } {
+    let o = outcome(name, text)
+    std.test.assert_msg(o.accepted && o.clean, "$name on $text: accepted ${o.accepted}, clean ${o.clean}")
+}
+
+/// `not . isOk`.
+priv fn check_not_ok(name: str, text: str) needs { std.test.Asserts } {
+    let o = outcome(name, text)
+    std.test.assert_msg(!o.accepted || !o.clean, "$name on $text")
+}
+
+/// `isWarning`.
+priv fn check_warns(name: str, text: str) needs { std.test.Asserts } {
+    let o = outcome(name, text)
+    std.test.assert_msg(o.accepted && !o.clean, "$name on $text: accepted ${o.accepted}, clean ${o.clean}")
+}
+
+/// `isNotOk`: it's refused.
+priv fn check_refused(name: str, text: str) needs { std.test.Asserts } {
+    std.test.assert_msg(!outcome(name, text).accepted, "$name on $text")
+}
+
+priv fn syntax_error(name: str, text: str) -> str needs { std.test.Asserts } {
+    let p = Parser.new(ParseOptions { filename: "-" })
+    let window = p.load(text)
+    p.index = window.from
+    p.end = window.to
+    if run_named(mut p, name) { return "" }
+    p.syntax_error().message
+}
+
+priv fn script_tree(script: str) -> Tree {
+    match parse_script(script, ParseOptions {}).tree {
+        .Some(tree) => tree.clone()
+        .None => Tree {}
+    }
+}
+
+/// The names of the options and the arguments that aren't one, given the words after a
+/// command's name.
+priv fn shown_options(tree: Tree, options: Vec<Opt>) -> (Vec<str>, Vec<str>) {
+    ([o.name.clone() for o in options if o.name != ""], [tree.only_literal(o.value) for o in options if o.name == ""])
+}
+
+priv fn tree_with_words(text: str) -> (Tree, Vec<NodeId>) {
+    let tree = script_tree("cmd $text")
+    for id in tree.walk() {
+        if tree.kind(id) is .SimpleCommand { words, .. } { return (tree.clone(), words[1..].to_vec()) }
+    }
+    (tree, [])
+}
+
+priv fn options_in(text: str, rules: OptRules) -> (Vec<str>, Vec<str>) {
+    let (tree, words) = tree_with_words(text)
+    shown_options(tree, tree.opts(rules, words) ?? [])
+}
+
+priv fn generic_options_in(text: str) -> (Vec<str>, Vec<str>) {
+    let (tree, words) = tree_with_words(text)
+    shown_options(tree, tree.generic_opts(words))
+}

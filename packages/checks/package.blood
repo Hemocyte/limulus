@@ -1,0 +1,11 @@
+Package {
+    name: "checks"
+    version: "0.1.0" // x-release-please-version
+    caps: []
+    deps: [
+        Dep { name: "analysis", source: .Workspace }
+        Dep { name: "posix_regex", source: .Workspace }
+        Dep { name: "shell", source: .Workspace }
+        Dep { name: "unicode", source: .Workspace }
+    ]
+}

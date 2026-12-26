@@ -1,0 +1,180 @@
+/// Applies fixes and converts columns, like ShellCheck's `Fixer.hs`.
+namespace formats
+
+/// Fixes as one, leaving out those that overlap an earlier one.
+pub fn merged(fixes: Vec<limulus.Fix>) -> limulus.Fix {
+    let out: Vec<limulus.Replacement> = []
+    // Replacements that overlap have a line in common, so only those are compared.
+    let files: Vec<str> = []
+    let on_line: Map<(u64, u32), Vec<u64>> = Map.new()
+    for fix in fixes {
+        let clear = true
+        for r in fix.replacements {
+            let file = files.find_index { f => f == r.file } ?? continue
+            for line in first_line(r)..last_line(r) + 1 {
+                let .Some(others) = on_line.get_view((file, line)) else { continue }
+                for i in 0..others.len() { if overlap(out[others[i]], r) { clear = false } }
+            }
+        }
+        if !clear { continue }
+        for r in fix.replacements {
+            let known = files.find_index { f => f == r.file }
+            let file = known ?? files.len()
+            if known is .None { files.push(r.file.clone()) }
+            for line in first_line(r)..last_line(r) + 1 {
+                let others = on_line.remove((file, line)) ?? []
+                others.push(out.len())
+                on_line.insert((file, line), others)
+            }
+            out.push(r.clone())
+        }
+    }
+    limulus.Fix { replacements: out }
+}
+
+priv fn first_line(r: limulus.Replacement) -> u32 { std.num.min(r.start.line, r.end.line) }
+
+priv fn last_line(r: limulus.Replacement) -> u32 { std.num.max(r.start.line, r.end.line) }
+
+priv fn overlap(a: limulus.Replacement, b: limulus.Replacement) -> bool {
+    later(a.end, a.file, b.start, b.file) && later(b.end, b.file, a.start, a.file)
+}
+
+priv fn later(a: limulus.Place, a_file: str, b: limulus.Place, b_file: str) -> bool {
+    match std.text.cmp(a_file, b_file) {
+        .Equal => a > b
+        .Greater => true
+        .Less => false
+    }
+}
+
+/// How far text has moved by the changes so far, by original column.
+@derive(Copy)
+priv struct Shift {
+    at: i64
+    by: i64
+}
+
+/// A replacement in one long line, with columns from 1.
+priv struct Edit {
+    start: i64
+    end: i64
+    text: Vec<u32>
+    before: bool
+}
+
+/// The lines after a fix. Its columns have tab stops every 8 columns.
+pub fn apply(fix: limulus.Fix, lines: Vec<str>) -> Vec<str> {
+    // Everything becomes one line, so columns count from the start of the first.
+    let starts: Vec<i64> = [0]
+    let text: Vec<u32> = []
+    for line in lines {
+        for c: u32 in line.chars() { text.push(c) }
+        text.push('\n')
+        starts.push(text.len().to_i64())
+    }
+    let ordered = limulus.fix_on_characters(fix, lines).replacements
+    // Of those with the same precedence, the last goes first.
+    ordered.sort_by { a, b => a.precedence.cmp(b.precedence) }
+    ordered.reverse()
+    let edits: Vec<Edit> = []
+    for r in ordered {
+        edits.push(Edit {
+            start: column_in(r.start, starts),
+            end: column_in(r.end, starts),
+            text: characters(r.text),
+            before: r.before,
+        })
+    }
+    let out = ""
+    for c in in_groups(text, edits) ?? in_turn(text, edits) { std.text.push_scalar(mut out, c) }
+    limulus.lines_of(out)
+}
+
+priv fn characters(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c: u32 in text.chars() { out.push(c) }
+    out
+}
+
+/// Makes each edit in the result of the ones before it, like ShellCheck does.
+priv fn in_turn(text: Vec<u32>, edits: Vec<Edit>) -> Vec<u32> {
+    let out = text.clone()
+    let shifts: Vec<Shift> = []
+    for e in edits {
+        out = replaced(out, moved_by(shifts, e.start), moved_by(shifts, e.end), e.text)
+        shifts.push(e.shift())
+    }
+    out
+}
+
+/// The same as `in_turn`, but quick when there are many edits. Those that don't touch each
+/// other can't influence each other, so each group of edits that do gets only its own part of
+/// the text. `.None` if an edit reaches outside its part, or if one before it makes it replace
+/// more or less than it says, which moves what comes later in a way that `Shift` doesn't tell.
+priv fn in_groups(text: Vec<u32>, edits: Vec<Edit>) -> Option<Vec<u32>> {
+    let size = text.len().to_i64()
+    for e in edits { if e.start < 1 || e.end < e.start || e.end > size + 1 { return .None } }
+    let by_start = [i for i in 0..edits.len()]
+    by_start.sort_by { a, b => edits[a].start.cmp(edits[b].start) }
+    let out: Vec<u32> = Vec.with_capacity(text.len())
+    // The first column that isn't in `out` yet.
+    let next: i64 = 1
+    let i: u64 = 0
+    while i < by_start.len() {
+        let first = edits[by_start[i]].start
+        let last = first
+        let group: Vec<u64> = []
+        while i < by_start.len() && edits[by_start[i]].start <= last {
+            last = std.num.max(last, edits[by_start[i]].end)
+            group.push(by_start[i])
+            i += 1
+        }
+        group.sort()
+        out.append_move(text.slice((next - 1).to_u64(), (first - 1).to_u64()))
+        let part = text.slice((first - 1).to_u64(), (last - 1).to_u64())
+        let shifts: Vec<Shift> = []
+        for k in group {
+            let start = moved_by(shifts, edits[k].start) - first + 1
+            let end = moved_by(shifts, edits[k].end) - first + 1
+            if start < 1 || end > part.len().to_i64() + 1 { return .None }
+            if end - start != edits[k].end - edits[k].start { return .None }
+            part = replaced(part, start, end, edits[k].text)
+            shifts.push(edits[k].shift())
+        }
+        out.append_move(part)
+        next = last
+    }
+    out.append_move(text.slice((next - 1).to_u64(), text.len()))
+    .Some(out)
+}
+
+priv fn Edit.shift(e: Edit) -> Shift {
+    Shift { at: if e.before { e.start } else { e.end + 1 }, by: e.text.len().to_i64() - (e.end - e.start) }
+}
+
+priv fn column_in(at: limulus.Place, starts: Vec<i64>) -> i64 {
+    let line = std.num.min(at.line.to_u64(), starts.len())
+    at.column.to_i64() + if line == 0 { 0 } else { starts[line - 1] }
+}
+
+priv fn moved_by(shifts: Vec<Shift>, at: i64) -> i64 {
+    let out = at
+    for s in shifts {
+        if s.at <= at { out += s.by }
+    }
+    out
+}
+
+/// `text` with the characters from column `start` up to `end` replaced.
+priv fn replaced(text: Vec<u32>, start: i64, end: i64, new: Vec<u32>) -> Vec<u32> {
+    let size = text.len().to_i64()
+    let from = clamped(start - 1, size)
+    let to = clamped(from + clamped(end - start, size), size)
+    let out: Vec<u32> = text.slice(0, from.to_u64())
+    out.append_cloned(new)
+    out.append_move(text.slice(to.to_u64(), text.len()))
+    out
+}
+
+priv fn clamped(x: i64, most: i64) -> i64 { if x < 0 { 0 } else if x > most { most } else { x } }

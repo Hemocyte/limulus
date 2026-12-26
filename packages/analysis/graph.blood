@@ -1,0 +1,732 @@
+/// The control flow graph of a script, a port of ShellCheck's `CFG.hs`.
+///
+/// Every node of the tree becomes a range of steps, from a first to a last one.
+/// Functions and subshells are graphs of their own, which the steps that define or run
+/// them refer to.
+namespace analysis
+
+/// What a step does.
+@derive(Eq, Show)
+pub enum Step {
+    /// Only connects others. Those in a row are collapsed.
+    Structural
+    /// Does nothing, but isn't collapsed.
+    Marker
+    /// The start of the script, a function or a subshell.
+    Entry
+    DropPrefixAssignments
+    Effects { list: Vec<Effect> }
+    /// Runs a command or function. The name is an index into `Graph.names`.
+    Execute { name: Option<u32> }
+    /// Runs the graph of a subshell.
+    ExecuteSubshell { entry: u32, exit: u32 }
+    /// Sets `$?` to the status of a node of the tree.
+    SetExitCode { id: u32 }
+    /// An `exit` whose target is known, or the end of a subshell.
+    ResolvedExit
+    /// An `exit` in a function, which ends whatever calls it.
+    UnresolvedExit
+    /// What comes after an `exit`.
+    Unreachable
+}
+
+@derive(Copy, Eq, Show)
+pub enum EdgeKind {
+    Flow
+    /// Where a human might think control goes, such as from a background job to what
+    /// comes after it.
+    FalseFlow
+    Exit
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Scope {
+    Global
+    Local
+    Prefix
+}
+
+@derive(Eq, Show)
+pub enum Effect {
+    SetProperties { scope: Option<Scope>, name: u32, properties: u32 }
+    UnsetProperties { scope: Option<Scope>, name: u32, properties: u32 }
+    Read { name: u32 }
+    /// Without a scope, it's written wherever it is defined.
+    Write { scope: Option<Scope>, name: u32, value: Value }
+    DefineFunction { name: u32, entry: u32, exit: u32 }
+    /// Undefines the variable, the function or both.
+    Undefine { name: u32, variable: bool, function: bool }
+}
+
+/// Where the value of a variable comes from.
+@derive(Eq, Show)
+pub enum Value {
+    Array
+    Text
+    Integer
+    Computed { parts: Vec<ValuePart> }
+}
+
+@derive(Eq, Show)
+pub enum ValuePart {
+    Literal { text: str }
+    Variable { name: u32 }
+    Integer
+    Unknown
+}
+
+// The properties of a variable, as bits, in ShellCheck's order.
+pub const EXPORT: u32 = 1
+pub const ARRAY: u32 = 2
+pub const ASSOCIATIVE: u32 = 4
+pub const INTEGER: u32 = 8
+pub const READONLY: u32 = 16
+
+@derive(Copy, Eq, Show)
+pub struct Edge {
+    pub from: u32
+    pub to: u32
+    pub kind: EdgeKind
+}
+
+/// The first and last step of a node of the tree, if nothing exits in between.
+@derive(Copy, Eq, Show)
+pub struct Steps {
+    pub first: u32
+    pub last: u32
+}
+
+/// No step.
+pub const NOWHERE: u32 = 0xffff_ffff
+
+pub struct Graph {
+    pub steps: Vec<Step> = []
+    pub edges: Vec<Edge> = []
+    /// The steps of each node of the tree, by its index.
+    pub ranges: Vec<Steps> = []
+    /// The numbers that the steps of a node got, before some were taken out.
+    pub made: Vec<Steps> = []
+    /// Where a step that was taken out went.
+    pub moved: Vec<u32> = []
+    /// Variables and functions. Steps refer to them by index.
+    pub names: Vec<str> = []
+    pub index: Map<str, u32> = Map.new()
+}
+
+pub fn Graph.name(mut g: Graph, text: view str) -> u32 {
+    if g.index.lookup(text) is .Some(at) { return at }
+    let at = g.names.len().to_u32()
+    let owned = text.to_owned()
+    let key = text.to_owned()
+    g.names.push(owned)
+    g.index.insert(key, at)
+    at
+}
+
+/// What the shell or the user decides about the graph.
+@derive(Copy)
+pub struct Rules {
+    /// The last command of a pipeline runs in the current shell.
+    pub lastpipe: bool = false
+    /// Sourced files aren't followed.
+    pub skip_sourced: bool = false
+}
+
+/// What surrounds the part of the script that is being built.
+@derive(Copy)
+priv struct Around {
+    in_function: bool = false
+    /// Where `exit` and `return` go.
+    exit: u32 = NOWHERE
+    return_to: u32 = NOWHERE
+    rules: Rules = Rules {}
+}
+
+pub fn Graph.build(t: shell.Tree, rules: Rules) -> Graph {
+    let g = Graph {}
+    g.ranges = Vec.filled(t.nodes.len(), Steps { first: NOWHERE, last: NOWHERE })
+    g.made = Vec.filled(t.nodes.len(), Steps { first: 0, last: 0 })
+    let entry = g.step(.Entry)
+    // The exit at the end of the script, and what comes after any exit.
+    let implied = g.step(.Marker)
+    let end = g.step(.Structural)
+    let main = build(t, mut g, t.root, Around { exit: end, return_to: implied, rules })
+    g.link(entry, main.first, .Flow)
+    g.link(main.last, implied, .Flow)
+    g.link(implied, end, .Flow)
+    g.ranges[t.root.index] = Steps { first: entry, last: end }
+    g.made[t.root.index] = Steps { first: 0, last: g.steps.len().to_u32() }
+    g.shorten()
+    g
+}
+
+pub fn Graph.step(mut g: Graph, move step: Step) -> u32 {
+    g.steps.push(step)
+    g.steps.len().to_u32() - 1
+}
+
+pub fn Graph.link(mut g: Graph, from: u32, to: u32, kind: EdgeKind) { g.edges.push(Edge { from, to, kind }) }
+
+priv fn at(step: u32) -> Steps { Steps { first: step, last: step } }
+
+/// A step on its own.
+pub fn Graph.single(mut g: Graph, move step: Step) -> Steps { at(g.step(step)) }
+
+pub fn Graph.none(mut g: Graph) -> Steps { g.single(.Structural) }
+
+pub fn Graph.effect(mut g: Graph, move effect: Effect) -> Steps { g.single(.Effects([effect])) }
+
+/// Links two ranges, and gives the range from the start of the first to the end of
+/// the second.
+pub fn Graph.then(mut g: Graph, a: Steps, b: Steps) -> Steps {
+    g.link(a.last, b.first, .Flow)
+    Steps { first: a.first, last: b.last }
+}
+
+pub fn Graph.chain(mut g: Graph, ranges: [Steps]) -> Steps {
+    let all = ranges[0]
+    for i in 1..ranges.len() { all = g.then(all, ranges[i]) }
+    all
+}
+
+/// Collapses chains of structural steps, which `build` makes a lot of. A step before
+/// or after another kind of step stays, since a node of the tree may start or end there.
+pub fn Graph.shorten(mut g: Graph) {
+    let count = g.steps.len()
+    let incoming: Vec<u32> = Vec.filled(count, 0)
+    let outgoing: Vec<u32> = Vec.filled(count, 0)
+    for e in g.edges {
+        if e.kind is .Flow {
+            outgoing[e.from.to_u64()] += 1
+            incoming[e.to.to_u64()] += 1
+        }
+    }
+    let linear: Vec<bool> = Vec.with_capacity(count)
+    for i in 0..count { linear.push(g.steps[i] is .Structural && incoming[i] == 1 && outgoing[i] == 1) }
+    let moved: Vec<u32> = Vec.with_capacity(count)
+    for i in 0..count { moved.push(i.to_u32()) }
+    let kept: Vec<Edge> = Vec.with_capacity(g.edges.len())
+    for e in g.edges {
+        if e.kind is .Flow && linear[e.from.to_u64()] && linear[e.to.to_u64()] {
+            moved[e.from.to_u64()] = e.to
+        } else {
+            kept.push(e)
+        }
+    }
+    for i in 0..count {
+        let last = moved[i]
+        let hops: u64 = 0
+        while moved[last.to_u64()] != last && hops <= count {
+            last = moved[last.to_u64()]
+            hops += 1
+        }
+        // Everything on the way goes straight there from now on.
+        let k = i
+        while moved[k] != last && k.to_u32() != last {
+            let next = moved[k]
+            moved[k] = last
+            k = next.to_u64()
+        }
+    }
+    for edge in mut kept {
+        edge.from = moved[edge.from.to_u64()]
+        edge.to = moved[edge.to.to_u64()]
+    }
+    g.edges = kept
+    for i in 0..g.ranges.len() {
+        let r = g.ranges[i]
+        if r.first != NOWHERE {
+            g.ranges[i] = Steps { first: moved[r.first.to_u64()], last: moved[r.last.to_u64()] }
+        }
+    }
+    for i in 0..count {
+        let new: Option<Step> = match g.steps[i] {
+            .ExecuteSubshell { entry, exit } => {
+                .Some(.ExecuteSubshell { entry: moved[entry.to_u64()], exit: moved[exit.to_u64()] })
+            }
+            // A definition is always the only effect of its step.
+            .Effects(list) => if list.len() == 1 && list[0] is .DefineFunction { name, entry, exit } {
+                .Some(.Effects([
+                    .DefineFunction { name, entry: moved[entry.to_u64()], exit: moved[exit.to_u64()] },
+                ]))
+            } else {
+                .None
+            }
+            _ => .None
+        }
+        if move new is .Some(step) { g.steps[i] = step }
+    }
+    g.moved = moved
+}
+
+/// Builds a node of the tree and remembers its steps.
+priv fn build(t: shell.Tree, mut g: Graph, id: shell.NodeId, a: Around) -> Steps {
+    let first = g.steps.len().to_u32()
+    let range = steps_for(t, mut g, id, a)
+    g.made[id.index] = Steps { first, last: g.steps.len().to_u32() }
+    g.ranges[id.index] = range
+    range
+}
+
+priv fn sequence(t: shell.Tree, mut g: Graph, ids: [shell.NodeId], a: Around) -> Steps {
+    let all = g.none()
+    for id in ids {
+        let next = build(t, mut g, id, a)
+        all = g.then(all, next)
+    }
+    all
+}
+
+/// A graph of its own, and the step that runs it.
+pub fn Graph.begin_subshell(mut g: Graph, a: Around) -> (Steps, Around) {
+    let entry = g.step(.Entry)
+    let end = g.step(.Structural)
+    let inner = a
+    inner.exit = end
+    inner.return_to = end
+    (Steps { first: entry, last: end }, inner)
+}
+
+pub fn Graph.end_subshell(mut g: Graph, shell: Steps, body: Steps) -> Steps {
+    g.link(shell.first, body.first, .Flow)
+    g.link(body.last, shell.last, .Flow)
+    g.single(.ExecuteSubshell { entry: shell.first, exit: shell.last })
+}
+
+priv fn subshell_sequence(t: shell.Tree, mut g: Graph, ids: [shell.NodeId], a: Around) -> Steps {
+    let (shell, inner) = g.begin_subshell(a)
+    let body = sequence(t, mut g, ids, inner)
+    g.end_subshell(shell, body)
+}
+
+priv fn subshell_of(t: shell.Tree, mut g: Graph, id: shell.NodeId, a: Around) -> Steps {
+    let (shell, inner) = g.begin_subshell(a)
+    let body = build(t, mut g, id, inner)
+    g.end_subshell(shell, body)
+}
+
+priv fn exit_code(id: shell.NodeId) -> Step { .SetExitCode(id.index.to_u32()) }
+
+priv fn write(name: u32, move value: Value) -> Effect { .Write { scope: .None, name, value } }
+
+/// Whether an arithmetic operator is `++` or `--`.
+priv fn steps_by_one(op: str) -> bool { op.contains("++") || op.contains("--") }
+
+priv fn steps_for(t: shell.Tree, mut g: Graph, id: shell.NodeId, a: Around) -> Steps {
+    match t.kind(id) {
+        .Annotated { command, .. } => build(t, mut g, command, a)
+        .Script { commands, .. } => sequence(t, mut g, commands, a)
+        // Arithmetic
+        .ArithAssignment { op, target, value } => {
+            if t.kind(target) is .ArithVariable { name, indices } {
+                let name = g.name(name)
+                let value = build(t, mut g, value, a)
+                let subscript = sequence(t, mut g, indices, a)
+                let read = if op == "=" { g.none() } else { g.effect(.Read { name }) }
+                let write = g.effect(write(name, if indices.is_empty() { .Integer } else { .Array }))
+                return g.chain([value, subscript, read, write])
+            }
+            sequence(t, mut g, [target, value], a)
+        }
+        .ArithBinary { left, right, .. } => sequence(t, mut g, [left, right], a)
+        .ArithExpansion(parts) => sequence(t, mut g, parts, a)
+        .ArithSequence(items) => sequence(t, mut g, items, a)
+        .ArithGroup(inner) => build(t, mut g, inner, a)
+        .ArithTernary { condition, yes, no } => {
+            let condition = build(t, mut g, condition, a)
+            let yes = build(t, mut g, yes, a)
+            let no = build(t, mut g, no, a)
+            let end = g.none()
+            g.chain([condition, yes, end])
+            g.chain([condition, no, end])
+        }
+        .ArithVariable { name, indices } => {
+            let name = g.name(name)
+            let subscript = sequence(t, mut g, indices, a)
+            let read = g.effect(.Read { name })
+            g.then(subscript, read)
+        }
+        .ArithUnary { op, operand } => {
+            if steps_by_one(op) && t.kind(operand) is .ArithVariable { name, indices } {
+                let name = g.name(name)
+                let subscript = sequence(t, mut g, indices, a)
+                let read = g.effect(.Read { name })
+                let write = g.effect(write(name, if indices.is_empty() { .Integer } else { .Array }))
+                return g.chain([subscript, read, write])
+            }
+            build(t, mut g, operand, a)
+        }
+        // Conditions
+        .TestAnd { double, left, right, .. } | .TestOr { double, left, right, .. } => {
+            if !double { return sequence(t, mut g, [left, right], a) }
+            let left = build(t, mut g, left, a)
+            let right = build(t, mut g, right, a)
+            let end = g.none()
+            g.chain([left, right, end])
+            g.then(left, end)
+        }
+        .TestBinary { left, right, .. } => {
+            let left = build(t, mut g, left, a)
+            let right = build(t, mut g, right, a)
+            g.then(left, right)
+        }
+        .TestGroup { inner, .. } => build(t, mut g, inner, a)
+        .TestWord { word, .. } => build(t, mut g, word, a)
+        .TestUnary { operand, .. } => build(t, mut g, operand, a)
+        .Condition { inner, .. } => with_status(t, mut g, inner, id, a)
+        .ArithCommand(inner) => with_status(t, mut g, inner, id, a)
+        // Words
+        .Word(parts) => sequence(t, mut g, parts, a)
+        .DoubleQuoted(parts) => sequence(t, mut g, parts, a)
+        .DollarDoubleQuoted(parts) => sequence(t, mut g, parts, a)
+        .Extglob { alternatives, .. } => sequence(t, mut g, alternatives, a)
+        .BraceExpansion(items) => sequence(t, mut g, items, a)
+        .Array(items) => sequence(t, mut g, items, a)
+        .ArrayElement { indices, value } => {
+            let indices = sequence(t, mut g, indices, a)
+            let value = build(t, mut g, value, a)
+            g.then(indices, value)
+        }
+        .DollarArithmetic(inner) => build(t, mut g, inner, a)
+        .DollarBracket(inner) => build(t, mut g, inner, a)
+        .Parameter { content, .. } => parameter(t, mut g, content, a)
+        .CommandSubstitution(commands) => subshell_sequence(t, mut g, commands, a)
+        .Backticks(commands) => subshell_sequence(t, mut g, commands, a)
+        .BraceSubstitution { commands, .. } => sequence(t, mut g, commands, a)
+        .ProcessSubstitution { commands, .. } => {
+            let start = g.none()
+            let body = subshell_sequence(t, mut g, commands, a)
+            let end = g.none()
+            g.then(start, body)
+            g.link(body.last, end.first, .FalseFlow)
+            g.then(start, end)
+        }
+        // Commands
+        .Assignment { .. } => assignment(t, mut g, id, .None, a)
+        .AndIf { left, right } | .OrIf { left, right } => {
+            let left = build(t, mut g, left, a)
+            let right = build(t, mut g, right, a)
+            let end = g.none()
+            g.then(left, right)
+            g.then(right, end)
+            g.then(left, end)
+        }
+        .Background { command } | .KshCoprocess { command } => {
+            let start = g.none()
+            let fork = subshell_of(t, mut g, command, a)
+            // ShellCheck sets `$!` here.
+            let pid = g.single(.Marker)
+            let status = g.single(exit_code(id))
+            g.then(start, fork)
+            g.link(fork.last, pid.first, .FalseFlow)
+            g.chain([start, pid, status])
+        }
+        .Negated { command } => with_status(t, mut g, command, id, a)
+        .BatsTest { body, .. } => {
+            let status = g.name("status")
+            let output = g.name("output")
+            let first = g.effect(write(status, .Integer))
+            let second = g.effect(write(output, .Text))
+            let body = build(t, mut g, body, a)
+            g.chain([first, second, body])
+        }
+        .BraceGroup(commands) => sequence(t, mut g, commands, a)
+        .Case { word, items } => case_steps(t, mut g, word, items, a)
+        .Coprocess { name, body } => {
+            let named: Option<str> = if name is .Some(word) { t.literal(word) } else { .Some("COPROC") }
+            let start = g.none()
+            let parent = if named is .Some(n) {
+                let n = g.name(n)
+                g.effect(write(n, .Array))
+            } else {
+                g.none()
+            }
+            let child = subshell_of(t, mut g, body, a)
+            let end = g.single(exit_code(id))
+            g.then(start, parent)
+            g.then(start, child)
+            g.then(parent, end)
+            g.link(child.last, end.first, .FalseFlow)
+            Steps { first: start.first, last: end.last }
+        }
+        .CoprocessBody { command } => build(t, mut g, command, a)
+        .Redirection { fd, target } => {
+            let name = shell.before(fd, "}")
+            let inner = build(t, mut g, target, a)
+            if !fd.starts_with("{") { return inner }
+            let name = g.name(name[1..])
+            let use = g.effect(if t.is_closing_redirect(target) { .Read { name } } else { write(name, .Integer) })
+            g.then(inner, use)
+        }
+        .HereString { word } => build(t, mut g, word, a)
+        .HereDoc { parts, .. } => sequence(t, mut g, parts, a)
+        .DescriptorRedirect { sign, .. } => build(t, mut g, sign, a)
+        .FileRedirect { sign, file, .. } => {
+            let file = build(t, mut g, file, a)
+            let sign = build(t, mut g, sign, a)
+            g.then(file, sign)
+        }
+        .ArithFor { start, condition, step, body } => {
+            let start = build(t, mut g, start, a)
+            let condition = build(t, mut g, condition, a)
+            let body = sequence(t, mut g, body, a)
+            let step = build(t, mut g, step, a)
+            let end = g.none()
+            g.chain([start, condition, body, step])
+            g.then(condition, end)
+            g.then(step, condition)
+            Steps { first: start.first, last: end.last }
+        }
+        .For { name, words, body } => for_steps(t, mut g, name, words, body, a)
+        .Select { name, words, body } => for_steps(t, mut g, name, words, body, a)
+        .Function { name, body, .. } => {
+            let inner = a
+            inner.exit = NOWHERE
+            let entry = g.step(.Entry)
+            inner.return_to = g.step(.Structural)
+            inner.in_function = true
+            let body = build(t, mut g, body, inner)
+            g.link(body.last, inner.return_to, .Flow)
+            g.link(entry, body.first, .Flow)
+            let name = g.name(name)
+            let definition = g.effect(.DefineFunction { name, entry, exit: inner.return_to })
+            let status = g.single(exit_code(id))
+            g.then(definition, status)
+        }
+        .If { branches, otherwise } => {
+            let start = g.none()
+            let condition = start
+            let ends: Vec<Steps> = []
+            for branch in branches {
+                let next = sequence(t, mut g, branch.condition, a)
+                let body = sequence(t, mut g, branch.body, a)
+                g.then(condition, next)
+                g.then(next, body)
+                ends.push(body)
+                condition = next
+            }
+            let last = if otherwise.is_empty() { g.single(exit_code(id)) } else { sequence(t, mut g, otherwise, a) }
+            g.then(condition, last)
+            ends.push(last)
+            let end = g.none()
+            for e in ends { g.then(e, end) }
+            Steps { first: start.first, last: end.last }
+        }
+        .Include { script } => build(t, mut g, script, a)
+        .Pipeline { commands, .. } => pipeline(t, mut g, id, commands, a)
+        .Redirected { redirections, command } => {
+            let redirections = sequence(t, mut g, redirections, a)
+            let command = build(t, mut g, command, a)
+            g.then(redirections, command)
+        }
+        .SimpleCommand { assignments, words } => {
+            if words.is_empty() {
+                let assignments = sequence(t, mut g, assignments, a)
+                let status = g.single(exit_code(id))
+                return g.then(assignments, status)
+            }
+            command_steps(t, mut g, id, assignments, words, t.unquoted_literal(words[0]), a)
+        }
+        .SourceCommand { command, include } => {
+            let command = build(t, mut g, command, a)
+            if a.rules.skip_sourced { return command }
+            let end = g.none()
+            let body = build(t, mut g, include, a)
+            g.then(command, body)
+            g.then(body, end)
+            Steps { first: command.first, last: body.last }
+        }
+        .Subshell(commands) => {
+            let main = subshell_sequence(t, mut g, commands, a)
+            let status = g.single(exit_code(id))
+            g.then(main, status)
+        }
+        .While { condition, body } | .Until { condition, body } => {
+            let condition = sequence(t, mut g, condition, a)
+            let body = sequence(t, mut g, body, a)
+            let end = g.single(exit_code(id))
+            g.then(condition, body)
+            g.then(body, condition)
+            g.then(condition, end)
+        }
+        _ => g.none()
+    }
+}
+
+/// A node that ends by setting `$?` for `id`.
+priv fn with_status(t: shell.Tree, mut g: Graph, inner: shell.NodeId, id: shell.NodeId, a: Around) -> Steps {
+    let main = build(t, mut g, inner, a)
+    let status = g.single(exit_code(id))
+    g.then(main, status)
+}
+
+priv fn parameter(t: shell.Tree, mut g: Graph, content: shell.NodeId, a: Around) -> Steps {
+    let text = t.simplified(content)
+    let modifier = shell.braced_modifier(text)
+    let all = build(t, mut g, content, a)
+    let others = shell.index_references(text)
+    others.append_move(shell.offset_references(text))
+    for name in others {
+        let name = g.name(name)
+        let read = g.effect(.Read { name })
+        all = g.then(all, read)
+    }
+    let name = g.name(shell.braced_reference(text))
+    let read = g.effect(.Read { name })
+    all = g.then(all, read)
+    if modifier.starts_with("=") || modifier.starts_with(":=") {
+        let assigned = g.effect(write(name, .Text))
+        let result = g.none()
+        g.then(assigned, result)
+        all = g.then(all, result)
+    }
+    all
+}
+
+priv fn case_steps(t: shell.Tree, mut g: Graph, word: shell.NodeId, items: Vec<shell.CaseItem>, a: Around) -> Steps {
+    if items.is_empty() { return build(t, mut g, word, a) }
+    let start = g.none()
+    let end = g.none()
+    let subject = build(t, mut g, word, a)
+    // The ends of the condition and body before this item.
+    let condition: Option<Steps> = .None
+    let falls: Option<Steps> = .None
+    for item in items {
+        let body = sequence(t, mut g, item.body, a)
+        let first: Option<u32> = .None
+        let before: Option<Steps> = .None
+        for pattern in item.patterns {
+            let alternative = build(t, mut g, pattern, a)
+            g.then(alternative, body)
+            if before is .Some(b) { g.then(b, alternative) }
+            if first is .None { first = .Some(alternative.first) }
+            // Nothing gets past `*`.
+            before = if t.exact_pseudo_glob(pattern) is .Some(glob) && shell.glob_includes(glob, [.Many]) {
+                .None
+            } else {
+                .Some(alternative)
+            }
+        }
+        let unmatched = g.none()
+        if before is .Some(b) { g.then(b, unmatched) }
+        let entry = Steps { first: first ?? unmatched.first, last: unmatched.last }
+        let next_condition = g.none()
+        let next_body = g.none()
+        g.then(body, match item.end {
+            .Break => end
+            .FallThrough => next_body
+            .Continue => next_condition
+        })
+        g.then(entry, next_condition)
+        if condition is .Some(c) {
+            g.then(c, entry)
+        } else {
+            g.chain([start, subject, entry])
+        }
+        if falls is .Some(f) { g.then(f, body) }
+        condition = .Some(next_condition)
+        falls = .Some(next_body)
+    }
+    if condition is .Some(c) { g.then(c, end) }
+    if falls is .Some(f) { g.then(f, end) }
+    Steps { first: start.first, last: end.last }
+}
+
+priv fn for_steps(
+    t: shell.Tree,
+    mut g: Graph,
+    name: str,
+    words: Vec<shell.NodeId>,
+    body: Vec<shell.NodeId>,
+    a: Around,
+) -> Steps {
+    let entry = g.none()
+    let expansion = sequence(t, mut g, words, a)
+    let choice = g.none()
+    let variable = g.name(name)
+    let assignments: Vec<Steps> = []
+    if words.is_empty() || words.any({ w => t.will_split(w) }) {
+        assignments.push(g.effect(write(variable, .Text)))
+    } else {
+        for w in words {
+            let value = Value.Computed(value_parts(t, mut g, w))
+            assignments.push(g.effect(write(variable, value)))
+        }
+    }
+    let inside = sequence(t, mut g, body, a)
+    let exit = g.none()
+    g.chain([entry, expansion, choice])
+    for x in assignments { g.chain([choice, x, inside]) }
+    g.then(inside, exit)
+    g.then(expansion, exit)
+    g.then(inside, choice)
+    Steps { first: entry.first, last: exit.last }
+}
+
+priv fn pipeline(t: shell.Tree, mut g: Graph, id: shell.NodeId, commands: Vec<shell.NodeId>, a: Around) -> Steps {
+    if commands.len() == 1 { return build(t, mut g, commands[0], a) }
+    let start = g.none()
+    let leading: Vec<Steps> = []
+    let last: Option<Steps> = .None
+    for i in 0..commands.len() {
+        if a.rules.lastpipe && i + 1 == commands.len() {
+            last = .Some(build(t, mut g, commands[i], a))
+        } else {
+            leading.push(subshell_of(t, mut g, commands[i], a))
+        }
+    }
+    let end = g.single(exit_code(id))
+    for l in leading {
+        g.then(start, l)
+        g.link(l.last, end.first, .FalseFlow)
+    }
+    if last is .Some(l) { return g.chain([start, l, end]) }
+    g.then(start, end)
+}
+
+/// What a word is made of, as far as that's known.
+priv fn value_parts(t: shell.Tree, mut g: Graph, id: shell.NodeId) -> Vec<ValuePart> {
+    let out: Vec<ValuePart> = []
+    push_parts(t, mut g, id, mut out)
+    out
+}
+
+priv fn push_parts(t: shell.Tree, mut g: Graph, id: shell.NodeId, mut out: Vec<ValuePart>) {
+    match t.kind(id) {
+        .Word(parts) | .DoubleQuoted(parts) => for p in parts { push_parts(t, mut g, p, mut out) }
+        .SingleQuoted(text) | .Literal(text) => out.push(.Literal(text.clone()))
+        .DollarArithmetic(_) | .DollarBracket(_) => out.push(.Integer)
+        _ => {
+            if t.unmodified_parameter(id) is .Some(name) {
+                out.push(.Variable(g.name(name)))
+            } else if t.literal(id) is .Some(text) {
+                out.push(.Literal(text))
+            } else {
+                out.push(.Unknown)
+            }
+        }
+    }
+}
+
+priv fn assignment(t: shell.Tree, mut g: Graph, id: shell.NodeId, scope: Option<Scope>, a: Around) -> Steps {
+    let range = match t.kind(id) {
+        .Assignment { append, name, indices, value } => {
+            let name = g.name(name)
+            let expand = build(t, mut g, value, a)
+            let index = sequence(t, mut g, indices, a)
+            let read = if append { g.effect(.Read { name }) } else { g.none() }
+            let new: Value = if !indices.is_empty() || t.kind(value) is .Array(_) {
+                .Array
+            } else {
+                let parts: Vec<ValuePart> = if append { [.Variable(name)] } else { [] }
+                push_parts(t, mut g, value, mut parts)
+                .Computed(parts)
+            }
+            let write = g.effect(.Write { scope, name, value: new })
+            g.chain([expand, index, read, write])
+        }
+        _ => g.none()
+    }
+    g.ranges[id.index] = range
+    range
+}

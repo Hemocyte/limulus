@@ -1,0 +1,106 @@
+/// Checks whole scripts for the ported tests, with files that only exist here.
+namespace limulus
+
+/// Where a sourced file is, for scripts and requests like this. `.None` is for any.
+priv struct Lookup {
+    script: Option<str> = .None
+    external: Option<Option<bool>> = .None
+    paths: Option<Vec<str>> = .None
+    name: Option<str> = .None
+    path: str
+}
+
+priv struct Mock {
+    options: Options = Options {}
+    files: Vec<(str, str)> = []
+    /// The text of a `.shellcheckrc`.
+    config: Option<str> = .None
+    /// The first that applies counts. Without any, a file is where the script says.
+    lookups: Vec<Lookup> = []
+}
+
+priv fn Lookup.applies(l: Lookup, script: str, r: shell.Request) -> bool {
+    if l.script is .Some(want) && want != script { return false }
+    if l.external is .Some(want) && want != r.external { return false }
+    if l.paths is .Some(want) && want != r.paths { return false }
+    if l.name is .Some(want) && want != r.name { return false }
+    true
+}
+
+priv fn Mock.source(m: Mock, r: shell.Request) -> SourcedFile {
+    let path = r.name.clone()
+    if !m.lookups.is_empty() {
+        path = "nowhere"
+        for i in 0..m.lookups.len() {
+            let l: view Lookup = m.lookups[m.lookups.len() - 1 - i]
+            if l.applies(m.options.filename, r) { path = l.path.clone() }
+        }
+    }
+    for f in m.files { if f.0 == path { return SourcedFile { path, content: .Ok(f.1.clone()) } } }
+    SourcedFile { path, content: .Err("File not included in mock.") }
+}
+
+/// The codes of the findings, in order.
+priv fn codes_of(script: str, mock: Mock) -> Vec<u32> {
+    let asked = Asked {}
+    if !mock.options.ignore_config && mock.config is .Some(text) { asked.config = .Some((".shellcheckrc", text.clone())) }
+    while true {
+        match move check_with(script, mock.options, asked) {
+            .Needs(requests) => for r in requests { asked.add(r, mock.source(r)) }
+            .Findings(found) => {
+                let codes = [f.code for f in found]
+                codes.sort()
+                return codes
+            }
+        }
+    }
+    []
+}
+
+priv fn codes_with_editorconfig(config: str, name: str, script: str) -> Vec<u32> {
+    let mock = Mock { options: Options { excluded: [2148] }, config: .Some(editorconfig.directives(config, name) ?? "") }
+    codes_of(script, mock)
+}
+
+/// The findings of a script without files, parsed again with the reasons why they're missing.
+priv fn found_again(script: str, options: Options) -> Vec<Finding> {
+    let asked = Asked {}
+    while true {
+        match move check_with(script, options, asked) {
+            .Needs(requests) => {
+                for r in requests {
+                    asked.add(r, provide { ScriptFiles.Absent } { ScriptFiles.source(options.filename, r) })
+                }
+            }
+            .Findings(found) => return found
+        }
+    }
+    []
+}
+
+test "filling in why files are missing gives the same as parsing again" {
+    let options = Options { filename: "test.sh" }
+    let scripts = [
+        ". lib.sh\n",
+        ". a.sh\n. b.sh\n. a.sh\n",
+        "# shellcheck source-path=x\n. a.sh\n. a.sh\n",
+        "# shellcheck disable=SC1091\n. a.sh\n. b.sh\n",
+        "#!/bin/sh\n# shellcheck disable=SC1091\n\n. a.sh\n",
+        "#!/bin/sh\n# shellcheck disable=all\n\n. a.sh\n",
+        "#!/bin/sh\n# shellcheck disable=SC0-SC1000\n\n. a.sh\n",
+        "#!/bin/sh\n# shellcheck disable=SC0-SC1091\n\n. a.sh\n",
+        "#!/bin/sh\n# shellcheck disable=SC1091-SC1092\n\n. a.sh\n",
+        "# shellcheck external-sources=false\n. a.sh\n",
+        "x=$$(. a.sh)\ny=`. b.sh`\n",
+        "echo $$((. a.sh); echo)\n",
+        ". a.sh\nif true\n",
+        "trap '. a.sh' EXIT\n. /dev/null\n. \"$$x\"\n",
+    ]
+    for script in scripts {
+        let found = provide { ScriptFiles.Absent } { check(script, options) }
+        std.test.assert_msg(found == found_again(script, options), "in $script")
+    }
+    let found = provide { ScriptFiles.Absent } { check(scripts[0], options) }
+    let expected = "Not following: lib.sh was not specified as input (see shellcheck -x)."
+    std.test.assert_msg(found.any { f => f.code == 1091 && f.message == expected }, expected)
+}

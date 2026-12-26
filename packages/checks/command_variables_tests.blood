@@ -1,0 +1,180 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkSetAssignment1" { check_finds("checkSetAssignment", "set foo 42") }
+
+test "prop_checkSetAssignment2" { check_finds("checkSetAssignment", "set foo = 42") }
+
+test "prop_checkSetAssignment3" { check_finds("checkSetAssignment", "set foo=42") }
+
+test "prop_checkSetAssignment4" { check_finds_nothing("checkSetAssignment", "set -- if=/dev/null") }
+
+test "prop_checkSetAssignment5" { check_finds_nothing("checkSetAssignment", "set 'a=5'") }
+
+test "prop_checkSetAssignment6" { check_finds_nothing("checkSetAssignment", "set") }
+
+test "prop_checkExportedExpansions1" { check_finds("checkExportedExpansions", "export $$foo") }
+
+test "prop_checkExportedExpansions2" { check_finds("checkExportedExpansions", "export \"$$foo\"") }
+
+test "prop_checkExportedExpansions3" { check_finds_nothing("checkExportedExpansions", "export foo") }
+
+test "prop_checkExportedExpansions4" { check_finds_nothing("checkExportedExpansions", "export $${foo?}") }
+
+test "prop_checkReadExpansions1" { check_finds("checkReadExpansions", "read $$var") }
+
+test "prop_checkReadExpansions2" { check_finds("checkReadExpansions", "read -r $$var") }
+
+test "prop_checkReadExpansions3" { check_finds_nothing("checkReadExpansions", "read -p $$var") }
+
+test "prop_checkReadExpansions4" { check_finds_nothing("checkReadExpansions", "read -rd $$delim name") }
+
+test "prop_checkReadExpansions5" { check_finds("checkReadExpansions", "read \"$$var\"") }
+
+test "prop_checkReadExpansions6" { check_finds("checkReadExpansions", "read -a $$var") }
+
+test "prop_checkReadExpansions7" { check_finds_nothing("checkReadExpansions", "read $$1") }
+
+test "prop_checkReadExpansions8" { check_finds_nothing("checkReadExpansions", "read $${var?}") }
+
+test "prop_checkReadExpansions9" { check_finds("checkReadExpansions", "read arr[val]") }
+
+test "prop_checkAliasesUsesArgs1" { check_finds("checkAliasesUsesArgs", "alias a='cp $$1 /a'") }
+
+test "prop_checkAliasesUsesArgs2" { check_finds_nothing("checkAliasesUsesArgs", "alias $$1='foo'") }
+
+test "prop_checkAliasesUsesArgs3" { check_finds("checkAliasesUsesArgs", "alias a=\"echo \\$${@}\"") }
+
+test "prop_checkAliasesExpandEarly1" { check_finds("checkAliasesExpandEarly", "alias foo=\"echo $$PWD\"") }
+
+test "prop_checkAliasesExpandEarly2" { check_finds_nothing("checkAliasesExpandEarly", "alias -p") }
+
+test "prop_checkAliasesExpandEarly3" { check_finds_nothing("checkAliasesExpandEarly", "alias foo='echo {1..10}'") }
+
+test "prop_checkUnsetGlobs1" { check_finds("checkUnsetGlobs", "unset foo[1]") }
+
+test "prop_checkUnsetGlobs2" { check_finds_nothing("checkUnsetGlobs", "unset foo") }
+
+test "prop_checkUnsetGlobs3" { check_finds("checkUnsetGlobs", "unset foo[$$i]") }
+
+test "prop_checkUnsetGlobs4" { check_finds("checkUnsetGlobs", "unset foo[x$${i}y]") }
+
+test "prop_checkUnsetGlobs5" { check_finds_nothing("checkUnsetGlobs", "unset foo][") }
+
+test "prop_checkLocalScope1" { check_finds("checkLocalScope", "local foo=3") }
+
+test "prop_checkLocalScope2" { check_finds_nothing("checkLocalScope", "f() { local foo=3; }") }
+
+test "prop_checkMultipleDeclaring1" { check_finds("checkMultipleDeclaring local", "q() { local readonly var=1; }") }
+
+test "prop_checkMultipleDeclaring2" { check_finds_nothing("checkMultipleDeclaring local", "q() { local var=1; }") }
+
+test "prop_checkMultipleDeclaring3" { check_finds("checkMultipleDeclaring readonly", "readonly local foo=5") }
+
+test "prop_checkMultipleDeclaring4" { check_finds("checkMultipleDeclaring export", "export readonly foo=5") }
+
+test "prop_checkMultipleDeclaring5" { check_finds_nothing("checkMultipleDeclaring local", "f() { local -r foo=5; }") }
+
+test "prop_checkMultipleDeclaring6" { check_finds_nothing("checkMultipleDeclaring declare", "declare -rx foo=5") }
+
+test "prop_checkMultipleDeclaring7" { check_finds_nothing("checkMultipleDeclaring readonly", "readonly 'local' foo=5") }
+
+test "prop_checkWhileGetoptsCase1" {
+    check_finds("checkWhileGetoptsCase", "while getopts 'a:b' x; do case $$x in a) foo;; esac; done")
+}
+
+test "prop_checkWhileGetoptsCase2" {
+    check_finds("checkWhileGetoptsCase", "while getopts 'a:' x; do case $$x in a) foo;; b) bar;; esac; done")
+}
+
+test "prop_checkWhileGetoptsCase3" {
+    check_finds_nothing("checkWhileGetoptsCase", "while getopts 'a:b' x; do case $$x in a) foo;; b) bar;; *) :;esac; done")
+}
+
+test "prop_checkWhileGetoptsCase4" {
+    check_finds_nothing("checkWhileGetoptsCase", "while getopts 'a:123' x; do case $$x in a) foo;; [0-9]) bar;; esac; done")
+}
+
+test "prop_checkWhileGetoptsCase5" {
+    check_finds_nothing("checkWhileGetoptsCase", "while getopts 'a:' x; do case $$x in a) foo;; \\?) bar;; *) baz;; esac; done")
+}
+
+test "prop_checkWhileGetoptsCase6" {
+    check_finds_nothing("checkWhileGetoptsCase", "while getopts 'a:b' x; do case $$y in a) foo;; esac; done")
+}
+
+test "prop_checkWhileGetoptsCase7" {
+    check_finds_nothing("checkWhileGetoptsCase", "while getopts 'a:b' x; do case x$$x in xa) foo;; xb) foo;; esac; done")
+}
+
+test "prop_checkWhileGetoptsCase8" {
+    check_finds_nothing("checkWhileGetoptsCase", "while getopts 'a:b' x; do x=a; case $$x in a) foo;; esac; done")
+}
+
+test "prop_checkLetUsage1" { check_finds("checkLetUsage", "let a=1") }
+
+test "prop_checkLetUsage2" { check_finds_nothing("checkLetUsage", "(( a=1 ))") }
+
+test "prop_checkArgComparison1" { check_finds("checkArgComparison declare", "declare a = b") }
+
+test "prop_checkArgComparison2" { check_finds("checkArgComparison declare", "declare a =b") }
+
+test "prop_checkArgComparison3" { check_finds_nothing("checkArgComparison declare", "declare a=b") }
+
+test "prop_checkArgComparison4" { check_finds("checkArgComparison export", "export a +=b") }
+
+test "prop_checkArgComparison7" { check_finds_nothing("checkArgComparison declare", "declare -a +i foo") }
+
+test "prop_checkArgComparison8" { check_finds("checkArgComparison let", "let x = 0") }
+
+test "prop_checkArgComparison9" { check_finds("checkArgComparison alias", "alias x =0") }
+
+test "prop_checkMaskedReturns1" { check_finds("checkMaskedReturns local", "f() { local a=$$(false); }") }
+
+test "prop_checkMaskedReturns2" { check_finds("checkMaskedReturns declare", "declare a=$$(false)") }
+
+test "prop_checkMaskedReturns3" { check_finds("checkMaskedReturns declare", "declare a=\"`false`\"") }
+
+test "prop_checkMaskedReturns4" { check_finds("checkMaskedReturns readonly", "readonly a=$$(false)") }
+
+test "prop_checkMaskedReturns5" { check_finds("checkMaskedReturns readonly", "readonly a=\"`false`\"") }
+
+test "prop_checkMaskedReturns6" { check_finds_nothing("checkMaskedReturns declare", "declare a; a=$$(false)") }
+
+test "prop_checkMaskedReturns7" { check_finds_nothing("checkMaskedReturns local", "f() { local -r a=$$(false); }") }
+
+test "prop_checkMaskedReturns8" { check_finds_nothing("checkMaskedReturns readonly", "a=$$(false); readonly a") }
+
+test "prop_checkMaskedReturns9" {
+    check_finds("checkMaskedReturns typeset", "#!/bin/ksh\n f() { typeset -r x=$$(false); }")
+}
+
+test "prop_checkMaskedReturns10" {
+    check_finds_nothing("checkMaskedReturns typeset", "#!/bin/ksh\n function f { typeset -r x=$$(false); }")
+}
+
+test "prop_checkMaskedReturns11" {
+    check_finds_nothing("checkMaskedReturns typeset", "#!/bin/bash\n f() { typeset -r x=$$(false); }")
+}
+
+test "prop_checkMaskedReturns12" { check_finds("checkMaskedReturns typeset", "typeset -r x=$$(false);") }
+
+test "prop_checkMaskedReturns13" { check_finds("checkMaskedReturns typeset", "f() { typeset -g x=$$(false); }") }
+
+test "prop_checkMaskedReturns14" { check_finds("checkMaskedReturns declare", "declare x=$${ false; }") }
+
+test "prop_checkMaskedReturns15" { check_finds("checkMaskedReturns declare", "f() { declare x=$$(false); }") }
+
+test "prop_checkBackreferencingDeclaration1" { check_finds("checkBackreferencingDeclaration declare", "declare x=1 y=foo$$x") }
+
+test "prop_checkBackreferencingDeclaration2" { check_finds("checkBackreferencingDeclaration readonly", "readonly x=1 y=$$((1+x))") }
+
+test "prop_checkBackreferencingDeclaration3" { check_finds("checkBackreferencingDeclaration local", "local x=1 y=$$(echo $$x)") }
+
+test "prop_checkBackreferencingDeclaration4" { check_finds("checkBackreferencingDeclaration local", "local x=1 y[$$x]=z") }
+
+test "prop_checkBackreferencingDeclaration5" { check_finds("checkBackreferencingDeclaration declare", "declare x=var $$x=1") }
+
+test "prop_checkBackreferencingDeclaration6" { check_finds("checkBackreferencingDeclaration declare", "declare x=var $$x=1") }
+
+test "prop_checkBackreferencingDeclaration7" { check_finds("checkBackreferencingDeclaration declare", "declare x=var $$k=$$x") }

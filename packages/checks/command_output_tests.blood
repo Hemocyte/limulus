@@ -1,0 +1,118 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkUnusedEchoEscapes1" { check_finds("checkUnusedEchoEscapes", "echo 'foo\\nbar\\n'") }
+
+test "prop_checkUnusedEchoEscapes2" { check_finds_nothing("checkUnusedEchoEscapes", "echo -e 'foi\\nbar'") }
+
+test "prop_checkUnusedEchoEscapes3" { check_finds("checkUnusedEchoEscapes", "echo \"n:\\t42\"") }
+
+test "prop_checkUnusedEchoEscapes4" { check_finds_nothing("checkUnusedEchoEscapes", "echo lol") }
+
+test "prop_checkUnusedEchoEscapes5" { check_finds_nothing("checkUnusedEchoEscapes", "echo -n -e '\n'") }
+
+test "prop_checkUnusedEchoEscapes6" { check_finds("checkUnusedEchoEscapes", "echo '\\506'") }
+
+test "prop_checkUnusedEchoEscapes7" { check_finds("checkUnusedEchoEscapes", "echo '\\5a'") }
+
+test "prop_checkUnusedEchoEscapes8" { check_finds_nothing("checkUnusedEchoEscapes", "echo '\\8a'") }
+
+test "prop_checkUnusedEchoEscapes9" { check_finds_nothing("checkUnusedEchoEscapes", "echo '\\d5a'") }
+
+test "prop_checkUnusedEchoEscapes10" { check_finds("checkUnusedEchoEscapes", "echo '\\x4a'") }
+
+test "prop_checkUnusedEchoEscapes11" { check_finds("checkUnusedEchoEscapes", "echo '\\xat'") }
+
+test "prop_checkUnusedEchoEscapes12" { check_finds_nothing("checkUnusedEchoEscapes", "echo '\\xth'") }
+
+test "prop_checkPrintfVar1" { check_finds("checkPrintfVar", "printf \"Lol: $$s\"") }
+
+test "prop_checkPrintfVar2" { check_finds_nothing("checkPrintfVar", "printf 'Lol: $$s'") }
+
+test "prop_checkPrintfVar3" { check_finds("checkPrintfVar", "printf -v cow $$(cmd)") }
+
+test "prop_checkPrintfVar4" { check_finds_nothing("checkPrintfVar", "printf \"%$${count}s\" var") }
+
+test "prop_checkPrintfVar5" { check_finds("checkPrintfVar", "printf '%s %s %s' foo bar") }
+
+test "prop_checkPrintfVar6" { check_finds("checkPrintfVar", "printf foo bar baz") }
+
+test "prop_checkPrintfVar7" { check_finds("checkPrintfVar", "printf -- foo bar baz") }
+
+test "prop_checkPrintfVar8" { check_finds_nothing("checkPrintfVar", "printf '%s %s %s' \"$${var[@]}\"") }
+
+test "prop_checkPrintfVar9" { check_finds_nothing("checkPrintfVar", "printf '%s %s %s\\n' *.png") }
+
+test "prop_checkPrintfVar10" { check_finds_nothing("checkPrintfVar", "printf '%s %s %s' foo bar baz") }
+
+test "prop_checkPrintfVar11" { check_finds_nothing("checkPrintfVar", "printf '%(%s%s)T' -1") }
+
+test "prop_checkPrintfVar12" { check_finds("checkPrintfVar", "printf '%s %s\\n' 1 2 3") }
+
+test "prop_checkPrintfVar13" { check_finds_nothing("checkPrintfVar", "printf '%s %s\\n' 1 2 3 4") }
+
+test "prop_checkPrintfVar14" { check_finds("checkPrintfVar", "printf '%*s\\n' 1") }
+
+test "prop_checkPrintfVar15" { check_finds_nothing("checkPrintfVar", "printf '%*s\\n' 1 2") }
+
+test "prop_checkPrintfVar16" { check_finds_nothing("checkPrintfVar", "printf $$'string'") }
+
+test "prop_checkPrintfVar17" { check_finds("checkPrintfVar", "printf '%-*s\\n' 1") }
+
+test "prop_checkPrintfVar18" { check_finds_nothing("checkPrintfVar", "printf '%-*s\\n' 1 2") }
+
+test "prop_checkPrintfVar19" { check_finds_nothing("checkPrintfVar", "printf '%(%s)T'") }
+
+test "prop_checkPrintfVar20" { check_finds_nothing("checkPrintfVar", "printf '%d %(%s)T' 42") }
+
+test "prop_checkPrintfVar21" { check_finds("checkPrintfVar", "printf '%d %(%s)T'") }
+
+test "prop_checkPrintfVar22" { check_finds("checkPrintfVar", "printf '%s\n%s' foo") }
+
+test "prop_checkPrintfVar23" { check_finds_nothing("checkPrintfVar", "printf -vTODAY '%(%Y)T'") }
+
+test "prop_checkGetPrintfFormats1" { assert formats_in("%s") == "s" }
+
+test "prop_checkGetPrintfFormats2" { assert formats_in("%0*s") == "*s" }
+
+test "prop_checkGetPrintfFormats3" { assert formats_in("%(%s)T") == "T" }
+
+test "prop_checkGetPrintfFormats4" { assert formats_in("%d%%%(%s)T") == "dT" }
+
+test "prop_checkGetPrintfFormats5" {
+    assert formats_in("%bPassed: %d, %bFailed: %d%b, Skipped: %d, %bErrored: %d%b\\n") == "bdbdbdbdb"
+}
+
+test "prop_checkGetPrintfFormats6" { assert formats_in("%s%s") == "ss" }
+
+test "prop_checkGetPrintfFormats7" { assert formats_in("%s\n%s") == "ss" }
+
+test "prop_checkGetPrintfFormats8" { assert formats_in("%ld") == "d" }
+
+test "prop_checkGetPrintfFormats9" { assert formats_in("%lld") == "d" }
+
+test "prop_checkGetPrintfFormats10" { assert formats_in("%Q") == "Q" }
+
+test "prop_checkUuoeCmd1" { check_finds("checkUuoeCmd", "echo $$(date)") }
+
+test "prop_checkUuoeCmd2" { check_finds("checkUuoeCmd", "echo `date`") }
+
+test "prop_checkUuoeCmd3" { check_finds("checkUuoeCmd", "echo \"$$(date)\"") }
+
+test "prop_checkUuoeCmd4" { check_finds("checkUuoeCmd", "echo \"`date`\"") }
+
+test "prop_checkUuoeCmd5" { check_finds_nothing("checkUuoeCmd", "echo \"The time is $$(date)\"") }
+
+test "prop_checkUuoeCmd6" { check_finds_nothing("checkUuoeCmd", "echo \"$$(<file)\"") }
+
+test "prop_checkUnquotedEchoSpaces1" { check_finds("checkUnquotedEchoSpaces", "echo foo         bar") }
+
+test "prop_checkUnquotedEchoSpaces2" { check_finds_nothing("checkUnquotedEchoSpaces", "echo       foo") }
+
+test "prop_checkUnquotedEchoSpaces3" { check_finds_nothing("checkUnquotedEchoSpaces", "echo foo  bar") }
+
+test "prop_checkUnquotedEchoSpaces4" { check_finds_nothing("checkUnquotedEchoSpaces", "echo 'foo          bar'") }
+
+test "prop_checkUnquotedEchoSpaces5" { check_finds_nothing("checkUnquotedEchoSpaces", "echo a > myfile.txt b") }
+
+test "prop_checkUnquotedEchoSpaces6" { check_finds_nothing("checkUnquotedEchoSpaces", "        echo foo\\\n        bar") }

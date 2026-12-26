@@ -1,0 +1,452 @@
+/// Every check by the name ShellCheck gives it.
+namespace checks
+
+pub enum Run {
+    /// Runs once for a script.
+    Whole { run: fn(analysis.Script, mut analysis.Notes) -> () }
+    /// Runs for nodes of these kinds, in scripts for these shells. It must do nothing
+    /// for other kinds, which the tests look at.
+    Each { kinds: Bits, dialects: Bits, run: fn(analysis.Script, shell.NodeId, mut analysis.Notes) -> () }
+    /// Runs for commands with one of these names, which have a space between them, also
+    /// with a path in front unless `exact`.
+    Command { names: str, exact: bool, run: fn(analysis.Script, Called, mut analysis.Notes) -> () }
+}
+
+/// For nodes of these kinds, in any script.
+priv fn each(kinds: [shell.KindName], run: fn(analysis.Script, shell.NodeId, mut analysis.Notes) -> ()) -> Run {
+    only([.Sh, .Bash, .Dash, .Ksh, .BusyboxSh], kinds, run)
+}
+
+/// For nodes of these kinds, in scripts for these shells.
+priv fn only(
+    dialects: [shell.Shell],
+    kinds: [shell.KindName],
+    run: fn(analysis.Script, shell.NodeId, mut analysis.Notes) -> (),
+) -> Run {
+    .Each { kinds: Bits.of(kinds), dialects: Bits.of(dialects), run }
+}
+
+/// For commands with one of these names, also with a path in front unless `exact`.
+priv fn on(move names: str, exact: bool, run: fn(analysis.Script, Called, mut analysis.Notes) -> ()) -> Run {
+    .Command { names, exact, run }
+}
+
+/// The nodes that `Tree.command_sequences` finds commands in.
+priv const COMMAND_LISTS: [shell.KindName; 12] = [
+    .CommandSubstitution, .BraceSubstitution, .Backticks, .Subshell, .BraceGroup, .If, .While, .Until, .For,
+    .ArithFor, .Annotated, .Script,
+]
+
+/// What only some shells have, or have in another way.
+priv const NOT_IN_SH: [shell.KindName; 29] = [
+    .ArithBinary, .ArithVariable, .ArithExpansion, .ArithUnary, .TestBinary, .TestUnary, .DollarDoubleQuoted,
+    .Glob, .Extglob, .BraceExpansion, .Parameter, .CommandSubstitution, .Backticks, .ProcessSubstitution,
+    .DollarBracket, .Array, .Assignment, .SimpleCommand, .Redirection, .FileRedirect, .HereString, .Pipe,
+    .Condition, .ArithCommand, .ArithFor, .Select, .Function, .Coprocess, .SourceCommand,
+]
+
+pub struct Check {
+    pub name: str
+    pub run: Run
+}
+
+/// The checks that always run.
+pub fn checks() -> Vec<Check> {
+    [
+        Check { name: "subshellAssignmentCheck", run: .Whole(subshell_assignment_check) },
+        Check { name: "checkQuotesInLiterals", run: .Whole(check_quotes_in_literals) },
+        Check { name: "checkShebangParameters", run: .Whole(check_shebang_parameters) },
+        Check { name: "checkFunctionsUsedExternally", run: .Whole(check_functions_used_externally) },
+        Check { name: "checkUnusedAssignments", run: .Whole(check_unused_assignments) },
+        Check { name: "checkUnpassedInFunctions", run: .Whole(check_unpassed_in_functions) },
+        Check { name: "checkArrayWithoutIndex", run: .Whole(check_array_without_index) },
+        Check { name: "checkShebang", run: .Whole(check_shebang) },
+        Check { name: "checkUnassignedReferences", run: .Whole(check_unassigned_references) },
+        Check { name: "checkUncheckedCdPushdPopd", run: .Whole(check_unchecked_cd_pushd_popd) },
+        Check { name: "checkArrayAssignmentIndices", run: .Whole(check_array_assignment_indices) },
+        Check { name: "checkUseBeforeDefinition", run: .Whole(check_use_before_definition) },
+        Check { name: "checkAliasUsedInSameParsingUnit", run: .Whole(check_alias_used_in_same_parsing_unit) },
+        Check { name: "checkArrayValueUsedAsIndex", run: .Whole(check_array_value_used_as_index) },
+        Check { name: "checkPipePitfalls", run: each([.Pipeline], check_pipe_pitfalls) },
+        Check { name: "checkForInQuoted", run: each([.For], check_for_in_quoted) },
+        Check { name: "checkForInLs", run: each([.For], check_for_in_ls) },
+        Check { name: "checkShorthandIf", run: each([.OrIf], check_shorthand_if) },
+        Check { name: "checkDollarStar", run: each([.Word], check_dollar_star) },
+        Check { name: "checkUnquotedDollarAt", run: each([.Word], check_unquoted_dollar_at) },
+        Check { name: "checkStderrRedirect", run: each([.Redirected], check_stderr_redirect) },
+        Check { name: "checkUnquotedN", run: each([.TestUnary], check_unquoted_n) },
+        Check { name: "checkNumberComparisons", run: each([.TestBinary], check_number_comparisons) },
+        Check { name: "checkSingleBracketOperators", run: each([.TestBinary], check_single_bracket_operators) },
+        Check { name: "checkDoubleBracketOperators", run: each([.TestBinary], check_double_bracket_operators) },
+        Check { name: "checkLiteralBreakingTest", run: each([.TestWord, .TestUnary], check_literal_breaking_test) },
+        Check { name: "checkConstantNullary", run: each([.TestWord], check_constant_nullary) },
+        Check { name: "checkDivBeforeMult", run: each([.ArithBinary], check_div_before_mult) },
+        Check { name: "checkArithmeticDeref", run: each([.ArithExpansion], check_arithmetic_deref) },
+        Check { name: "checkArithmeticBadOctal", run: each([.ArithExpansion], check_arithmetic_bad_octal) },
+        Check { name: "checkComparisonAgainstGlob", run: each([.TestBinary], check_comparison_against_glob) },
+        Check { name: "checkCaseAgainstGlob", run: each([.Case], check_case_against_glob) },
+        Check { name: "checkCommarrays", run: each([.Array], check_commarrays) },
+        Check { name: "checkOrNeq", run: each([.TestOr, .ArithBinary, .OrIf], check_or_neq) },
+        Check { name: "checkAndEq", run: each([.TestAnd, .ArithBinary, .AndIf], check_and_eq) },
+        Check { name: "checkEchoWc", run: each([.Pipeline], check_echo_wc) },
+        Check { name: "checkConstantIfs", run: each([.TestBinary], check_constant_ifs) },
+        Check { name: "checkPipedAssignment", run: each([.Pipeline], check_piped_assignment) },
+        Check { name: "checkAssignAteCommand", run: each([.SimpleCommand], check_assign_ate_command) },
+        Check { name: "checkUuoeVar", run: each([.Backticks, .CommandSubstitution], check_uuoe_var) },
+        Check { name: "checkQuotedCondRegex", run: each([.TestBinary], check_quoted_cond_regex) },
+        Check { name: "checkForInCat", run: each([.For], check_for_in_cat) },
+        Check { name: "checkFindExec", run: each([.SimpleCommand], check_find_exec) },
+        Check { name: "checkValidCondOps", run: each([.TestBinary, .TestUnary], check_valid_cond_ops) },
+        Check { name: "checkGlobbedRegex", run: each([.TestBinary], check_globbed_regex) },
+        Check { name: "checkTestRedirects", run: each([.Redirected], check_test_redirects) },
+        Check { name: "checkBadParameterSubstitution", run: each([.Parameter], check_bad_parameter_substitution) },
+        Check { name: "checkPS1Assignments", run: each([.Assignment], check_ps1_assignments) },
+        Check { name: "checkBackticks", run: each([.Backticks], check_backticks) },
+        Check { name: "checkInexplicablyUnquoted", run: each([.Word], check_inexplicably_unquoted) },
+        Check { name: "checkTildeInQuotes", run: each([.Word], check_tilde_in_quotes) },
+        Check { name: "checkLonelyDotDash", run: each([.Redirected], check_lonely_dot_dash) },
+        Check {
+            name: "checkSpuriousExec",
+            run: each([.Script, .BraceGroup, .If, .While, .Until, .For, .ArithFor], check_spurious_exec),
+        },
+        Check { name: "checkSpuriousExpansion", run: each([.SimpleCommand], check_spurious_expansion) },
+        Check { name: "checkDollarBrackets", run: each([.DollarBracket], check_dollar_brackets) },
+        Check { name: "checkSshHereDoc", run: each([.Redirected], check_ssh_here_doc) },
+        Check { name: "checkGlobsAsOptions", run: each([.SimpleCommand], check_globs_as_options) },
+        Check { name: "checkWhileReadPitfalls", run: each([.While], check_while_read_pitfalls) },
+        Check { name: "checkArithmeticOpCommand", run: each([.SimpleCommand], check_arithmetic_op_command) },
+        Check { name: "checkCharRangeGlob", run: each([.Glob], check_char_range_glob) },
+        Check {
+            name: "checkUnquotedExpansions",
+            run: each([.CommandSubstitution, .BraceSubstitution, .Backticks], check_unquoted_expansions),
+        },
+        Check { name: "checkSingleQuotedVariables", run: each([.SingleQuoted], check_single_quoted_variables) },
+        Check { name: "checkRedirectToSame", run: each([.Pipeline], check_redirect_to_same) },
+        Check { name: "checkPrefixAssignmentReference", run: each([.Parameter], check_prefix_assignment_reference) },
+        Check {
+            name: "checkLoopKeywordScope",
+            run: each([.SimpleCommand, .Redirected, .Annotated], check_loop_keyword_scope),
+        },
+        Check { name: "checkCdAndBack", run: each(COMMAND_LISTS, check_cd_and_back) },
+        Check {
+            name: "checkWrongArithmeticAssignment",
+            run: each([.SimpleCommand], check_wrong_arithmetic_assignment),
+        },
+        Check { name: "checkConditionalAndOrs", run: each([.TestAnd, .TestOr], check_conditional_and_ors) },
+        Check { name: "checkFunctionDeclarations", run: each([.Function], check_function_declarations) },
+        Check { name: "checkOverridingPath", run: each([.SimpleCommand], check_overriding_path) },
+        Check { name: "checkArrayAsString", run: each([.Assignment], check_array_as_string) },
+        Check { name: "checkUnsupported", run: each([.Case, .BraceSubstitution], check_unsupported) },
+        Check { name: "checkMultipleAppends", run: each(COMMAND_LISTS, check_multiple_appends) },
+        Check { name: "checkSuspiciousIFS", run: each([.Assignment], check_suspicious_ifs) },
+        Check { name: "checkShouldUseGrepQ", run: each([.TestWord, .TestUnary], check_should_use_grep_q) },
+        Check {
+            name: "checkTestArgumentSplitting",
+            run: each([.TestBinary, .TestUnary, .TestWord], check_test_argument_splitting),
+        },
+        Check { name: "checkConcatenatedDollarAt", run: each([.Word], check_concatenated_dollar_at) },
+        Check { name: "checkTildeInPath", run: each([.Assignment], check_tilde_in_path) },
+        Check { name: "checkReadWithoutR", run: each([.SimpleCommand], check_read_without_r) },
+        Check { name: "checkCpLegacyR", run: each([.SimpleCommand], check_cp_legacy_r) },
+        Check { name: "checkLoopVariableReassignment", run: each([.For, .ArithFor], check_loop_variable_reassignment) },
+        Check { name: "checkTrailingBracket", run: each([.SimpleCommand], check_trailing_bracket) },
+        Check {
+            name: "checkReturnAgainstZero",
+            run: each([.ArithSequence, .ArithBinary, .ArithUnary, .TestBinary], check_return_against_zero),
+        },
+        Check { name: "checkRedirectedNowhere", run: each([.Pipeline], check_redirected_nowhere) },
+        Check { name: "checkUnmatchableCases", run: each([.Case], check_unmatchable_cases) },
+        Check { name: "checkSubshellAsTest", run: each([.Subshell], check_subshell_as_test) },
+        Check { name: "checkSplittingInArrays", run: each([.Array], check_splitting_in_arrays) },
+        Check { name: "checkRedirectionToNumber", run: each([.FileRedirect], check_redirection_to_number) },
+        Check { name: "checkGlobAsCommand", run: each([.SimpleCommand], check_glob_as_command) },
+        Check { name: "checkFlagAsCommand", run: each([.SimpleCommand], check_flag_as_command) },
+        Check { name: "checkEmptyCondition", run: each([.TestEmpty], check_empty_condition) },
+        Check { name: "checkPipeToNowhere", run: each([.Pipeline, .Redirected], check_pipe_to_nowhere) },
+        Check { name: "checkForLoopGlobVariables", run: each([.For], check_for_loop_glob_variables) },
+        Check { name: "checkSubshelledTests", run: each([.Subshell], check_subshelled_tests) },
+        Check { name: "checkRedirectionToCommand", run: each([.FileRedirect], check_redirection_to_command) },
+        Check { name: "checkDollarQuoteParen", run: each([.DollarDoubleQuoted], check_dollar_quote_paren) },
+        Check {
+            name: "checkUselessBang",
+            run: each([.Script, .Subshell, .BraceGroup, .If, .While, .Until, .For, .ArithFor], check_useless_bang),
+        },
+        Check {
+            name: "checkTranslatedStringVariable",
+            run: each([.DollarDoubleQuoted], check_translated_string_variable),
+        },
+        Check {
+            name: "checkModifiedArithmeticInRedirection",
+            run: each([.Redirected], check_modified_arithmetic_in_redirection),
+        },
+        Check { name: "checkBlatantRecursion", run: each([.Function], check_blatant_recursion) },
+        Check { name: "checkBadTestAndOr", run: each([.Pipeline, .Background], check_bad_test_and_or) },
+        Check { name: "checkAssignToSelf", run: each([.SimpleCommand], check_assign_to_self) },
+        Check { name: "checkEqualsInCommand", run: each([.SimpleCommand], check_equals_in_command) },
+        Check { name: "checkSecondArgIsComparison", run: each([.SimpleCommand], check_second_arg_is_comparison) },
+        Check {
+            name: "checkComparisonWithLeadingX",
+            run: each([.TestBinary, .SimpleCommand], check_comparison_with_leading_x),
+        },
+        Check {
+            name: "checkCommandWithTrailingSymbol",
+            run: each([.SimpleCommand], check_command_with_trailing_symbol),
+        },
+        Check {
+            name: "checkUnquotedParameterExpansionPattern",
+            run: each([.Parameter], check_unquoted_parameter_expansion_pattern),
+        },
+        Check {
+            name: "checkBatsTestDoesNotUseNegation",
+            run: each([.BatsTest], check_bats_test_does_not_use_negation),
+        },
+        Check { name: "checkCommandIsUnreachable", run: each([.Pipeline, .Function], check_command_is_unreachable) },
+        Check { name: "checkSpacefulnessCfg", run: each([.Parameter], check_spacefulness_cfg) },
+        Check { name: "checkOverwrittenExitCode", run: each([.Parameter], check_overwritten_exit_code) },
+        Check {
+            name: "checkUnnecessaryArithmeticExpansionIndex",
+            run: each([.Assignment], check_unnecessary_arithmetic_expansion_index),
+        },
+        Check {
+            name: "checkUnnecessaryParens",
+            run: each([.ArithGroup, .DollarArithmetic, .Assignment, .ArithCommand, .ArithFor], check_unnecessary_parens),
+        },
+        Check { name: "checkPlusEqualsNumber", run: each([.Assignment], check_plus_equals_number) },
+        Check {
+            name: "checkExpansionWithRedirection",
+            run: each([.CommandSubstitution, .BraceSubstitution, .Backticks], check_expansion_with_redirection),
+        },
+        Check { name: "checkUnaryTestA", run: each([.TestUnary], check_unary_test_a) },
+        Check { name: "checkTr", run: on("tr", false, check_tr) },
+        Check { name: "checkFindNameGlob", run: on("find", false, check_find_name_glob) },
+        Check { name: "checkExpr", run: on("expr", false, check_expr) },
+        Check { name: "checkGrepRe", run: on("grep", false, check_grep_re) },
+        Check { name: "checkTrapQuotes", run: on("trap", true, check_trap_quotes) },
+        Check { name: "checkReturn", run: on("return", true, check_return) },
+        Check { name: "checkExit", run: on("exit", true, check_exit) },
+        Check {
+            name: "checkFindExecWithSingleArgument",
+            run: on("find", false, check_find_exec_with_single_argument),
+        },
+        Check { name: "checkUnusedEchoEscapes", run: on("echo", false, check_unused_echo_escapes) },
+        Check { name: "checkInjectableFindSh", run: on("find", false, check_injectable_find_sh) },
+        Check { name: "checkFindActionPrecedence", run: on("find", false, check_find_action_precedence) },
+        Check { name: "checkMkdirDashPM", run: on("mkdir", false, check_mkdir_dash_pm) },
+        Check { name: "checkNonportableSignals", run: on("trap", true, check_nonportable_signals) },
+        Check { name: "checkInteractiveSu", run: on("su", false, check_interactive_su) },
+        Check { name: "checkSshCommandString", run: on("ssh", false, check_ssh_command_string) },
+        Check { name: "checkPrintfVar", run: on("printf", true, check_printf_var) },
+        Check { name: "checkUuoeCmd", run: on("echo", true, check_uuoe_cmd) },
+        Check { name: "checkSetAssignment", run: on("set", true, check_set_assignment) },
+        Check { name: "checkExportedExpansions", run: on("export", true, check_exported_expansions) },
+        Check { name: "checkAliasesUsesArgs", run: on("alias", true, check_aliases_uses_args) },
+        Check { name: "checkAliasesExpandEarly", run: on("alias", true, check_aliases_expand_early) },
+        Check { name: "checkUnsetGlobs", run: on("unset", true, check_unset_globs) },
+        Check { name: "checkFindWithoutPath", run: on("find", false, check_find_without_path) },
+        Check { name: "checkTimeParameters", run: on("time", true, check_time_parameters) },
+        Check { name: "checkTimedCommand", run: on("time", true, check_timed_command) },
+        Check { name: "checkLocalScope", run: on("local", true, check_local_scope) },
+        Check { name: "checkDeprecatedTempfile", run: on("tempfile", false, check_deprecated_tempfile) },
+        Check { name: "checkDeprecatedEgrep", run: on("egrep", false, check_deprecated_egrep) },
+        Check { name: "checkDeprecatedFgrep", run: on("fgrep", false, check_deprecated_fgrep) },
+        Check { name: "checkWhileGetoptsCase", run: on("getopts", true, check_while_getopts_case) },
+        Check { name: "checkCatastrophicRm", run: on("rm", false, check_catastrophic_rm) },
+        Check { name: "checkLetUsage", run: on("let", true, check_let_usage) },
+        Check { name: "checkMvArguments", run: on("mv", false, check_mv_arguments) },
+        Check { name: "checkCpArguments", run: on("cp", false, check_cp_arguments) },
+        Check { name: "checkLnArguments", run: on("ln", false, check_ln_arguments) },
+        Check { name: "checkFindRedirections", run: on("find", false, check_find_redirections) },
+        Check { name: "checkReadExpansions", run: on("read", true, check_read_expansions) },
+        Check { name: "checkSourceArgs", run: on(".", true, check_source_args) },
+        Check { name: "checkChmodDashr", run: on("chmod", false, check_chmod_dashr) },
+        Check { name: "checkXargsDashi", run: on("xargs", false, check_xargs_dashi) },
+        Check { name: "checkUnquotedEchoSpaces", run: on("echo", false, check_unquoted_echo_spaces) },
+        Check { name: "checkEvalArray", run: on("eval", true, check_eval_array) },
+        Check { name: "checkGrepSendsPipefail", run: on("grep", false, check_grep_sends_pipefail) },
+        Check { name: "checkEgrepSendsPipefail", run: on("egrep", false, check_grep_sends_pipefail) },
+        Check { name: "checkFgrepSendsPipefail", run: on("fgrep", false, check_grep_sends_pipefail) },
+        Check {
+            name: "checkArgComparison",
+            run: on("alias local declare export readonly typeset let", true, check_arg_comparison),
+        },
+        Check {
+            name: "checkMaskedReturns",
+            run: on("local declare export readonly typeset let", true, check_masked_returns),
+        },
+        Check {
+            name: "checkMultipleDeclaring",
+            run: on("local declare export readonly typeset let", true, check_multiple_declaring),
+        },
+        Check {
+            name: "checkBackreferencingDeclaration",
+            run: on("local declare export readonly typeset let", true, check_backreferencing_declaration),
+        },
+        Check { name: "checkSudoArgs", run: on("sudo doas run0", false, check_sudo_args) },
+        Check { name: "checkSudoRedirect", run: on("sudo doas run0", false, check_sudo_redirect) },
+        Check {
+            name: "checkForDecimals",
+            run: only([.Sh, .Dash, .BusyboxSh, .Bash], [.ArithExpansion], check_for_decimals),
+        },
+        Check { name: "checkBashisms", run: only([.Sh, .Dash, .BusyboxSh], NOT_IN_SH, check_bashisms) },
+        Check { name: "checkEchoSed", run: only([.Bash, .Ksh], [.Pipeline, .Redirected], check_echo_sed) },
+        Check { name: "checkBraceExpansionVars", run: only([.Bash], [.BraceExpansion], check_brace_expansion_vars) },
+        Check {
+            name: "checkMultiDimensionalArrays",
+            run: only([.Bash], [.Assignment, .ArrayElement, .Parameter], check_multi_dimensional_arrays),
+        },
+        Check { name: "checkMultipleBangs", run: only([.Dash, .BusyboxSh, .Sh], [.Negated], check_multiple_bangs) },
+        Check {
+            name: "checkBangAfterPipe",
+            run: only([.Dash, .BusyboxSh, .Sh, .Bash], [.Pipeline], check_bang_after_pipe),
+        },
+        Check { name: "checkNegatedUnaryOps", run: only([.Bash], [.TestUnary], check_negated_unary_ops) },
+    ]
+}
+
+/// A check that only runs if it's asked for.
+pub struct OptionalCheck {
+    pub name: str
+    pub codes: Vec<u32>
+    pub description: str
+    /// An example with the problem, and one without.
+    pub positive: str
+    pub negative: str
+    run: Run
+}
+
+pub fn optional_checks() -> Vec<OptionalCheck> {
+    [
+        OptionalCheck {
+            name: "quote-safe-variables",
+            codes: [2248],
+            description: "Suggest quoting variables without metacharacters",
+            positive: "var=hello; echo $$var",
+            negative: "var=hello; echo \"$$var\"",
+            run: each([.Parameter], check_verbose_spacefulness_cfg),
+        },
+        OptionalCheck {
+            name: "avoid-nullary-conditions",
+            codes: [2243, 2244],
+            description: "Suggest explicitly using -n in `[ $$var ]`",
+            positive: "[ \"$$var\" ] && [ \"$$(cmd)\" ]",
+            negative: "[ -n \"$$var\" ] && [ -n \"$$(cmd)\" ]",
+            run: each([.TestWord], check_nullary_expansion_test),
+        },
+        OptionalCheck {
+            name: "avoid-negated-conditions",
+            codes: [2335],
+            description: "Suggest removing unnecessary comparison negations",
+            positive: "[ ! \"$$var\" -eq 1 ]",
+            negative: "[ \"$$var\" -ne 1 ]",
+            run: each([.TestUnary, .SimpleCommand, .Negated], check_unnecessarily_inverted_test),
+        },
+        OptionalCheck {
+            name: "add-default-case",
+            codes: [2249],
+            description: "Suggest adding a default case in `case` statements",
+            positive: "case $$? in 0) echo 'Success';; esac",
+            negative: "case $$? in 0) echo 'Success';; *) echo 'Fail' ;; esac",
+            run: each([.Case], check_default_case),
+        },
+        OptionalCheck {
+            name: "require-variable-braces",
+            codes: [2250],
+            description: "Suggest putting braces around all variable references",
+            positive: "var=hello; echo $$var",
+            negative: "var=hello; echo $${var}",
+            run: each([.Parameter], check_variable_braces),
+        },
+        OptionalCheck {
+            name: "check-unassigned-uppercase",
+            codes: [2154],
+            description: "Warn when uppercase variables are unassigned",
+            positive: "echo $$VAR",
+            negative: "VAR=hello; echo $$VAR",
+            run: .Whole(check_unassigned_uppercase),
+        },
+        OptionalCheck {
+            name: "require-double-brackets",
+            codes: [2292],
+            description: "Require [[ and warn about [ in Bash/Ksh",
+            positive: "[ -e /etc/issue ]",
+            negative: "[[ -e /etc/issue ]]",
+            run: each([.Condition], check_require_double_bracket),
+        },
+        OptionalCheck {
+            name: "require-double-equals",
+            codes: [2338],
+            description: "Require == and warn about = in Bash tests",
+            positive: "[[ \"$$x\" = \"$$y\" ]]",
+            negative: "[[ \"$$x\" == \"$$y\" ]]",
+            run: each([.TestBinary], check_require_double_equals),
+        },
+        OptionalCheck {
+            name: "check-set-e-suppressed",
+            codes: [2310, 2311],
+            description: "Notify when set -e is suppressed during function invocation",
+            positive: "set -e; func() { cp *.txt ~/backup; rm *.txt; }; func && echo ok; x=$$(func)",
+            negative: "set -e; func() { cp *.txt ~/backup; rm *.txt; }; func; echo ok; x=$$(set -e; func)",
+            run: .Whole(check_set_e_suppressed),
+        },
+        OptionalCheck {
+            name: "check-extra-masked-returns",
+            codes: [2312],
+            description: "Check for additional cases where exit codes are masked",
+            positive: "rm -r \"$$(get_chroot_dir)/home\"",
+            negative: "set -e; dir=\"$$(get_chroot_dir)\"; rm -r \"$$dir/home\"",
+            run: .Whole(check_extra_masked_returns),
+        },
+        OptionalCheck {
+            name: "deprecate-which",
+            codes: [2230],
+            description: "Suggest 'command -v' instead of 'which'",
+            positive: "which javac",
+            negative: "command -v javac",
+            run: on("which", false, check_which),
+        },
+        OptionalCheck {
+            name: "useless-use-of-cat",
+            codes: [2002],
+            description: "Check for Useless Use Of Cat (UUOC)",
+            positive: "cat foo | grep bar",
+            negative: "grep bar foo",
+            run: each([.Pipeline], check_uuoc),
+        },
+    ]
+}
+
+/// Runs the checks on a script, with the optional ones that are given or that it turns
+/// on itself.
+pub fn run(s: analysis.Script, enabled: Vec<str>) -> analysis.Notes {
+    let names = enabled.clone()
+    if s.kind(s.tree.root) is .Annotated { directives, .. } {
+        for d in directives { if d is .Enable { name } { names.push(name.clone()) } }
+    }
+    let runs = checks()
+    if !names.is_empty() {
+        let all = names.contains("all")
+        for c in optional_checks() {
+            if all || names.contains(c.name) { runs.push(Check { name: c.name.clone(), run: c.run.clone() }) }
+        }
+    }
+    run_all(s, runs, Plan.new(runs, .Some(s.dialect)))
+}
+
+/// Runs one check whatever the dialect, for its tests.
+pub fn run_one(s: analysis.Script, check: Run) -> analysis.Notes {
+    let runs: Vec<Check> = [Check { name: "", run: check.clone() }]
+    run_all(s, runs, Plan.new(runs, .None))
+}
+
+priv fn run_all(s: analysis.Script, runs: Vec<Check>, plan: Plan) -> analysis.Notes {
+    let out = analysis.Notes {}
+    for c in runs { if c.run is .Whole { run: f } { f(s, mut out) } }
+    for id in s.nodes {
+        let looking = plan.by_kind[s.kind(id).name().index()]
+        while looking.take_first() is .Some(i) {
+            if runs[i].run is .Each { run: f, .. } { f(s, id, mut out) }
+        }
+        if called(s, id) is .Some(c) { run_for_command(s, runs, plan, c, mut out) }
+    }
+    out
+}

@@ -1,0 +1,118 @@
+// Written by scripts/port-tests from ShellCheck's own tests. Don't edit.
+namespace checks
+
+test "prop_checkEchoWc3" { check_finds("checkEchoWc", "n=$$(echo $$foo | wc -c)") }
+
+test "prop_checkPipedAssignment1" { check_finds("checkPipedAssignment", "A=ls | grep foo") }
+
+test "prop_checkPipedAssignment2" { check_finds_nothing("checkPipedAssignment", "A=foo cmd | grep foo") }
+
+test "prop_checkPipedAssignment3" { check_finds_nothing("checkPipedAssignment", "A=foo") }
+
+test "prop_checkUuoc1" { check_finds("useless-use-of-cat", "cat foo | grep bar") }
+
+test "prop_checkUuoc2" { check_finds_nothing("useless-use-of-cat", "cat * | grep bar") }
+
+test "prop_checkUuoc3" { check_finds("useless-use-of-cat", "cat \"$$var\" | grep bar") }
+
+test "prop_checkUuoc3b" { check_finds_nothing("useless-use-of-cat", "cat $$var | grep bar") }
+
+test "prop_checkUuoc3c" { check_finds_nothing("useless-use-of-cat", "cat \"$${!var}\" | grep bar") }
+
+test "prop_checkUuoc4" { check_finds_nothing("useless-use-of-cat", "cat $$var") }
+
+test "prop_checkUuoc5" { check_finds_nothing("useless-use-of-cat", "cat \"$$@\"") }
+
+test "prop_checkUuoc6" { check_finds_nothing("useless-use-of-cat", "cat -n | grep bar") }
+
+test "prop_checkPipePitfalls3" { check_finds("checkPipePitfalls", "ls | grep -v mp3") }
+
+test "prop_checkPipePitfalls4" { check_finds_nothing("checkPipePitfalls", "find . -print0 | xargs -0 foo") }
+
+test "prop_checkPipePitfalls5" { check_finds_nothing("checkPipePitfalls", "ls -N | foo") }
+
+test "prop_checkPipePitfalls6" { check_finds("checkPipePitfalls", "find . | xargs foo") }
+
+test "prop_checkPipePitfalls7" { check_finds_nothing("checkPipePitfalls", "find . -printf '%s\\n' | xargs foo") }
+
+test "prop_checkPipePitfalls8" { check_finds("checkPipePitfalls", "foo | grep bar | wc -l") }
+
+test "prop_checkPipePitfalls9" { check_finds_nothing("checkPipePitfalls", "foo | grep -o bar | wc -l") }
+
+test "prop_checkPipePitfalls10" { check_finds_nothing("checkPipePitfalls", "foo | grep -o bar | wc") }
+
+test "prop_checkPipePitfalls11" { check_finds_nothing("checkPipePitfalls", "foo | grep bar | wc") }
+
+test "prop_checkPipePitfalls12" { check_finds_nothing("checkPipePitfalls", "foo | grep -o bar | wc -c") }
+
+test "prop_checkPipePitfalls13" { check_finds_nothing("checkPipePitfalls", "foo | grep bar | wc -c") }
+
+test "prop_checkPipePitfalls14" { check_finds_nothing("checkPipePitfalls", "foo | grep -o bar | wc -cmwL") }
+
+test "prop_checkPipePitfalls15" { check_finds_nothing("checkPipePitfalls", "foo | grep bar | wc -cmwL") }
+
+test "prop_checkPipePitfalls16" { check_finds_nothing("checkPipePitfalls", "foo | grep -r bar | wc -l") }
+
+test "prop_checkPipePitfalls17" { check_finds_nothing("checkPipePitfalls", "foo | grep -l bar | wc -l") }
+
+test "prop_checkPipePitfalls18" { check_finds_nothing("checkPipePitfalls", "foo | grep -L bar | wc -l") }
+
+test "prop_checkPipePitfalls19" { check_finds_nothing("checkPipePitfalls", "foo | grep -A2 bar | wc -l") }
+
+test "prop_checkPipePitfalls20" { check_finds_nothing("checkPipePitfalls", "foo | grep -B999 bar | wc -l") }
+
+test "prop_checkPipePitfalls21" {
+    check_finds_nothing("checkPipePitfalls", "foo | grep --after-context 999 bar | wc -l")
+}
+
+test "prop_checkPipePitfalls22" {
+    check_finds_nothing("checkPipePitfalls", "foo | grep -B 1 --after-context 999 bar | wc -l")
+}
+
+test "prop_checkPipePitfalls23" {
+    check_finds_nothing("checkPipePitfalls", "ps -o pid,args -p $$(pgrep java) | grep -F net.shellcheck.Test")
+}
+
+test "prop_checkRedirectToSame" { check_finds("checkRedirectToSame", "cat foo > foo") }
+
+test "prop_checkRedirectToSame2" { check_finds("checkRedirectToSame", "cat lol | sed -e 's/a/b/g' > lol") }
+
+test "prop_checkRedirectToSame3" {
+    check_finds_nothing("checkRedirectToSame", "cat lol | sed -e 's/a/b/g' > foo.bar && mv foo.bar lol")
+}
+
+test "prop_checkRedirectToSame4" { check_finds_nothing("checkRedirectToSame", "foo /dev/null > /dev/null") }
+
+test "prop_checkRedirectToSame5" { check_finds_nothing("checkRedirectToSame", "foo > bar 2> bar") }
+
+test "prop_checkRedirectToSame6" { check_finds_nothing("checkRedirectToSame", "echo foo > foo") }
+
+test "prop_checkRedirectToSame7" { check_finds_nothing("checkRedirectToSame", "sed 's/foo/bar/g' file | sponge file") }
+
+test "prop_checkRedirectToSame8" {
+    check_finds_nothing("checkRedirectToSame", "while read -r line; do _=\"$$fname\"; done <\"$$fname\"")
+}
+
+test "prop_checkRedirectToSame9" {
+    check_finds_nothing("checkRedirectToSame", "while read -r line; do cat < \"$$fname\"; done <\"$$fname\"")
+}
+
+test "prop_checkRedirectToSame10" { check_finds_nothing("checkRedirectToSame", "mapfile -t foo <foo") }
+
+test "prop_checkUuoeVar1" { check_finds("checkUuoeVar", "for f in $$(echo $$tmp); do echo lol; done") }
+
+test "prop_checkUuoeVar2" { check_finds("checkUuoeVar", "date +`echo \"$$format\"`") }
+
+test "prop_checkUuoeVar3" { check_finds_nothing("checkUuoeVar", "foo \"$$(echo -e '\r')\"") }
+
+test "prop_checkUuoeVar4" { check_finds_nothing("checkUuoeVar", "echo $$tmp") }
+
+test "prop_checkUuoeVar5" { check_finds("checkUuoeVar", "foo \"$$(echo \"$$(date) value:\" $$value)\"") }
+
+test "prop_checkUuoeVar6" { check_finds_nothing("checkUuoeVar", "foo \"$$(echo files: *.png)\"") }
+
+test "prop_checkUuoeVar7" { check_finds_nothing("checkUuoeVar", "foo $$(echo $$(bar))") }
+
+test "prop_checkUuoeVar8" { check_finds_nothing("checkUuoeVar", "#!/bin/sh\nz=$$(echo)") }
+
+test "prop_checkUuoeVar9" { check_finds("checkUuoeVar", "foo $$(echo $$(<file))") }

@@ -1,0 +1,502 @@
+/// Where variables are set and used, in the order of the script. This doesn't follow
+/// control flow, but the checks that use it don't mind.
+namespace analysis
+
+@derive(Eq, Show)
+pub enum Event {
+    /// The start of a function.
+    Function
+    /// The start of a subshell, and what makes it one.
+    Subshell { reason: str }
+    /// The end of either.
+    End
+    /// `base` is the command or other node that sets the variable, and `place` the part
+    /// of it with the name.
+    Assignment { base: shell.NodeId, place: shell.NodeId, name: str, array: bool, source: Source }
+    Reference { base: shell.NodeId, place: shell.NodeId, name: str }
+}
+
+/// Where a value comes from.
+@derive(Eq, Show)
+pub enum Source {
+    Words { words: Vec<shell.NodeId> }
+    /// An argument of `let`, with the variable and `=` in it.
+    Let { word: shell.NodeId }
+    External
+    /// Declared without a value.
+    Declaration
+    Integer
+    /// Not set, but tested, so that it's probably set elsewhere.
+    Checked
+}
+
+/// Whether an assignment gives the variable a value.
+pub fn Source.is_true_assignment(source: Source) -> bool { !(source is .Checked | .Declaration) }
+
+/// The variable that an assignment sets.
+priv struct Assigned {
+    base: shell.NodeId
+    place: shell.NodeId
+    name: str
+    array: bool = false
+    source: Source
+}
+
+/// The events of a node and what's in it.
+pub fn Script.events_in(s: Script, id: shell.NodeId) -> [Event] from { s } {
+    let at = s.event_spans[s.spans[id.index].from.to_u64()]
+    s.events[at.from.to_u64()..at.to.to_u64()]
+}
+
+/// Finds the events of a node, and where they are for it and each node in it.
+pub fn Script.push_events(s: Script, id: shell.NodeId, mut out: Vec<Event>, mut spans: Vec<Stretch>) {
+    let at = s.spans[id.index]
+    let from = out.len().to_u32()
+    let scope = s.scope(id)
+    let first = s.kind(id) is .For { .. } | .Select { .. } | .BatsTest { .. }
+    if scope is .Some(event) { out.push(event.clone()) }
+    if first { s.push_sets(id, mut out) }
+    let next = at.from + 1
+    while next < at.to {
+        let child = s.nodes[next.to_u64()]
+        s.push_events(child, mut out, mut spans)
+        next = s.spans[child.index].to
+    }
+    s.push_references(id, mut out)
+    if !first { s.push_sets(id, mut out) }
+    if scope is .Some(_) { out.push(.End) }
+    spans[at.from.to_u64()] = Stretch { from, to: out.len().to_u32() }
+}
+
+/// The function or subshell that a node starts, if any.
+pub fn Script.scope(s: Script, id: shell.NodeId) -> Option<Event> {
+    .Some(match s.kind(id) {
+        .CommandSubstitution(_) => .Subshell("$$(..) expansion")
+        .Backticks(_) => .Subshell("`..` expansion")
+        .Background { .. } => .Subshell("backgrounding &")
+        .KshCoprocess { .. } => .Subshell("backgrounding |&")
+        .Subshell(_) => .Subshell("(..) group")
+        .BatsTest { .. } => .Subshell("@bats test")
+        .CoprocessBody { .. } => .Subshell("coproc")
+        .Function { .. } => .Function
+        .Redirected { .. } => {
+            let .Some(p) = s.parent(id) else { return .None }
+            let .Pipeline { commands, .. } = s.kind(p) else { return .None }
+            if commands.len() < 2 { return .None }
+            if s.settings.lastpipe && commands[commands.len() - 1] == id { return .None }
+            .Subshell("pipeline")
+        }
+        _ => return .None
+    })
+}
+
+priv fn Script.push_sets(s: Script, id: shell.NodeId, mut out: Vec<Event>) {
+    for x in s.sets(id) {
+        out.push(.Assignment { base: x.base, place: x.place, name: x.name.clone(), array: x.array, source: x.source.clone() })
+    }
+}
+
+/// Whether anything in a node gives a variable a value.
+pub fn Script.modifies(s: Script, id: shell.NodeId, variable: str) -> bool {
+    s.events_in(id).any { e => e is .Assignment { name, source, .. } && name == variable && source.is_true_assignment() }
+}
+
+priv fn assigned(s: Script, value: shell.NodeId, array: bool) -> (bool, Source) {
+    (array || s.kind(value) is .Array(_), .Words([value]))
+}
+
+/// The variables that a node sets itself, not those that its children set.
+priv fn Script.sets(s: Script, id: shell.NodeId) -> Vec<Assigned> {
+    match s.kind(id) {
+        .SimpleCommand { assignments, words } => {
+            if !words.is_empty() { return s.command_sets(id, words) }
+            let out: Vec<Assigned> = []
+            for x in assignments {
+                if s.kind(x) is .Assignment { name, value, .. } {
+                    let (array, source) = assigned(s, value, false)
+                    out.push(Assigned { base: x, place: x, name: name.clone(), array, source })
+                }
+            }
+            out
+        }
+        .ArithUnary { op, operand } => {
+            if !steps_by_one(op) { return [] }
+            let .ArithVariable { name, .. } = s.kind(operand) else { return [] }
+            one(id, operand, name, false, .Integer)
+        }
+        .ArithAssignment { target, .. } => {
+            let .ArithVariable { name, .. } = s.kind(target) else { return [] }
+            one(id, id, name, false, .Integer)
+        }
+        .BatsTest { .. } => {
+            let out = one(id, id, "lines", true, .External)
+            out.append_move(one(id, id, "status", false, .Integer))
+            out.append_move(one(id, id, "output", false, .External))
+            out.append_move(one(id, id, "stderr", false, .External))
+            out.append_move(one(id, id, "stderr_lines", true, .External))
+            out
+        }
+        .TestUnary { op, operand, .. } => match op {
+            "-v" => {
+                let .Some(name) = s.tested_variable(operand) else { return [] }
+                one(id, operand, name, false, .Checked)
+            }
+            "-n" | "-z" => s.checked_in(id, operand)
+            _ => []
+        }
+        .TestWord { word, .. } => s.checked_in(id, word)
+        .Parameter { content, .. } => {
+            let text = s.tree.simplified(content)
+            let modifier = shell.braced_modifier(text)
+            if !modifier.starts_with("=") && !modifier.starts_with(":=") { return [] }
+            one(id, id, shell.braced_reference(text), false, .Words([content]))
+        }
+        .Redirection { fd, target } => {
+            if !fd.starts_with("{") || s.tree.is_closing_redirect(target) { return [] }
+            one(id, id, shell.before(fd[1..], "}"), false, .Integer)
+        }
+        .Coprocess { name, .. } => {
+            let .Some(word) = name else { return one(id, id, "COPROC", true, .Integer) }
+            let .Some(text) = s.tree.literal(word) else { return [] }
+            one(id, id, text, true, .Integer)
+        }
+        .For { name, words, .. } => {
+            one(id, id, name, false, if words.is_empty() { .External } else { .Words(words.clone()) })
+        }
+        .Select { name, words, .. } => one(id, id, name, false, .Words(words.clone()))
+        _ => []
+    }
+}
+
+priv fn one(base: shell.NodeId, place: shell.NodeId, name: view str, array: bool, move source: Source) -> Vec<Assigned> {
+    [Assigned { base, place, name: name.to_owned(), array, source }]
+}
+
+/// The variables in a tested word. Whoever tests one expects that it may be unset.
+priv fn Script.checked_in(s: Script, id: shell.NodeId, word: shell.NodeId) -> Vec<Assigned> {
+    let out: Vec<Assigned> = []
+    for part in s.tree.word_parts(word) {
+        let .Parameter { content, .. } = s.kind(part) else { continue }
+        let name = shell.braced_reference(s.tree.simplified(content))
+        if shell.is_variable_name(name) { out.push(Assigned { base: id, place: part, name, source: .Checked }) }
+    }
+    out
+}
+
+/// The variable in `foo` or `foo[bar]`, for `[ -v foo[bar] ]`.
+pub fn Script.tested_variable(s: Script, id: shell.NodeId) -> Option<str> {
+    let text = s.tree.literal_with(id, { part =>
+        // `[bar]` is parsed as a glob.
+        if s.kind(part) is .Glob(text) { .Some(text.clone()) } else { .Some("\u{0}") }
+    })?
+    let name = shell.before(text, "[")
+    if shell.is_variable_name(name) { .Some(name) } else { .None }
+}
+
+/// The variables that a command with this name and these arguments sets.
+priv fn Script.command_sets(s: Script, id: shell.NodeId, words: [shell.NodeId]) -> Vec<Assigned> {
+    let .Some(name) = s.first_literal(words[0]) else { return [] }
+    let rest: [shell.NodeId] = words[1..]
+    let found: Vec<Assigned> = match name {
+        "builtin" => if rest.is_empty() { [] } else { s.command_sets(id, rest) }
+        "read" => s.read_sets(id, rest)
+        "getopts" => if rest.len() < 2 { [] } else { s.literal_sets(id, [rest[1]], false) }
+        "let" => s.let_sets(id, rest)
+        "export" => if shell.has(s.tree.flags_of(words), "f") { [] } else { s.declared_sets(id, rest, false) }
+        "declare" | "typeset" => {
+            let flags = s.tree.flags_of(words)
+            if shell.has(flags, "F") || shell.has(flags, "f") || shell.has(flags, "p") { return [] }
+            s.declared_sets(id, rest, shell.has(flags, "a") || shell.has(flags, "A"))
+        }
+        "local" => s.declared_sets(id, rest, false)
+        "readonly" => {
+            let flags = s.tree.flags_of(words)
+            if shell.has(flags, "f") || shell.has(flags, "p") { return [] }
+            s.declared_sets(id, rest, false)
+        }
+        "set" => {
+            let .Some(positional) = s.set_parameters(rest) else { return [] }
+            [Assigned { base: id, place: id, name: "@", source: .Words(positional) }]
+        }
+        "printf" => {
+            let .Some(options) = s.tree.bsd_opts("v:", rest) else { return [] }
+            s.flag_sets(id, options, "v", .Words(rest.to_vec()))
+        }
+        "wait" => s.flag_sets(id, s.tree.generic_opts(rest), "p", .Integer)
+        "mapfile" | "readarray" => s.mapfile_sets(id, rest)
+        "compgen" => {
+            for o in s.tree.generic_opts(rest) {
+                if o.name != "V" { continue }
+                let name = s.tree.literal(o.value) ?? ""
+                if !shell.is_variable_name(name) { return [] }
+                return [Assigned { base: id, place: o.value, name, array: true, source: .External }]
+            }
+            []
+        }
+        "DEFINE_boolean" | "DEFINE_float" | "DEFINE_integer" | "DEFINE_string" => {
+            if rest.len() < 2 { return [] }
+            let .Some(name) = s.tree.literal(rest[0]) else { return [] }
+            [Assigned { base: id, place: rest[0], name: "FLAGS_$name", source: .External }]
+        }
+        "run" => s.run_sets(id, rest)
+        _ => []
+    }
+    [x.clone() for x in found if !x.name.starts_with("-")]
+}
+
+/// The literal that a word starts with.
+pub fn Script.first_literal(s: Script, id: shell.NodeId) -> Option<str> {
+    let .Word(parts) = s.kind(id) else { return .None }
+    if !parts.is_empty() && s.kind(parts[0]) is .Literal(text) { .Some(text.clone()) } else { .None }
+}
+
+priv fn Script.literal_sets(s: Script, id: shell.NodeId, words: [shell.NodeId], array: bool) -> Vec<Assigned> {
+    let out: Vec<Assigned> = []
+    for w in words {
+        let .Some(name) = s.tree.literal(w) else { continue }
+        if !name.starts_with("-") { out.push(Assigned { base: id, place: w, name, array, source: .External }) }
+    }
+    out
+}
+
+priv fn Script.read_sets(s: Script, id: shell.NodeId, words: [shell.NodeId]) -> Vec<Assigned> {
+    if s.tree.gnu_opts(shell.data.FLAGS_FOR_READ[0], words) is .Some(options) {
+        for o in options {
+            if o.name != "a" { continue }
+            // Without a literal name, ShellCheck goes on as if the flags weren't understood.
+            let found = s.literal_sets(id, [o.value], true)
+            if found.is_empty() { return s.last_literals(id, words) }
+            return found
+        }
+        return s.literal_sets(id, [o.value for o in options if o.name == ""], false)
+    }
+    s.last_literals(id, words)
+}
+
+/// The literal words at the end of a command.
+priv fn Script.last_literals(s: Script, id: shell.NodeId, words: [shell.NodeId]) -> Vec<Assigned> {
+    let out: Vec<Assigned> = []
+    for i in 0..words.len() {
+        let w = words[words.len() - 1 - i]
+        let found = s.literal_sets(id, [w], false)
+        if found.is_empty() { break }
+        out.append_move(found)
+    }
+    out
+}
+
+priv fn Script.let_sets(s: Script, id: shell.NodeId, words: [shell.NodeId]) -> Vec<Assigned> {
+    let out: Vec<Assigned> = []
+    for w in words {
+        let name = ""
+        let started = false
+        for c: u32 in s.tree.simplified(w).chars() {
+            if !started && (c == '+' || c == '-') { continue }
+            started = true
+            if !shell.is_variable_char(c) { break }
+            std.text.push_scalar(mut name, c)
+        }
+        if !name.is_empty() { out.push(Assigned { base: id, place: w, name, source: .Let { word: w } }) }
+    }
+    out
+}
+
+priv fn Script.declared_sets(s: Script, id: shell.NodeId, words: [shell.NodeId], by_flag: bool) -> Vec<Assigned> {
+    let out: Vec<Assigned> = []
+    for w in words {
+        match s.kind(w) {
+            .Assignment { name, value, .. } => {
+                let (array, source) = assigned(s, value, by_flag)
+                out.push(Assigned { base: id, place: w, name: name.clone(), array, source })
+            }
+            .Word(_) => {
+                let name = s.tree.literal(w) ?? ""
+                if shell.is_variable_name(name) { out.push(Assigned { base: id, place: w, name, array: by_flag, source: .Declaration }) }
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+/// What `set` makes the positional parameters.
+priv fn Script.set_parameters(s: Script, words: [shell.NodeId]) -> Option<Vec<shell.NodeId>> {
+    let out: Vec<shell.NodeId> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let text = s.tree.literal(words[i]) ?? ""
+        if text == "-o" && i + 1 < words.len() {
+            i += 2
+            continue
+        }
+        if text == "--" {
+            out.append_move(words[i + 1..].to_vec())
+            return .Some(out)
+        }
+        if !text.starts_with("-") { out.push(words[i]) }
+        i += 1
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// The variable that a flag names, which may have an index.
+priv fn Script.flag_sets(s: Script, id: shell.NodeId, options: Vec<shell.Opt>, flag: str, source: Source) -> Vec<Assigned> {
+    for o in options {
+        if o.name != flag { continue }
+        let .Some(text) = s.tree.literal_with(o.value, { _ => .Some("!") }) else { return [] }
+        let name = shell.before(text, "[")
+        return [Assigned { base: id, place: o.value, name, array: text.contains("["), source: source.clone() }]
+    }
+    []
+}
+
+priv fn Script.mapfile_sets(s: Script, id: shell.NodeId, words: [shell.NodeId]) -> Vec<Assigned> {
+    if s.tree.gnu_opts("d:n:O:s:u:C:c:t", words) is .Some(options) {
+        let first: Option<shell.NodeId> = .None
+        for o in options { if o.name == "" && first is .None { first = .Some(o.value) } }
+        let .Some(w) = first else {
+            return [Assigned { base: id, place: id, name: "MAPFILE", array: true, source: .External }]
+        }
+        let name = s.tree.literal(w) ?? ""
+        if shell.is_variable_name(name) { return [Assigned { base: id, place: w, name, array: true, source: .External }] }
+    }
+    for i in 0..words.len() {
+        let w = words[words.len() - 1 - i]
+        let name = s.tree.literal(w) ?? ""
+        if shell.is_variable_name(name) { return [Assigned { base: id, place: w, name, array: true, source: .External }] }
+    }
+    []
+}
+
+/// The variables that bats' `run` sets.
+priv fn Script.run_sets(s: Script, id: shell.NodeId, words: [shell.NodeId]) -> Vec<Assigned> {
+    let out = one(id, id, "status", false, .Integer)
+    out.append_move(one(id, id, "output", false, .External))
+    out.append_move(one(id, id, "lines", true, .External))
+    for w in words {
+        let text = s.tree.literal(w) ?? ""
+        if text != "!" && (text == "--" || !text.starts_with("-")) { break }
+        if text == "--separate-stderr" {
+            out.append_move(one(id, id, "stderr", false, .External))
+            out.append_move(one(id, id, "stderr_lines", true, .External))
+            break
+        }
+    }
+    out
+}
+
+// References
+
+priv fn Script.push_references(s: Script, id: shell.NodeId, mut out: Vec<Event>) {
+    match s.kind(id) {
+        .Parameter { content, .. } => {
+            let text = s.tree.simplified(content)
+            out.push(reference(id, id, shell.braced_reference(text)))
+            for name in shell.index_references(text) { out.push(reference(content, content, name)) }
+            for name in shell.offset_references(shell.braced_modifier(text)) { out.push(reference(content, content, name)) }
+        }
+        .ArithVariable { name, .. } => {
+            // Not the left side of `x = 1`, or the same on the right side, as ShellCheck
+            // can't tell them apart.
+            if s.parent(id) is .Some(p) && s.kind(p) is .ArithAssignment { op, target, .. } && op == "="
+                && s.tree.same(target, id)
+            {
+                return
+            }
+            out.push(reference(id, id, name))
+        }
+        .Assignment { append, name, value, .. } => {
+            if append { out.push(reference(id, id, name)) }
+            // These are expanded later.
+            if shell.one_of(name, ["PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND"]) {
+                for n in s.names_in_literal(value) { out.push(reference(id, id, n)) }
+            }
+        }
+        .TestUnary { op, operand, .. } if op == "-v" || op == "-R" => {
+            if s.tested_variable(operand) is .Some(name) { out.push(reference(id, operand, shell.braced_reference(name))) }
+        }
+        .TestBinary { double, op, left, right } if double && is_dereferencing(op) => {
+            for side in [left, right] {
+                if s.tested_variable(side) is .Some(name) { out.push(reference(id, side, shell.braced_reference(name))) }
+            }
+        }
+        .Redirection { fd, target } => {
+            if fd.starts_with("{") && s.tree.is_closing_redirect(target) {
+                out.push(reference(id, id, shell.before(fd[1..], "}")))
+            }
+        }
+        .SimpleCommand { words, .. } => if !words.is_empty() { s.push_command_references(id, words, mut out) }
+        _ => ()
+    }
+}
+
+priv fn reference(base: shell.NodeId, place: shell.NodeId, name: view str) -> Event {
+    .Reference { base, place, name: name.to_owned() }
+}
+
+/// Whether an operator of `[[ ]]` takes `x` for `$x`.
+pub fn is_dereferencing(op: str) -> bool { shell.one_of(op, ["-eq", "-ne", "-lt", "-le", "-gt", "-ge"]) }
+
+/// Commands that make a variable available elsewhere or use its name.
+priv fn Script.push_command_references(s: Script, id: shell.NodeId, words: [shell.NodeId], mut out: Vec<Event>) {
+    let .Some(name) = s.first_literal(words[0]) else { return }
+    let rest: [shell.NodeId] = words[1..]
+    let used: bool = match name {
+        "declare" | "typeset" => {
+            let flags = s.tree.all_flags(id)
+            flags.any({ f => f.name == "x" || f.name == "p" }) && !flags.any({ f => f.name == "f" || f.name == "F" })
+        }
+        "export" => !s.tree.has_flag(id, "f")
+        "local" => s.tree.has_flag(id, "x")
+        "trap" => {
+            if !rest.is_empty() {
+                for n in s.names_in_literal(rest[0]) { out.push(reference(id, rest[0], n)) }
+            }
+            false
+        }
+        "alias" => {
+            for w in rest {
+                for n in s.names_in_literal(w) { out.push(reference(id, w, n)) }
+            }
+            false
+        }
+        _ => false
+    }
+    if !used { return }
+    for w in rest {
+        match s.kind(w) {
+            .Assignment { name, .. } => out.push(.Reference { base: w, place: w, name: name.clone() })
+            .Word(parts) => {
+                if parts.len() == 1 && s.kind(parts[0]) is .Literal(text) && !text.starts_with("-") {
+                    out.push(.Reference { base: w, place: w, name: text.clone() })
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+/// The variables in a string such as `$foo ${bar}`.
+pub fn Script.names_in_literal(s: Script, id: shell.NodeId) -> Vec<str> { names_used(s.tree.literal_or(id, " ")) }
+
+/// Every name after `$` or `${`.
+pub fn names_used(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    // 0: nothing, 1: after `$`, 2: after `${`, 3: in a name
+    let state: u8 = 0
+    let name = ""
+    for c: u32 in text.chars() {
+        if state != 0 && shell.is_variable_char(c) {
+            std.text.push_scalar(mut name, c)
+            state = 3
+            continue
+        }
+        if state == 3 {
+            out.push(name)
+            name = ""
+        }
+        state = if c == '$' { 1 } else if c == '{' && state == 1 { 2 } else { 0 }
+    }
+    if state == 3 { out.push(name) }
+    out
+}
