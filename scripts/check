@@ -95,7 +95,7 @@ def main():
             seed = str(1000 + i // 20_000)
             kind = ["--real"] if i // 20_000 % 2 else []
             steps.append((f"changed scripts with seed {seed}", *compare, *kind, "--mutate", "20000", "--seed", seed, "--args", "-o all"))
-        steps += [("speed", "scripts/benchmark", "--no-build"), ("trial in Hemolint", "scripts/try-hemolint")]
+        steps.append(("speed", "scripts/benchmark", "--no-build"))
         if options.job:
             job, jobs = map(int, options.job.split("/"))
             whole = [s for s in steps if s[0] not in SPLIT]
