@@ -4,6 +4,9 @@ Limulus finds mistakes in shell scripts. It's a port of [ShellCheck](https://www
 [Blood](https://blood-lang.org) that gives the same findings, in the same formats, with the same options. It
 takes a fraction of the time and memory, and other Blood programs can use it as a library.
 
+Limulus is named after the horseshoe crab, which has a shell, and whose blood is used to test vaccines for
+contamination.
+
 ```console
 $ cat deploy.sh
 #!/bin/sh
