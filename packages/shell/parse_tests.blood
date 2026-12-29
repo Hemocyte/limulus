@@ -115,7 +115,7 @@ test "any text gives an answer with positions inside the script" {
             for id in tree.walk() {
                 let span = tree.span(id)
                 if span.start > span.end || span.end > size { fine = false }
-                // Callers such as Hemolint count on this order.
+                // Callers count on this order.
                 if tree.kind(id) is .SimpleCommand { words, .. } {
                     for i in 1..words.len() { if words[i - 1].index >= words[i].index { fine = false } }
                 }
