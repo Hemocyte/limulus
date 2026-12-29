@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/hemocyte/limulus/compare/v0.1.1...v0.1.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* use the new address of the repository ([#7](https://github.com/hemocyte/limulus/issues/7)) ([696eb06](https://github.com/hemocyte/limulus/commit/696eb06e6e0bd72e6943e161d3684821961913b3))
+
 ## [0.1.1](https://github.com/mschieller/limulus/compare/v0.1.0...v0.1.1) (2026-12-26)
 
 

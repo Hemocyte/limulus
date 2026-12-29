@@ -32,7 +32,7 @@ silicon and macOS 15 or newer. Set `platform` to `linux-x64`, `linux-arm64` or `
 <!-- x-release-please-start-version -->
 
 ```sh
-version=0.1.1
+version=0.1.2
 platform=linux-x64
 curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/limulus-$version-$platform.tar.gz"
 curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/SHA256SUMS"
@@ -170,14 +170,14 @@ project with this command:
 <!-- x-release-please-start-version -->
 
 ```sh
-blood pkg add https://github.com/hemocyte/limulus.git --tag v0.1.1 --path packages/limulus
+blood pkg add https://github.com/hemocyte/limulus.git --tag v0.1.2 --path packages/limulus
 ```
 
 It adds this line to the `deps` in `package.blood`, and locks the exact commit in `package.lock`. If you write
 the line yourself, run `blood pkg lock` after it.
 
 ```blood
-Dep { name: "limulus", source: .Git { url: "https://github.com/hemocyte/limulus.git", tag: "v0.1.1", path: "packages/limulus" } }
+Dep { name: "limulus", source: .Git { url: "https://github.com/hemocyte/limulus.git", tag: "v0.1.2", path: "packages/limulus" } }
 ```
 
 <!-- x-release-please-end -->
