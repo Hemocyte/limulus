@@ -4,6 +4,9 @@ Limulus finds mistakes in shell scripts. It's a port of [ShellCheck](https://www
 [Blood](https://blood-lang.org) that gives the same findings, in the same formats, with the same options. It
 takes a fraction of the time and memory, and other Blood programs can use it as a library.
 
+Limulus is named after the horseshoe crab, which has a shell, and whose blood is used to test vaccines for
+contamination.
+
 ```console
 $ cat deploy.sh
 #!/bin/sh
@@ -17,7 +20,7 @@ deploy.sh:3:4: note: Double quote to prevent globbing and word splitting. [SC208
 
 The checks, their messages and most of the design are the work of Vidar Holen and ShellCheck's other
 contributors. Limulus isn't an official ShellCheck project, so please
-[report problems with it here](https://github.com/mschieller/limulus/issues) and not there. It's licensed
+[report problems with it here](https://github.com/hemocyte/limulus/issues) and not there. It's licensed
 under the GPL, version 3, like ShellCheck. Blood is pre-alpha, so each version of Limulus needs one exact
 version of Blood if you build it yourself.
 
@@ -31,8 +34,8 @@ silicon and macOS 15 or newer. Set `platform` to `linux-x64`, `linux-arm64` or `
 ```sh
 version=0.1.1
 platform=linux-x64
-curl -fLO "https://github.com/mschieller/limulus/releases/download/v$version/limulus-$version-$platform.tar.gz"
-curl -fLO "https://github.com/mschieller/limulus/releases/download/v$version/SHA256SUMS"
+curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/limulus-$version-$platform.tar.gz"
+curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/SHA256SUMS"
 ```
 
 <!-- x-release-please-end -->
@@ -42,7 +45,7 @@ Check the download before you use it. The first command compares its SHA-256. Th
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS   # on a Mac: shasum -a 256 --check --ignore-missing SHA256SUMS
-gh attestation verify "limulus-$version-$platform.tar.gz" --repo mschieller/limulus
+gh attestation verify "limulus-$version-$platform.tar.gz" --repo hemocyte/limulus
 ```
 
 Then unpack it, and put the program in a directory that's in your `PATH`:
@@ -157,7 +160,7 @@ random changes of those. It only allows these differences:
 - Half of a surrogate pair, which isn't valid UTF-8, becomes U+FFFD.
 
 [docs/known-differences.toml](docs/known-differences.toml) has the cause and evidence for each. If you find
-another one, please [report it](https://github.com/mschieller/limulus/issues/new?template=differs.yml).
+another one, please [report it](https://github.com/hemocyte/limulus/issues/new?template=differs.yml).
 
 ## Library
 
@@ -167,14 +170,14 @@ project with this command:
 <!-- x-release-please-start-version -->
 
 ```sh
-blood pkg add https://github.com/mschieller/limulus.git --tag v0.1.1 --path packages/limulus
+blood pkg add https://github.com/hemocyte/limulus.git --tag v0.1.1 --path packages/limulus
 ```
 
 It adds this line to the `deps` in `package.blood`, and locks the exact commit in `package.lock`. If you write
 the line yourself, run `blood pkg lock` after it.
 
 ```blood
-Dep { name: "limulus", source: .Git { url: "https://github.com/mschieller/limulus.git", tag: "v0.1.1", path: "packages/limulus" } }
+Dep { name: "limulus", source: .Git { url: "https://github.com/hemocyte/limulus.git", tag: "v0.1.1", path: "packages/limulus" } }
 ```
 
 <!-- x-release-please-end -->

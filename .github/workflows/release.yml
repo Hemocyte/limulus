@@ -25,7 +25,7 @@ jobs:
     name: Release pull request, tag and draft
     # The variable is there once the GitHub App is.
     if: >-
-      github.repository == 'mschieller/limulus' && github.ref == 'refs/heads/main' &&
+      github.repository == 'hemocyte/limulus' && github.ref == 'refs/heads/main' &&
       vars.RELEASE_APP_CLIENT_ID != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10

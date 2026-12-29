@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: >-
-        Some differences are [on purpose](https://github.com/mschieller/limulus#differences-from-shellcheck).
+        Some differences are [on purpose](https://github.com/hemocyte/limulus#differences-from-shellcheck).
         Compare with ShellCheck 0.12.0, since other versions differ from it too.
   - type: textarea
     id: script
