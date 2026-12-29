@@ -1,7 +1,7 @@
 # Security
 
 Please report a security problem
-[in private on GitHub](https://github.com/Hemocyte/limulus/security/advisories/new), not in an issue.
+[in private on GitHub](https://github.com/hemocyte/limulus/security/advisories/new), not in an issue.
 Include a script or command that shows it. Fixes go into the newest version only.
 
 Limulus reads scripts that may come from anyone. It never runs them, and it should finish for any input

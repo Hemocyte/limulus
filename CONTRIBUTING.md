@@ -4,7 +4,7 @@ Limulus does what ShellCheck 0.12.0 does, byte for byte. So a check that ShellCh
 message, belongs in [ShellCheck](https://github.com/koalaman/shellcheck) first. These help most here:
 
 - a script or command line for which the two differ, in
-  [an issue](https://github.com/Hemocyte/limulus/issues/new?template=differs.yml)
+  [an issue](https://github.com/hemocyte/limulus/issues/new?template=differs.yml)
 - a fix for such a difference
 - less time or memory for the same output
 

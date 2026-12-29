@@ -44,7 +44,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.
     }
     match move decide(line.flags) {
         .Version => {
-            say("Limulus - shell script analysis tool, a port of ShellCheck\nversion: $VERSION\nlicense: GNU General Public License, version 3\nwebsite: https://github.com/Hemocyte/limulus\n")?
+            say("Limulus - shell script analysis tool, a port of ShellCheck\nversion: $VERSION\nlicense: GNU General Public License, version 3\nwebsite: https://github.com/hemocyte/limulus\n")?
             0
         }
         .Help => {

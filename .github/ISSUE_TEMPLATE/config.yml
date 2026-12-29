@@ -4,5 +4,5 @@ contact_links:
     url: https://github.com/koalaman/shellcheck/issues
     about: Limulus follows ShellCheck, so that belongs there.
   - name: A security problem
-    url: https://github.com/Hemocyte/limulus/security/advisories/new
+    url: https://github.com/hemocyte/limulus/security/advisories/new
     about: Please report it in private.
