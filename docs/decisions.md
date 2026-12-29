@@ -16,13 +16,13 @@ Choices made while porting, with the reason for each. Where Limulus does somethi
 
 ## Where the code started
 
-[Hemolint](https://github.com/mschieller/hemolint) is a linter for Dockerfiles in Blood, by the author of
-Limulus.
+[Pagurus](https://github.com/hemocyte/pagurus), called Hemolint before 0.1.2, is a linter for Dockerfiles in
+Blood, by the author of Limulus.
 
-- `packages/shell` and `packages/unicode` started as Hemolint's parser. Now Hemolint takes them from a
+- `packages/shell` and `packages/unicode` started as Pagurus' parser. Now Pagurus takes them from a
   release of Limulus, together with the checks.
 - `scripts/lib/haskell.py`, the small Haskell interpreter that converts tests, came from there too.
-- `corpus/dockerfiles.tsv` is Hemolint's list of Dockerfiles, for the scripts in `RUN`.
+- `corpus/dockerfiles.tsv` is Pagurus' list of Dockerfiles, for the scripts in `RUN`.
 
 ## Parser
 
@@ -106,7 +106,7 @@ Limulus.
   library wouldn't have it.
 - **The Linux programs are static and for any x86-64 or arm64 processor.** A dynamic one built on a new system
   doesn't start on an older one. The static one also starts sooner, 0.6 instead of 0.8 ms for an empty script.
-  Using AVX2 doesn't make Limulus faster. Blood can build with musl too, but Hemolint got slower with it.
+  Using AVX2 doesn't make Limulus faster. Blood can build with musl too, but Pagurus got slower with it.
 - **Fixes are applied in groups.** Fixes that don't touch each other are applied together. The others go one
   at a time, as in ShellCheck, because their order shows in the result.
 
