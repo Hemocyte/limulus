@@ -664,10 +664,6 @@ pub fn Parser.note_on(mut p: Parser, id: NodeId, severity: Severity, code: u32, 
 }
 
 // Combinators
-//
-// Each is inlined, calls each parser it gets in one place and doesn't pass it on.
-// Blood 0.0.23 can't link a recursive function that's passed as a callback
-// otherwise; see docs/blood-issues.md.
 
 /// A state to return to: the input and the user state.
 priv struct Mark {
@@ -750,7 +746,6 @@ pub fn Parser.can_enter(p: Parser) -> bool { p.depth < p.options.max_depth }
 pub fn Parser.leave(mut p: Parser) { p.depth -= 1 }
 
 /// Runs `body` one level deeper. Each kind of nesting passes through here.
-@inline
 pub fn Parser.nested<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
     if !p.enter() { return p.refuse<T>() }
     let result = body(mut p)
@@ -800,7 +795,6 @@ pub fn Parser.end_unexpecting(mut p: Parser, t: Trial, what: str, found: bool) -
 }
 
 /// Parsec's `try`: failure consumes nothing. The error stays where it happened.
-@inline
 pub fn Parser.attempt<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
     let trial = p.begin()
     let result = body(mut p)
@@ -809,7 +803,6 @@ pub fn Parser.attempt<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { b
 }
 
 /// Parsec's `lookAhead`: success consumes nothing, failure may have.
-@inline
 pub fn Parser.ahead<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
     let trial = p.begin()
     let result = body(mut p)
@@ -818,7 +811,6 @@ pub fn Parser.ahead<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { bod
 }
 
 /// ShellCheck's `isFollowedBy`: whether `body` would succeed here.
-@inline
 pub fn Parser.follows<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> bool {
     let trial = p.begin_fresh()
     let found = body(mut p) is .Some(_)
@@ -827,7 +819,6 @@ pub fn Parser.follows<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { b
 }
 
 /// ShellCheck's `unexpecting`.
-@inline
 pub fn Parser.unexpecting<T>(
     mut p: Parser,
     what: str,
@@ -839,7 +830,6 @@ pub fn Parser.unexpecting<T>(
 }
 
 /// ShellCheck's `notFollowedBy2`.
-@inline
 pub fn Parser.not_followed_by<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<()> {
     let trial = p.begin_fresh()
     let found = body(mut p) is .Some(_)
@@ -848,7 +838,6 @@ pub fn Parser.not_followed_by<T>(mut p: Parser, body: (mut Parser) -> Option<T> 
 
 /// The first of `count` alternatives that succeeds, each run by its index. A later
 /// one is tried only if the ones before it consumed nothing.
-@inline
 pub fn Parser.choice<T>(
     mut p: Parser,
     count: u64,
@@ -874,7 +863,6 @@ pub fn Parser.choice<T>(
 
 /// `choice` where only the alternatives whose bit is set in `able` can match. The others
 /// would fail like `refuse` does, because of the character here.
-@inline
 pub fn Parser.choice_among<T>(
     mut p: Parser,
     count: u64,
@@ -908,7 +896,6 @@ pub fn Parser.choice_among<T>(
 }
 
 /// `body` or nothing. The outer `Option` is failure, the inner one absence.
-@inline
 pub fn Parser.optional<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<Option<T>> {
     let mark = p.mark()
     let result = body(mut p)
@@ -920,7 +907,6 @@ pub fn Parser.optional<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { 
 }
 
 /// `body` until it fails without consuming.
-@inline
 pub fn Parser.many<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<Vec<T>> {
     let out: Vec<T> = []
     let before = p.error
@@ -943,7 +929,6 @@ pub fn Parser.many<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body
 }
 
 /// `many` for a parser whose results don't matter.
-@inline
 pub fn Parser.skip_many<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<()> {
     let first = true
     let before = p.error
@@ -962,7 +947,6 @@ pub fn Parser.skip_many<T>(mut p: Parser, body: (mut Parser) -> Option<T> from {
     .Some(())
 }
 
-@inline
 pub fn Parser.many1<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<Vec<T>> {
     let out: Vec<T> = []
     // The first item's error, which only a second item replaces.
@@ -986,7 +970,6 @@ pub fn Parser.many1<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { bod
 }
 
 /// `many1` for parts of a text, joined.
-@inline
 pub fn Parser.many1_text(mut p: Parser, body: (mut Parser) -> Option<str> from { body }) -> Option<str> {
     let out = ""
     let count: u64 = 0
@@ -1010,7 +993,6 @@ pub fn Parser.many1_text(mut p: Parser, body: (mut Parser) -> Option<str> from {
     .Some(out)
 }
 
-@inline
 pub fn Parser.sep_by1<T, U>(
     mut p: Parser,
     body: (mut Parser) -> Option<T> from { body },
@@ -1044,7 +1026,6 @@ pub fn Parser.sep_by1<T, U>(
 
 /// ShellCheck's `reluctantlyTill`: `body` until `end` or the end of input would come
 /// next, or until `body` fails without consuming.
-@inline
 pub fn Parser.until<T, U>(
     mut p: Parser,
     body: (mut Parser) -> Option<T> from { body },
@@ -1077,7 +1058,6 @@ pub fn Parser.until<T, U>(
     .Some(out)
 }
 
-@inline
 pub fn Parser.until1<T, U>(
     mut p: Parser,
     body: (mut Parser) -> Option<T> from { body },
@@ -1142,7 +1122,6 @@ pub fn Parser.close(mut p: Parser, scope: Scope, found: bool) {
 
 /// ShellCheck's `withContext`. The context stays on the stack if `body` fails after
 /// consuming, which is how it ends up in the message.
-@inline
 pub fn Parser.in_context<T>(
     mut p: Parser,
     move context: Context,
@@ -1155,7 +1134,6 @@ pub fn Parser.in_context<T>(
 }
 
 /// ShellCheck's `called`: says what `body` parses, for messages.
-@inline
 pub fn Parser.called<T>(mut p: Parser, name: str, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
     let scope = p.open(.Name { at: p.at, name: name.clone() })
     let result = body(mut p)
@@ -1164,7 +1142,6 @@ pub fn Parser.called<T>(mut p: Parser, name: str, body: (mut Parser) -> Option<T
 }
 
 /// ShellCheck's `subParse`: runs `body` on other input, then continues here.
-@inline
 pub fn Parser.within<T>(mut p: Parser, window: Window, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
     let index = p.index
     let end = p.end
@@ -1185,7 +1162,6 @@ pub fn Parser.within<T>(mut p: Parser, window: Window, body: (mut Parser) -> Opt
 
 /// ShellCheck's `readStringForParser`: the text `body` would consume, unparsed.
 /// Problems found on the way are forgotten, as it's parsed again later.
-@inline
 pub fn Parser.raw<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<Window> {
     let mark = p.mark()
     let outside = p.outside()
@@ -1205,7 +1181,6 @@ pub fn Parser.raw<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body 
 }
 
 /// ShellCheck's `forgetOnFailure`: like `attempt`, but it also forgets problems.
-@inline
 pub fn Parser.forgetting<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
     let outside = p.outside()
     let trial = p.begin()
@@ -1219,7 +1194,6 @@ pub fn Parser.forgetting<T>(mut p: Parser, body: (mut Parser) -> Option<T> from 
 }
 
 /// Whether `body` matches here, for a problem to report. Consumes nothing.
-@inline
 pub fn Parser.sees_ahead<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> bool {
     let trial = p.begin()
     let found = body(mut p) is .Some(_)
@@ -1229,7 +1203,6 @@ pub fn Parser.sees_ahead<T>(mut p: Parser, body: (mut Parser) -> Option<T> from 
 
 /// ShellCheck's `tryWithErrors`: like `attempt`, but a failure is reported as a
 /// syntax error of its own. For code in backticks and in arguments of `trap`.
-@inline
 pub fn Parser.with_errors<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
     let mark = p.mark()
     let before = p.error

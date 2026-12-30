@@ -88,7 +88,6 @@ priv fn text_value(mut p: Parser) -> Option<str> {
 }
 
 /// ShellCheck's `plainOrQuoted` for something that `accept` finds.
-@inline
 priv fn plain_or_quoted<T>(mut p: Parser, body: (mut Parser) -> Option<T> from { body }) -> Option<T> {
     let quoted = p.peek() == '"' || p.peek() == '\''
     let index = p.index

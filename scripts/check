@@ -63,7 +63,7 @@ def main():
     steps = [
         ("types", "blood", "check"),
         ("lint", "blood", "lint"),
-        ("tests", "blood", "test", "--all-reaching"),
+        ("tests", "blood", "test"),
         ("version", "scripts/check-version"),
         ("workflows", "scripts/check-workflows"),
         ("use as a dependency", "scripts/test-consumer"),
