@@ -52,7 +52,7 @@ def from_tests():
     found = []
     for path in sorted((SOURCE / "src").rglob("*.hs")):
         for definition in re.findall(r"^prop_\w+ *=(.*(?:\n[ \t]+.*)*)", path.read_text(), re.M):
-            for text in re.findall(r'"((?:[^"\\]|\\\s+\\|\\.)*)"', definition):
+            for text in re.findall(r'"((?:[^"\\]|\\\s+\\|\\\S)*)"', definition):
                 found.append(decode(text))
     return list(dict.fromkeys(found))
 
