@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/hemocyte/limulus/compare/v0.1.2...v0.1.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* say why a file can't be read like ShellCheck ([#13](https://github.com/hemocyte/limulus/issues/13)) ([a8e637a](https://github.com/hemocyte/limulus/commit/a8e637a4a135f3a4261263752ca076b8ed8b2aa6))
+
 ## [0.1.2](https://github.com/hemocyte/limulus/compare/v0.1.1...v0.1.2) (2026-12-29)
 
 
