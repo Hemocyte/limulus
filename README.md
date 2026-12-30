@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" width="128" alt="The logo of Limulus, a horseshoe crab">
+
 # Limulus
 
 Limulus finds mistakes in shell scripts. It's a port of [ShellCheck](https://www.shellcheck.net) 0.12.0 to

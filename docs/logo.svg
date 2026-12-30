@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <title>Limulus</title>
+  <rect width="1024" height="1024" rx="150" fill="#0a4d8c"/>
+  <path fill="#8ecbff" stroke="#8ecbff" stroke-width="20" stroke-linejoin="round" d="M364 640C364 584 436 562 512 562C588 562 660 584 660 640L668 676L632 690L638 728L598 738L582 780H442L426 738L386 728L392 690L356 676Z"/>
+  <path fill="none" stroke="#8ecbff" stroke-width="44" stroke-linecap="round" stroke-linejoin="round" d="M512 770V912"/>
+  <path fill="#fff3ec" d="M512 110C752 110 868 262 860 452C856 576 820 680 776 752C756 782 716 766 716 734C716 640 700 580 656 544C616 516 566 506 512 506C458 506 408 516 368 544C324 580 308 640 308 734C308 766 268 782 248 752C204 680 168 576 164 452C156 262 272 110 512 110Z"/>
+  <path fill="none" stroke="#0a4d8c" stroke-width="44" stroke-linecap="round" stroke-linejoin="round" d="M512 200V400"/>
+  <path fill="none" stroke="#0a4d8c" stroke-width="44" stroke-linecap="round" stroke-linejoin="round" d="M380 206C318 254 280 318 268 400M644 206C706 254 744 318 756 400"/>
+</svg>
