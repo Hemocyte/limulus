@@ -59,7 +59,7 @@ install -m 755 "limulus-$version-$platform/limulus" ~/.local/bin/
 The program for macOS isn't notarized. If you download it with a browser, macOS blocks it until you run
 `xattr -d com.apple.quarantine` on it.
 
-To build it yourself, install Blood 0.0.23 and `clang`, and run `scripts/build` in a clone of this repository.
+To build it yourself, install Blood 0.0.28 and `clang`, and run `scripts/build` in a clone of this repository.
 It writes `build/limulus`.
 
 ## Use
@@ -182,7 +182,7 @@ Dep { name: "limulus", source: .Git { url: "https://github.com/hemocyte/limulus.
 
 <!-- x-release-please-end -->
 
-This version is built and tested with Blood 0.0.23. This prints the findings in a script:
+This version is built and tested with Blood 0.0.28. This prints the findings in a script:
 
 ```blood
 let options = limulus.Options { filename: "deploy.sh", shell: .Some(.Sh), excluded: [2086] }

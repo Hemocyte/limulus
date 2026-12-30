@@ -101,6 +101,7 @@ priv fn reason(path: str, error: std.sys.IoError) -> str {
     let why = match error.kind {
         .NotFound => "does not exist (No such file or directory)"
         .Denied => "permission denied (Permission denied)"
+        .NotPermitted => "permission denied (Operation not permitted)"
         .IsDir => "inappropriate type (is a directory)"
         .NotDir => "inappropriate type (Not a directory)"
         .Other(code) if code == std.os.ELOOP => "invalid argument (Symbolic link loop)"

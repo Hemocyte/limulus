@@ -19,6 +19,8 @@ def main():
     parser.add_argument("--tag")
     options = parser.parse_args()
     env = {**os.environ, "PATH": f"{os.environ.get('PATH', '')}:{pathlib.Path.home() / '.blood/bin'}"}
+    # Outside this directory, Blood would use the default version of this computer.
+    env["BLOOD_TOOLCHAIN"] = re.search(r'toolchain: "(.*?)"', (ROOT / "workspace.blood").read_text())[1]
     if options.tag:
         source = [GITHUB, "--tag", options.tag]
     else:

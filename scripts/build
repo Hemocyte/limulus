@@ -16,8 +16,6 @@ if [ "$(uname -s)" = Linux ]; then
     echo "build: there's no static C library here, so the program needs the one of this system" >&2
   fi
 fi
-# Downloads what package.lock names, when it isn't there yet.
-blood pkg fetch > /dev/null
 # The linker warns about `dlopen` in a static program. Blood only asks it whether a library is
 # loaded, so that's fine. The output only matters after a failure.
 if ! blood build packages/limulus_cli --release -o "$out" > "$work/log" 2>&1; then

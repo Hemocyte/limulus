@@ -12,7 +12,7 @@ message, belongs in [ShellCheck](https://github.com/koalaman/shellcheck) first. 
 
 You need Linux on x86-64 or arm64, or a Mac with Apple silicon, and these:
 
-- Blood 0.0.23, which its [install script](https://github.com/anomalyco/blood/tree/v0.0.23/tools/install) can
+- Blood 0.0.28, which its [install script](https://github.com/anomalyco/blood/tree/v0.0.28/tools/install) can
   get for you
 - `clang`, `git`, `curl` and Python 3.11 or newer
 - for `scripts/benchmark` and the full check, GNU `time` in `/usr/bin/time`
@@ -72,7 +72,7 @@ Never run a script from the corpus. The scripts are other people's, and Limulus 
 | Command | What it does |
 | --- | --- |
 | `scripts/check` | Everything below, which takes more than an hour, because ShellCheck is slow on some scripts. `--quick` does a part of the comparisons, and `--job 2/8` the second of eight parts of everything. |
-| `blood check`, `blood lint`, `blood test --all-reaching` | Types, lints and unit tests |
+| `blood check`, `blood lint`, `blood test` | Types, lints and unit tests |
 | `scripts/check-version` | Whether all files have the same version |
 | `scripts/check-workflows` | actionlint and zizmor on the GitHub workflows, and Limulus on the shell scripts here |
 | `scripts/test-consumer` | Builds a small project that has Limulus as a Git dependency. It takes the last commit, so commit first. |
