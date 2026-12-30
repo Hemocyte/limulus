@@ -1,0 +1,7 @@
+namespace limulus_cli
+
+test "reason names what the system refuses in ShellCheck's words" {
+    // macOS gives EPERM for folders that a program has no access to. ShellCheck tells it from EACCES.
+    assert reason("a.sh", std.sys.IoError { kind: .NotPermitted, path: "" }) == "a.sh: openBinaryFile: permission denied (Operation not permitted)"
+    assert reason("a.sh", std.sys.IoError { kind: .Denied, path: "" }) == "a.sh: openBinaryFile: permission denied (Permission denied)"
+}
