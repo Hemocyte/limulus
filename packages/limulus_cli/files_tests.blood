@@ -1,7 +1,13 @@
 namespace limulus_cli
 
-test "reason names what the system refuses in ShellCheck's words" {
+test "described uses the words of ShellCheck's program" {
     // macOS gives EPERM for folders that a program has no access to. ShellCheck tells it from EACCES.
-    assert reason("a.sh", std.sys.IoError { kind: .NotPermitted, path: "" }) == "a.sh: openBinaryFile: permission denied (Operation not permitted)"
-    assert reason("a.sh", std.sys.IoError { kind: .Denied, path: "" }) == "a.sh: openBinaryFile: permission denied (Permission denied)"
+    assert described(.NotPermitted) == "permission denied (Operation not permitted)"
+    assert described(.Denied) == "permission denied (Permission denied)"
+    assert described(.IsDir) == "inappropriate type (Is a directory)"
+    assert described(.Invalid) == "invalid argument (Invalid argument)"
+    assert described(.Other(std.os.EIO)) == "hardware fault (I/O error)"
+    assert described(.Other(std.os.EBADF)) == "invalid argument (Bad file descriptor)"
+    assert described(.Other(std.os.EMFILE)) == "resource exhausted (No file descriptors available)"
+    assert described(.Other(ENXIO)) == "does not exist (No such device or address)"
 }

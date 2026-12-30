@@ -38,7 +38,8 @@ def command(line, place):
     stdin = b""
     if "<" in words:
         at = words.index("<")
-        stdin = (place / words[at + 1]).read_bytes()
+        source = place / words[at + 1]
+        stdin = source if source.is_dir() else source.read_bytes()
         words = words[:at] + words[at + 2 :]
     return env, words, stdin
 

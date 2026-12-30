@@ -28,10 +28,16 @@ def build():
 
 def execute(program, args, cwd, stdin=b"", env=None, limited=False):
     limit = (lambda: resource.setrlimit(resource.RLIMIT_DATA, (MOST_MEMORY, MOST_MEMORY))) if limited else None
+    # Python can't open a directory as a file, but a shell can.
+    place = os.open(stdin, os.O_RDONLY) if isinstance(stdin, pathlib.Path) else None
+    source = {"input": stdin} if place is None else {"stdin": place}
     try:
-        run = subprocess.run([program, *args], cwd=cwd, input=stdin, capture_output=True, env=env or ENV, timeout=TIMEOUT, preexec_fn=limit)
+        run = subprocess.run([program, *args], cwd=cwd, **source, capture_output=True, env=env or ENV, timeout=TIMEOUT, preexec_fn=limit)
     except subprocess.TimeoutExpired:
         return Output(b"", b"timed out", -1000)
+    finally:
+        if place is not None:
+            os.close(place)
     if limited and b"Unable to commit" in run.stderr:
         return Output(b"", b"out of memory", -9)
     return Output(run.stdout, run.stderr, run.returncode)
