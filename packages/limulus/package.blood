@@ -1,6 +1,6 @@
 Package {
     name: "limulus"
-    version: "0.1.3"
+    version: "0.1.4"
     caps: []
     deps: [
         Dep { name: "analysis", source: .Workspace }

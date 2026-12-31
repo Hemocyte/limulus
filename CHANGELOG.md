@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/hemocyte/limulus/compare/v0.1.3...v0.1.4) (2026-12-31)
+<!-- birgus: 9e9d5176a4c56f52ed70e84b23d6ea5a84d9b540 -->
+
+### Bug Fixes
+
+* complete the documentation on updates, CI and mistakes in config files ([#24](https://github.com/hemocyte/limulus/issues/24)) ([9e9d517](https://github.com/hemocyte/limulus/commit/9e9d5176a4c56f52ed70e84b23d6ea5a84d9b540))
+
 ## [0.1.3](https://github.com/hemocyte/limulus/compare/v0.1.2...v0.1.3) (2026-12-30)
 
 
