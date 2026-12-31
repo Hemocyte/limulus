@@ -99,7 +99,7 @@ jobs:
       - name: Install Limulus
         working-directory: ${{ runner.temp }}
         run: |
-          version=0.1.3
+          version=0.1.4
           name=limulus-$version-linux-x64
           curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/$name.tar.gz"
           curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/SHA256SUMS"
