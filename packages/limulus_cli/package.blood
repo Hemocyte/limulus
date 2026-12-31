@@ -1,6 +1,6 @@
 Package {
     name: "limulus_cli"
-    version: "0.1.3" // x-release-please-version
+    version: "0.1.3"
     entry: "limulus_cli.main"
     caps: [.Env, .Fs, .Scheduler, .Stdio]
     deps: [

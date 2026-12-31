@@ -9,8 +9,6 @@ The package `limulus` finds problems in a script. It does no I/O and needs no ca
 
 This command adds it to a Blood project:
 
-<!-- x-release-please-start-version -->
-
 ```sh
 blood pkg add https://github.com/hemocyte/limulus.git --tag v0.1.3 --path packages/limulus
 ```
@@ -21,8 +19,6 @@ the line yourself, run `blood pkg lock` after it.
 ```blood
 Dep { name: "limulus", source: .Git { url: "https://github.com/hemocyte/limulus.git", tag: "v0.1.3", path: "packages/limulus" } }
 ```
-
-<!-- x-release-please-end -->
 
 This version is built and tested with Blood 0.0.28.
 

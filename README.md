@@ -36,8 +36,6 @@ under the GPL, version 3, like ShellCheck.
 There are programs for Linux on x86-64 and arm64, which run on any distribution, and for Macs with Apple
 silicon and macOS 15 or newer. Set `platform` to `linux-x64`, `linux-arm64` or `macos-arm64`:
 
-<!-- x-release-please-start-version -->
-
 ```sh
 version=0.1.3
 platform=linux-x64
@@ -49,8 +47,6 @@ tar -xzf "limulus-$version-$platform.tar.gz"
 mkdir -p ~/.local/bin
 install -m 755 "limulus-$version-$platform/limulus" ~/.local/bin/
 ```
-
-<!-- x-release-please-end -->
 
 [Install](https://hemocyte.github.io/limulus/install/) also explains how to check where a program was built, and
 how to build it yourself.
