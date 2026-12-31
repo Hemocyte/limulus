@@ -57,9 +57,11 @@ limulus --exclude SC2086 deploy.sh
 limulus --severity warning deploy.sh
 ```
 
-A [comment in the script](in-a-script.md) does this for one file or command, and a
-[config file](config-files.md) for a whole project. There are also [optional checks](optional-checks.md), which
-only run if you ask for them:
+A [comment in the script](in-a-script.md) can also leave out a code, for the whole file or one command. A
+[config file](config-files.md) does that for a whole project. The severity only goes on the command line or in
+[`SHELLCHECK_OPTS`](environment-variables.md).
+
+There are also [optional checks](optional-checks.md), which only run if you ask for them:
 
 ```sh
 limulus --enable all deploy.sh

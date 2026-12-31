@@ -29,7 +29,7 @@ command, it counts for the whole file. To have it count for only the first comma
 | `external-sources=false` | Doesn't read [sourced files](sourced-files.md), even if the command line allows it |
 | `extended-analysis=false` | Turns data flow analysis off, which some findings need. `local` keeps it, but doesn't follow it into sourced files |
 
-`shell` and `extended-analysis` only work for the whole file.
+`enable`, `shell` and `extended-analysis` only work for the whole file, so before the first command.
 
 One comment can have several settings, with spaces between them. Put quotes around a path with spaces. A second
 `#` starts a note for people.

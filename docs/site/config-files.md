@@ -20,8 +20,8 @@ disable=SC2059,SC2034
 enable=check-extra-masked-returns
 ```
 
-It has the same settings as [comments in a script](in-a-script.md), one or more on a line. `source` doesn't make
-sense here, and `external-sources=true` only works here.
+It has the same settings as [comments in a script](in-a-script.md), one or more on a line, except for `source`.
+`external-sources=true` only works in a config file.
 
 Limulus uses the file that `--rcfile` names, or the first of these that exists:
 
@@ -45,7 +45,7 @@ Put all codes on one line, because only the last `shellcheck.disable` for a scri
 have a comment after it.
 
 As usual for `.editorconfig`, Limulus reads the ones in all directories above the script, up to the first with
-`root = true`.
+`root = true`. It also reads `editorconfig.ini` in `$XDG_CONFIG_HOME`, or else in `~/.config`.
 
 ## What wins
 
