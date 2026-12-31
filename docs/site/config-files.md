@@ -47,6 +47,15 @@ have a comment after it.
 As usual for `.editorconfig`, Limulus reads the ones in all directories above the script, up to the first with
 `root = true`. It also reads `editorconfig.ini` in `$XDG_CONFIG_HOME`, or else in `~/.config`.
 
+## Mistakes in them
+
+A mistake is a finding, whose place is in the config file:
+
+| Code | What's wrong |
+| --- | --- |
+| SC1107 | There's no such setting. Limulus ignores it, and uses the others |
+| SC1134 | A setting has a value that's wrong. Limulus uses nothing from that file |
+
 ## What wins
 
 Codes and optional checks from the command line, the config files and the script are added together. When they

@@ -20,6 +20,11 @@ text = "version={version}"
 stable = true
 
 [[files]]
+path = "docs/site/use.md"
+text = "version={version}"
+stable = true
+
+[[files]]
 path = "docs/site/library.md"
 text = ["--tag v{version}", 'tag: "v{version}"']
 stable = true

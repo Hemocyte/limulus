@@ -42,8 +42,7 @@ run could have put something else in it.
 
 [birgus.toml](../birgus.toml) names the files, and `scripts/check-version` fails if they disagree. Each
 `package.blood` needs its own version, because Blood writes `0.1.0` in the `package.lock` of a project if there is
-none. The README, `docs/site/install.mdx` and `docs/site/library.md` keep the last stable version during a
-prerelease.
+none. The README and the pages in `docs/site` keep the last stable version during a prerelease.
 
 `birgus preview` shows the next version and every line that would change.
 
