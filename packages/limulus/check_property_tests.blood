@@ -36,7 +36,7 @@ test "a finding has a code, severity, message, position and fix" {
 }
 
 test "a script nested too deeply gives one finding that says so" {
-    // The default limit is for programs. A test build needs more stack for each level.
+    // Blood: a test build needs more stack for each call, so the limit for programs doesn't fit.
     let parsed = shell.parse_script(std.text.repeat("$$(", 300), shell.ParseOptions { max_depth: 100 })
     let found = findings(parsed, Options {})
     assert [f.code for f in found] == [1072]
