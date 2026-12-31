@@ -30,10 +30,10 @@ def main():
         env["BLOOD_PKG_ALLOW_LOCAL"] = "1"
         if subprocess.run(["git", "status", "--porcelain", "packages"], cwd=ROOT, check=True, capture_output=True).stdout:
             print("test-consumer: this uses the last commit, without the changes since", file=sys.stderr)
-    # The README has a part of the program as its example.
-    example = re.findall(r"(?s)```blood\n(let .*?)```", (ROOT / "README.md").read_text())
+    # The page on the library has a part of the program as its example.
+    example = re.findall(r"(?s)```blood\n(let .*?)```", (ROOT / "docs/site/library.md").read_text())
     if len(example) != 1 or re.sub("(?m)^(?=.)", "    ", example[0]) not in (PROJECT / "main.blood").read_text():
-        sys.exit("test-consumer: the example in the README isn't in tests/consumer/main.blood")
+        sys.exit("test-consumer: the example in docs/site/library.md isn't in tests/consumer/main.blood")
     with tempfile.TemporaryDirectory(prefix="limulus-consumer-") as place:
 
         def run(*command, **more):

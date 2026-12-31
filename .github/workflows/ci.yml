@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: hemocyte/.github/actions/setup-blood@a4e21d9310dcd256d2c93462d1ff80624b07d4cf # v0.1.0
+      - uses: hemocyte/.github/actions/setup-blood@49e9136ecc24b9b19838de623f99b74e14c25c3d # v0.2.0
         with:
           cache: 'true'
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -48,6 +48,19 @@ jobs:
           path: .tools/log
           include-hidden-files: true
           retention-days: 7
+
+  # Builds the whole site with the pages in docs/site.
+  docs:
+    name: Documentation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hemocyte/.github/actions/check-docs@49e9136ecc24b9b19838de623f99b74e14c25c3d # v0.2.0
 
   # Checks the title, which becomes the commit on main, and birgus.toml with the versions in the files.
   birgus:
@@ -81,7 +94,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [check, birgus, full]
+    needs: [check, docs, birgus, full]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -100,6 +113,7 @@ jobs:
             if [ "$result" != "$wanted" ]; then status=1; fi
           }
           expect check true
+          expect docs true
           expect birgus "$PULL_REQUEST"
           expect full "$RELEASE"
           exit "$status"
