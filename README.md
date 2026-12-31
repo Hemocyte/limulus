@@ -31,16 +31,12 @@ version of Blood if you build it yourself.
 There are programs for Linux on x86-64 and arm64, which run on any distribution, and for Macs with Apple
 silicon and macOS 15 or newer. Set `platform` to `linux-x64`, `linux-arm64` or `macos-arm64`:
 
-<!-- x-release-please-start-version -->
-
 ```sh
 version=0.1.3
 platform=linux-x64
 curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/limulus-$version-$platform.tar.gz"
 curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/SHA256SUMS"
 ```
-
-<!-- x-release-please-end -->
 
 Check the download before you use it. The first command compares its SHA-256. The second needs the
 [GitHub CLI](https://cli.github.com), and checks that a workflow of this repository built it:
@@ -169,8 +165,6 @@ another one, please [report it](https://github.com/hemocyte/limulus/issues/new?t
 The package `limulus` finds problems in a script. It does no I/O and needs no capabilities. Add it to a Blood
 project with this command:
 
-<!-- x-release-please-start-version -->
-
 ```sh
 blood pkg add https://github.com/hemocyte/limulus.git --tag v0.1.3 --path packages/limulus
 ```
@@ -181,8 +175,6 @@ the line yourself, run `blood pkg lock` after it.
 ```blood
 Dep { name: "limulus", source: .Git { url: "https://github.com/hemocyte/limulus.git", tag: "v0.1.3", path: "packages/limulus" } }
 ```
-
-<!-- x-release-please-end -->
 
 This version is built and tested with Blood 0.0.28. This prints the findings in a script:
 
