@@ -31,8 +31,8 @@ and later ones about one.
    `docs: ...`, `test: ...`, `refactor: ...`, `build: ...`, `ci: ...`, `chore: ...`, `style: ...` or
    `revert: ...`. A `!` before the colon marks a breaking change.
 
-CI runs the quick check on every platform. If you haven't contributed before, or aren't a collaborator, it
-waits for a maintainer to approve the run.
+CI runs the quick check on every platform, and builds the site with the pages in `docs/site`. If you haven't
+contributed before, or aren't a collaborator, it waits for a maintainer to approve the run.
 
 If GitHub has no Mac free for 15 minutes, that check fails, and starts again by itself.
 
@@ -62,6 +62,9 @@ Never run a script from the corpus. The scripts are other people's, and Limulus 
 | [editorconfig](packages/editorconfig) | Settings from `.editorconfig`. |
 | [limulus_cli](packages/limulus_cli) | The program. Only this package reads files. |
 
+- [docs/site](docs/site) has the pages of [hemocyte.github.io/limulus](https://hemocyte.github.io/limulus/). A
+  change to them is on the site after the next release. To look at it before,
+  [run the site](https://github.com/hemocyte/hemocyte.github.io#look-at-it) with your copy.
 - [docs/decisions.md](docs/decisions.md) has the reasons behind the design.
 - [docs/blood-issues.md](docs/blood-issues.md) has the problems with Blood that the code works around.
 - [docs/upstream-tests.md](docs/upstream-tests.md) accounts for each of ShellCheck's own tests.

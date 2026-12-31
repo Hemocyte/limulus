@@ -1,0 +1,63 @@
+---
+title: Speed
+description: How much time and memory Limulus and ShellCheck take for the same scripts.
+---
+
+This is Limulus and ShellCheck 0.12.0 on the same scripts, with the same findings. The bars show how long each
+takes, so shorter is better.
+
+{/* benchmark */}
+
+<Bars title="A typical script, 54 lines" rows={[
+  { name: "ShellCheck", value: 12.4, text: "12.4 ms" },
+  { name: "Limulus", value: 1.13, text: "1.13 ms", main: true },
+]} />
+
+<Bars title="A large script, 1,633 lines" rows={[
+  { name: "ShellCheck", value: 1450, text: "1.45 s" },
+  { name: "Limulus", value: 22.2, text: "22.2 ms", main: true },
+]} />
+
+<Bars title="202 scripts, 27,820 lines" rows={[
+  { name: "ShellCheck", value: 11700, text: "11.7 s" },
+  { name: "Limulus, one thread", value: 205, text: "205 ms", main: true },
+  { name: "Limulus, 6 threads", value: 76.3, text: "76.3 ms", main: true },
+]} />
+
+| Scripts | | ShellCheck | Limulus | Limulus is |
+| --- | --- | ---: | ---: | ---: |
+| An empty script | Time | 1.79 ms | 0.68 ms | 2.6x faster |
+| | Processor time | 1.71 ms | 0.60 ms | 2.8x less |
+| | Memory | 8.9 MiB | 2.6 MiB | 3.4x less |
+| A typical script, 54 lines | Time | 12.4 ms | 1.13 ms | 11x faster |
+| | Processor time | 12.3 ms | 1.03 ms | 12x less |
+| | Memory | 12.7 MiB | 2.6 MiB | 4.8x less |
+| A large script, 1,633 lines | Time | 1.45 s | 22.2 ms | 65x faster |
+| | Processor time | 1.46 s | 22.1 ms | 66x less |
+| | Memory | 204 MiB | 9.2 MiB | 22x less |
+| 202 scripts, 27,820 lines | Time, one thread | 11.7 s | 205 ms | 57x faster |
+| | Processor time, one thread | 11.7 s | 205 ms | 57x less |
+| | Memory, one thread | 553 MiB | 23.2 MiB | 24x less |
+| | Time | 11.7 s | 76.3 ms | 154x faster |
+| | Processor time | 11.7 s | 243 ms | 48x less |
+| | Memory | 553 MiB | 33.5 MiB | 17x less |
+| Size of the program | | 8.0 MiB | 3.0 MiB | 2.7x smaller |
+
+Checking each of those 202 scripts alone was 4.4 to 106 times as fast with Limulus, with a median of 16.
+
+Measured on 2026-12-26 on an Intel Core i5-9500T with 6 cores and Ubuntu 26.04.1 LTS. ShellCheck is the official program of release 0.12.0, and Limulus 0.1.0 was built with Blood 0.0.23 in the same way as the released programs. Both ran with `--norc -f json1`.
+
+{/* /benchmark */}
+
+## Where the time goes
+
+Data flow analysis is one reason for the difference. Without it (`--extended-analysis=false`), those 202 scripts
+take ShellCheck 6.7 s instead of 11.7 s, and Limulus 162 ms instead of 205 ms on one thread. Limulus also checks
+several scripts at once, and ShellCheck one after the other.
+
+## Which scripts
+
+The scripts are from public repositories, which
+[corpus/scripts.tsv](https://github.com/hemocyte/limulus/blob/main/corpus/scripts.tsv) lists. The typical one has
+the median size, and the large one is larger than 99% of the others. `scripts/benchmark` in the repository measures
+the table again, except for the numbers without data flow analysis.

@@ -1,0 +1,24 @@
+---
+title: Differences from ShellCheck
+description: Where Limulus does something else than ShellCheck 0.12.0 on purpose.
+---
+
+The output and the exit status are the same, byte for byte. Before each release, a comparison covers 2,600
+scripts from ShellCheck's own tests, 4,052 scripts from public repositories, 3,843 from Dockerfiles, and
+random changes of those. It only allows these differences:
+
+- `--help`, `--version` and one error message name Limulus, which has a version number of its own.
+- A script that is nested too deeply gets one finding, SC1072, that says so. The limit is about 300 command
+  substitutions inside each other, or 2,400 `&&` in one list. ShellCheck goes on, and needs gigabytes of
+  memory for scripts nested a few thousand levels.
+- The same goes for scripts that take the parser too long, such as 18 nested `$((` that could each also be a
+  subshell in a command substitution. ShellCheck takes a minute for 15 of those, and about three times as long
+  for each level more.
+- ShellCheck crashes on `return ""`, on `--exclude SC`, and on lists of files that aren't UTF-8. Limulus
+  reports the problem or goes on.
+- ShellCheck runs out of memory on some scripts of a few hundred kB, such as large `configure` scripts.
+- Half of a surrogate pair, which isn't valid UTF-8, becomes U+FFFD.
+
+[known-differences.toml](https://github.com/hemocyte/limulus/blob/main/docs/known-differences.toml) has the
+cause and evidence for each. If you find another one, please
+[report it](https://github.com/hemocyte/limulus/issues/new?template=differs.yml).

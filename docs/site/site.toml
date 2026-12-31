@@ -1,0 +1,24 @@
+# How https://hemocyte.github.io/limulus/ looks, and the order of its pages. The README of
+# https://github.com/hemocyte/hemocyte.github.io explains the fields.
+name = "Limulus"
+description = "Finds mistakes in shell scripts, as a program and as a library."
+
+[colors]
+dark = "#0a4d8c"
+bright = "#8ecbff"
+
+[[sidebar]]
+label = "Start"
+pages = ["install", "use", "sourced-files"]
+
+[[sidebar]]
+label = "Configuration"
+pages = ["in-a-script", "config-files", "environment-variables"]
+
+[[sidebar]]
+label = "Reference"
+pages = ["options", "optional-checks", "formats", "exit-status", "library"]
+
+[[sidebar]]
+label = "About"
+pages = ["speed", "differences"]
