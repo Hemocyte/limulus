@@ -65,6 +65,7 @@ def main():
         ("lint", "blood", "lint"),
         ("tests", "blood", "test"),
         ("version", "scripts/check-version"),
+        ("documentation", "scripts/test-docs"),
         ("workflows", "scripts/check-workflows"),
         ("use as a dependency", "scripts/test-consumer"),
         ("upstream tests", "scripts/port-tests", "--check"),

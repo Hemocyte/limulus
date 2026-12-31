@@ -81,10 +81,39 @@ only what POSIX has. It takes the first of these that says something:
 A script without any of these gets the finding SC2148. That includes one that ends in `.sh`, since any shell can
 be meant.
 
-## In CI and other tools
+## In CI
 
-Limulus fails if there are findings, and [exit status](exit-status.md) has the details. Other programs can read
-the [formats](formats.md) `json1`, `checkstyle` and `gcc`.
+Limulus fails if there are findings, so a job only has to install and run it. [Exit status](exit-status.md) has the
+details. This is a workflow for GitHub Actions:
+
+```yaml title=".github/workflows/scripts.yml"
+name: Scripts
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  limulus:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Limulus
+        working-directory: ${{ runner.temp }}
+        run: |
+          version=0.1.3
+          name=limulus-$version-linux-x64
+          curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/$name.tar.gz"
+          curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/SHA256SUMS"
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar -xzf "$name.tar.gz"
+          sudo install "$name/limulus" /usr/local/bin/
+      - run: limulus scripts/*.sh
+```
+
+Other systems need the same commands.
+
+## In other tools
+
+Other programs can read the [formats](formats.md) `json1`, `checkstyle` and `gcc`.
 
 Tools that let you choose the `shellcheck` program can run Limulus instead. For example,
 [actionlint](https://github.com/rhysd/actionlint) checks the scripts in GitHub workflows with it:
