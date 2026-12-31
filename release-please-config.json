@@ -10,6 +10,8 @@
     ".": {
       "extra-files": [
         "README.md",
+        "docs/site/install.mdx",
+        "docs/site/library.md",
         "packages/limulus_cli/main.blood",
         { "type": "generic", "path": "packages/*/package.blood", "glob": true }
       ]

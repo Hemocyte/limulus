@@ -1,0 +1,92 @@
+---
+title: Use
+description: How to check shell scripts, fix what's found, and choose what counts.
+---
+
+Give Limulus one script, or several:
+
+```sh
+limulus deploy.sh
+limulus scripts/*.sh
+```
+
+With `-` it reads standard input:
+
+```sh
+limulus - < deploy.sh
+```
+
+## Read a finding
+
+```console
+$ limulus deploy.sh
+
+In deploy.sh line 3:
+cd $target
+^--------^ SC2164 (warning): Use 'cd ... || exit' or 'cd ... || return' in case cd fails.
+   ^-----^ SC2086 (info): Double quote to prevent globbing and word splitting.
+
+Did you mean:
+cd "$target" || exit
+
+For more information:
+  https://www.shellcheck.net/wiki/SC2164 -- Use 'cd ... || exit' or 'cd ... |...
+  https://www.shellcheck.net/wiki/SC2086 -- Double quote to prevent globbing ...
+```
+
+A finding has the code of the check, the severity and what's wrong. The severities are `error`, `warning`, `info`
+and `style`. For many findings Limulus also suggests a fix. The
+[ShellCheck wiki](https://www.shellcheck.net/wiki/) explains each code.
+
+## Fix what it can
+
+The format `diff` has the fixes as a patch, which Git can apply:
+
+```sh
+limulus -f diff deploy.sh | git apply
+```
+
+Read the patch before you apply it, because a fix can change what the script does.
+
+## Choose what counts
+
+Leave out a code, or everything below a severity:
+
+```sh
+limulus --exclude SC2086 deploy.sh
+limulus --severity warning deploy.sh
+```
+
+A [comment in the script](in-a-script.md) does this for one file or command, and a
+[config file](config-files.md) for a whole project. There are also [optional checks](optional-checks.md), which
+only run if you ask for them:
+
+```sh
+limulus --enable all deploy.sh
+```
+
+## Name the shell
+
+What's right depends on the shell. Limulus knows `sh`, `bash`, `dash`, `ksh` and `busybox`, where `sh` means
+only what POSIX has. It takes the first of these that says something:
+
+1. the option `--shell`
+2. a comment such as `# shellcheck shell=bash` in the script
+3. `shell=bash` in a [config file](config-files.md)
+4. the shebang, such as `#!/bin/bash`
+5. the end of the file's name, which can be `.bash`, `.bats`, `.dash`, `.ksh` or `.envrc`
+
+A script without any of these gets the finding SC2148. That includes one that ends in `.sh`, since any shell can
+be meant.
+
+## In CI and other tools
+
+Limulus fails if there are findings, and [exit status](exit-status.md) has the details. Other programs can read
+the [formats](formats.md) `json1`, `checkstyle` and `gcc`.
+
+Tools that let you choose the `shellcheck` program can run Limulus instead. For example,
+[actionlint](https://github.com/rhysd/actionlint) checks the scripts in GitHub workflows with it:
+
+```sh
+actionlint -shellcheck limulus
+```

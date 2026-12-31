@@ -14,7 +14,8 @@ version, which the README has. Below 1.0, a breaking change raises the minor ver
 4. The workflow [release.yml](../.github/workflows/release.yml) does the rest. It makes the tag and a draft
    release. Then it builds and tests the programs on each platform, and builds the project in `tests/consumer`
    with the new tag from GitHub. At the end it adds the archives, `SHA256SUMS` and attestations, and publishes
-   the release.
+   the release. Then it starts the build of [the documentation](https://hemocyte.github.io/limulus/), which
+   shows the pages of the newest release.
 
 Nothing can change in a release after it's published, and nobody can move or delete its tag.
 
@@ -34,13 +35,15 @@ run could have put something else in it.
 - **After the tag exists, and the code is wrong**, delete the draft release and fix it in a pull request. The
   fix gets the next patch version, because the tag has to stay.
 - **When publishing failed halfway**, run it again as long as the release is a draft. It replaces the files.
+- **When only the job for the documentation failed**, the release is fine. The site is also built once a day.
 
 ## Where the version is
 
 `scripts/check-version` lists the files and fails if they disagree. Each `package.blood` needs its own,
 because Blood writes `0.1.0` in the `package.lock` of a project if there is none. release-please knows the
-lines by the comment `x-release-please-version`, or in the README by the comments around a block. It changes
-every version number inside such a block, so the version of Blood has to be outside.
+lines by the comment `x-release-please-version`, or in the README, `docs/site/install.mdx` and
+`docs/site/library.md` by the comments around a block. It changes every version number inside such a block, so
+the version of Blood has to be outside.
 
 `.release-please-manifest.json` has the last release. It's empty before the first one.
 
@@ -56,5 +59,5 @@ on `main`. [hemocyte/.github](https://github.com/hemocyte/.github) has the setti
 Each action is pinned to a commit. Dependabot opens one pull request a week for newer ones. Some come from
 hemocyte/.github, which all repositories of Hemocyte share.
 
-To change Blood, change `workspace.blood`, and the version in the README and in CONTRIBUTING.md. The workflows
-install the version that `workspace.blood` names.
+To change Blood, change `workspace.blood`, and the version in `docs/site/install.mdx`, `docs/site/library.md`
+and CONTRIBUTING.md. The workflows install the version that `workspace.blood` names.

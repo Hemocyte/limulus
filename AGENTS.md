@@ -22,7 +22,8 @@ Never push to `main`.
 - Run `scripts/check --quick` before you open a pull request, and give it a title that's a conventional
   commit.
 - Files that a script writes: `*_tests.blood` where the first lines say so, `docs/upstream-tests.md`,
-  `packages/unicode/table.blood`, and the table and charts for speed. Change the script instead.
+  `packages/unicode/table.blood`, and the part of `docs/site/speed.mdx` with the table and charts. Change the
+  script instead.
 - Keep the version in all files as it is. release-please changes it.
 - Give actions in workflows as a full commit with the version in a comment. Pass titles, branch names and
   other outside text to shell commands in environment variables.
