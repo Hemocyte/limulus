@@ -26,7 +26,7 @@ def main():
     else:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
         source = [f"file://{ROOT}", "--rev", commit]
-        # Blood asks for this before packages from this computer may use others from here.
+        # Blood: it asks for this before packages from this computer may use others from here.
         env["BLOOD_PKG_ALLOW_LOCAL"] = "1"
         if subprocess.run(["git", "status", "--porcelain", "packages"], cwd=ROOT, check=True, capture_output=True).stdout:
             print("test-consumer: this uses the last commit, without the changes since", file=sys.stderr)

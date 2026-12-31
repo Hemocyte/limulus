@@ -79,8 +79,9 @@ Blood, by the author of Limulus.
   for, and [plan.blood](../packages/checks/plan.blood) skips it everywhere else. The tests run every check on
   every node, and fail if one finds something at a kind that it doesn't name.
 - **Regular expressions** go through `posix_regex`. In ShellCheck's `regex-tdfa`, `^` and `$` match at every
-  line and `[^a]` doesn't match a newline. Blood's `regex` takes the longest match too, but doesn't treat
-  lines that way. Patterns that run for nearly every word are written out as functions.
+  line and `[^a]` doesn't match a newline. Blood's `regex` has a mode for lines, but not for POSIX syntax, and
+  the groups in a match aren't the ones that POSIX wants. Patterns that run for nearly every word are written
+  out as functions.
 
 ## Library
 

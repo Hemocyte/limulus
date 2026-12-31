@@ -60,3 +60,4 @@ hemocyte/.github, which all repositories of Hemocyte share.
 
 To change Blood, change `workspace.blood`, and the version in `docs/site/install.mdx`, `docs/site/library.md`
 and CONTRIBUTING.md. The workflows install the version that `workspace.blood` names.
+[These steps](../.claude/skills/hemocyte-blood/references/upgrade.md) move the project to a newer one.

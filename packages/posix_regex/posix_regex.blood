@@ -1,12 +1,13 @@
 /// POSIX extended regular expressions with leftmost-longest matches, as Haskell's
-/// `regex-tdfa` has them. Blood's own `regex` also takes the longest match, but has no way
-/// to treat lines like `regex-tdfa` does by default.
+/// `regex-tdfa` has them.
 ///
 /// There, `.` and `[^..]` don't match a line end, and `^` and `$` match at every line. An escaped character stands for itself, also in `\d`.
 /// There are no back references, equivalence classes or word boundaries.
 ///
 /// Text is matched character by character without backtracking, so the time is at
 /// worst quadratic in its length.
+// Blood: hemocyte/.github#26. The groups in a match of `regex` aren't the ones that POSIX wants, and
+// its POSIX dialect has no mode for lines.
 namespace posix_regex
 
 pub struct Regex {

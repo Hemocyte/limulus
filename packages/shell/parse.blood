@@ -18,7 +18,7 @@ pub struct ParseOptions {
     pub after_shebang: bool = false
     /// How deep syntax can be nested. A command substitution counts twice. At this depth
     /// a program uses about half of a stack of 8 MiB. `blood test` needs more for each level,
-    /// so more than 560 doesn't fit there.
+    /// so 800 doesn't fit there.
     pub max_depth: u64 = 620
     /// The highest tree, which also has a level for each `&&` in a list.
     pub max_height: u64 = 2500
@@ -62,6 +62,7 @@ pub enum Parsed {
 /// directive says otherwise. It takes 250 command substitutions inside each other, so that it
 /// also has enough stack in `blood test`.
 pub fn parse(script: str) -> Parsed {
+    // Blood: a test build needs more stack for each call than a program.
     let p = Parser.new(ParseOptions { after_shebang: true, max_depth: 500 })
     let root = p.run_script(script)
     if p.limit is .Some(limit) { return .Unsupported(limit) }
