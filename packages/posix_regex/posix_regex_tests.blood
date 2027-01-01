@@ -39,6 +39,10 @@ test "brackets" {
     assert found("[[:space:]]-", "a -") == " -"
     assert found("[a-c]+", "xabcd") == "abc"
     assert found("[a-]+", "x-a-b") == "-a-"
+    assert found("[[=ab=]c]+", "x=abc") == "abc"
+    assert found("[[.a.]b]+", ".ab") == "b"
+    assert found("[[:a1:]b]+", "a1:b") == "b"
+    assert found("[[=]+", "a[=") == "[="
 }
 
 test "escapes and counts" {
