@@ -41,6 +41,8 @@ pub struct ParseResult {
     /// any, see `settle`. There are none beyond a limit.
     pub requests: Vec<Request>
     pub limit: Option<Limit>
+    /// How many steps the parser took, see `ParseOptions.max_steps`.
+    pub steps: u64
     /// Notes about the sourced files in `requests`.
     priv waiting: Vec<Waiting>
 }
@@ -117,7 +119,7 @@ pub fn parse_script(script: str, move options: ParseOptions) -> ParseResult {
         if !p.ignores_syntax(error.code) { found.push(error) }
         for i in 0..p.problems.len() { found.push(p.problems[p.problems.len() - 1 - i].clone()) }
     }
-    ParseResult { tree, notes: found, files, requests: std.mem.take(mut p.requests), limit: p.limit, waiting }
+    ParseResult { tree, notes: found, files, requests: std.mem.take(mut p.requests), limit: p.limit, steps: p.steps, waiting }
 }
 
 pub fn Parser.run_script(mut p: Parser, script: str) -> Option<NodeId> {

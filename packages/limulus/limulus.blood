@@ -109,14 +109,33 @@ pub layer ScriptFiles.Absent: ScriptFiles {
 
 /// The findings in a script, by file, line, column, severity, code and message.
 pub fn check(script: str, options: Options) -> Vec<Finding> needs { ScriptFiles } {
+    let Checked { found, .. } = move check_counted(script, options)
+    found
+}
+
+/// What `check_counted` gives.
+pub struct Checked {
+    pub found: Vec<Finding>
+    /// How many steps the parser and the data flow took. Most scripts take 1 to 4 for each
+    /// character. The same script and options always take the same number, on every computer.
+    /// The checks that run after the data flow don't count.
+    pub steps: u64
+}
+
+/// `check` that also tells how much work it was.
+pub fn check_counted(script: str, options: Options) -> Checked needs { ScriptFiles } {
     let asked = Asked { config: if options.ignore_config { .None } else { ScriptFiles.config(options.filename) } }
     let started = start(script, options, asked)
+    let earlier: u64 = 0
     while true {
         for r in started.needs() { asked.add(r, ScriptFiles.source(options.filename, r)) }
         if started.settle(asked) { break }
+        earlier += started.parsed.steps
         started = start(script, options, asked)
     }
-    finish(move started, options)
+    let out = checked(move started.parsed, options)
+    out.steps += earlier
+    out
 }
 
 /// The files that `check_with` asked for so far.
@@ -165,14 +184,18 @@ pub fn Started.needs(s: Started) -> [shell.Request] from { s } { s.parsed.reques
 /// Whether the answers complete it. If not, `start` again with them.
 pub fn Started.settle(mut s: Started, asked: Asked) -> bool { s.parsed.settle(asked.sources) }
 
-pub fn finish(move started: Started, options: Options) -> Vec<Finding> { findings(move started.parsed, options) }
+pub fn finish(move started: Started, options: Options) -> Vec<Finding> {
+    let Checked { found, .. } = move checked(move started.parsed, options)
+    found
+}
 
 /// The checks that only run if they're asked for, by name.
 pub fn optional_checks() -> Vec<checks.OptionalCheck> { checks.optional_checks() }
 
 pub fn is_optional_check(name: str) -> bool { optional_checks().any { c => c.name == name } }
 
-priv fn findings(move parsed: shell.ParseResult, options: Options) -> Vec<Finding> {
+priv fn checked(move parsed: shell.ParseResult, options: Options) -> Checked {
+    let steps = parsed.steps
     let out: Vec<Finding> = []
     for note in parsed.notes {
         if !wanted(note.severity, note.code, options) { continue }
@@ -186,12 +209,12 @@ priv fn findings(move parsed: shell.ParseResult, options: Options) -> Vec<Findin
         })
     }
     let files = parsed.files.clone()
-    if move parsed.tree is .Some(tree) { analyze(tree, files, options, mut out) }
-    sorted(out)
+    if move parsed.tree is .Some(tree) { steps += analyze(tree, files, options, mut out) }
+    Checked { found: sorted(out), steps }
 }
 
-/// Adds the findings of the checks that work on the tree.
-priv fn analyze(move tree: shell.Tree, files: Vec<str>, options: Options, mut out: Vec<Finding>) {
+/// Adds the findings of the checks that work on the tree, and gives the steps of the data flow.
+priv fn analyze(move tree: shell.Tree, files: Vec<str>, options: Options, mut out: Vec<Finding>) -> u64 {
     let s = analysis.Script.new(tree, analysis.Setup {
         dialect: options.shell,
         fallback: shell.shell_for_filename(options.filename),
@@ -209,7 +232,7 @@ priv fn analyze(move tree: shell.Tree, files: Vec<str>, options: Options, mut ou
             let start = place(shell.Position {})
             out.push(Finding { file: files[0].clone(), start, end: start, severity: .Error, code: 1072, message: why.clone() })
         }
-        return
+        return s.steps
     }
     let notes = checks.run(s, options.optional_checks)
     for note in s.kept(notes, options.check_sourced) {
@@ -229,6 +252,7 @@ priv fn analyze(move tree: shell.Tree, files: Vec<str>, options: Options, mut ou
             fix,
         })
     }
+    s.steps
 }
 
 priv fn replacement(c: analysis.Change, files: Vec<str>) -> Replacement {
