@@ -33,23 +33,16 @@ under the GPL, version 3, like ShellCheck.
 
 ## Install
 
-There are programs for Linux on x86-64 and arm64, which run on any distribution, and for Macs with Apple
-silicon and macOS 15 or newer. Set `platform` to `linux-x64`, `linux-arm64` or `macos-arm64`:
-
 ```sh
-version=0.2.0
-platform=linux-x64
-curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/limulus-$version-$platform.tar.gz"
-curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/SHA256SUMS"
-sha256sum --check --ignore-missing SHA256SUMS   # on a Mac: shasum -a 256 --check --ignore-missing SHA256SUMS
-
-tar -xzf "limulus-$version-$platform.tar.gz"
-mkdir -p ~/.local/bin
-install -m 755 "limulus-$version-$platform/limulus" ~/.local/bin/
+curl -fsSL https://hemocyte.github.io/limulus/install.sh | sh
 ```
 
-[Install](https://hemocyte.github.io/limulus/install/) also explains how to check where a program was built, and
-how to build it yourself.
+This downloads the newest version for your system, compares its SHA-256, and puts it in `~/.local/bin`. Later,
+`limulus update` gets a newer one. There are programs for Linux on x86-64 and arm64, which run on any
+distribution, and for Macs with Apple silicon and macOS 15 or newer.
+
+[Install](https://hemocyte.github.io/limulus/install/) explains how to choose a version or a folder, how to check
+where a program was built, and how to build it yourself.
 
 ## Contributing
 
