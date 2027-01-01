@@ -12,7 +12,10 @@ description: What each exit status of Limulus means, for scripts and CI.
 | 4 | On the command line, a format, shell, severity, color or optional check doesn't exist. Or there's the finding SC1134 in an `.editorconfig` |
 
 With several scripts, Limulus checks all of them. The status is 2 if one can't be read, even if others have
-findings. Only the format `quiet` stops at the first finding, with the status 1.
+findings.
+
+The format `quiet` is different. It stops at the first finding, and the status is 1 for a finding and also for a
+script that can't be read.
 
 ## Fail for fewer findings
 
