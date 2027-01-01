@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/hemocyte/limulus/compare/v0.1.4...v0.2.0) (2027-01-01)
+<!-- birgus: 77463e2776b5fe4ce76f6935f2b15b8eab553c38 -->
+
+### Features
+
+* add the command update and an install script ([#28](https://github.com/hemocyte/limulus/issues/28)) ([77463e2](https://github.com/hemocyte/limulus/commit/77463e2776b5fe4ce76f6935f2b15b8eab553c38))
+
 ## [0.1.4](https://github.com/hemocyte/limulus/compare/v0.1.3...v0.1.4) (2026-12-31)
 <!-- birgus: 9e9d5176a4c56f52ed70e84b23d6ea5a84d9b540 -->
 
