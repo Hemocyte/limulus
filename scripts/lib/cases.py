@@ -51,6 +51,9 @@ SCRIPTS = {
     "cfg/x.sh": "#!/bin/sh\necho $1 `x`\n",
     "cfg/deep/y.sh": "#!/bin/sh\necho $1 `x`\n",
     "cfg/deep/.editorconfig": "root = true\n[*.sh]\nshellcheck.disable = SC2006\n",
+    "cfg/range/.editorconfig": "root = true\n[*.sh]\nshellcheck.disable = SC2006\n[[z-a].sh]\nshellcheck.disable = SC2086\n",
+    "cfg/range/w.sh": "#!/bin/sh\necho $1 `x`\n",
+    "character.sh": "#!/bin/bash\n[[ $'\\U110000' == x ]]\necho $1\n",
     "cfg/other/shellcheckrc": "shell=bash\nsource-path=../../lib\nexternal-sources=true\n",
     "cfg/other/z.sh": "[[ $1 ]]\n. one.sh\necho $from_one\n",
     "home/.shellcheckrc": "disable=SC2006\n",
@@ -382,6 +385,8 @@ linked/in.sh sub/near.sh lib/one.sh
 src.sh sub/../lib/one.sh $PWD/lib/two.sh
 src.sh dead.sh self.sh linked lib/ lib/one.sh
 cfg/dir/d.sh
+cfg/range/w.sh
+character.sh
 -e SC2006 cfg/x.sh
 -f json cfg/x.sh
 HOME=$PWD/home a.sh bash

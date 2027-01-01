@@ -24,6 +24,26 @@ when.shellcheck = { stderr = 'Prelude\.read: no parse' }
 when.limulus = { exit = '^[01]$', stderr = '^$' }
 
 [[difference]]
+id = "no-such-character"
+title = "ShellCheck crashes on an escape for a character that doesn't exist"
+cause = """
+`decodeEscapes` in src/ShellCheck/ASTLib.hs turns the number after `\\U` into a character with `chr`, which
+only takes numbers up to 10FFFF. Limulus goes on."""
+evidence = "`shellcheck -s bash - <<< \"[[ $'\\U110000' == x ]]\"` ends with `Prelude.chr: bad argument: 1114112` and exit code 1."
+when.shellcheck = { exit = '^1$', stderr = 'Prelude\.chr: bad argument' }
+when.limulus = { exit = '^[01]$', stderr = '^$' }
+
+[[difference]]
+id = "backward-range"
+title = "ShellCheck crashes on a range in `.editorconfig` that runs backwards"
+cause = """
+`matchesGlob` in src/ShellCheck/EditorConfig.hs turns the name of a section into a regular expression and
+doesn't check whether it's valid. For Limulus, such a section matches no file."""
+evidence = "With a section `[[z-a].sh]`, any script in that folder ends with `End point 'a' of dashed character range is less than starting point 'z'` and exit code 1."
+when.shellcheck = { exit = '^1$', stderr = 'End point .* of dashed character range is less than starting point' }
+when.limulus = { exit = '^[01]$', stderr = '^$' }
+
+[[difference]]
 id = "name"
 title = "`--help`, `--version` and some errors name Limulus"
 cause = "Limulus is another program, so it uses its own name, version and website where ShellCheck's text would mislead."

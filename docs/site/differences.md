@@ -23,6 +23,11 @@ random changes of those. It only allows these differences:
 - ShellCheck crashes on `return ""`, on `--exclude SC`, and on lists of files that aren't UTF-8. Limulus
   reports the problem or goes on.
 - ShellCheck runs out of memory on some scripts of a few hundred kB, such as large `configure` scripts.
+- ShellCheck crashes on an escape for a character that doesn't exist, such as in `[[ $'\U110000' == x ]]`, and
+  on a section of `.editorconfig` with a range that runs backwards, such as `[[z-a].sh]`. Limulus goes on, and
+  that section matches no file.
+- Limulus can't read a file whose name isn't valid UTF-8. It says that the file doesn't exist, and ends with
+  exit status 2. ShellCheck checks it, but crashes when it has to write the name in the formats `tty` and `gcc`.
 - Half of a surrogate pair, which isn't valid UTF-8, becomes U+FFFD.
 
 [known-differences.toml](https://github.com/hemocyte/limulus/blob/main/docs/known-differences.toml) has the
