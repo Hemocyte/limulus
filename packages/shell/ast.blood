@@ -932,13 +932,10 @@ pub fn is_variable_name(name: str) -> bool {
     !first
 }
 
-/// The longest part of `text` from `from` on that `accept` takes.
-priv fn span_from(text: str, from: u64, accept: u32 -> bool from { accept }) -> u64 {
+/// Where the characters of a name that start at `from` end.
+priv fn name_end(text: str, from: u64) -> u64 {
     let at = from
-    for c: u32 in text[from..].chars() {
-        if !accept(c) { break }
-        at += std.text.from_scalar(c).len()
-    }
+    while at < text.len() && is_variable_char(text.byte(at).to_u64().to_u32()) { at += 1 }
     at
 }
 
@@ -946,11 +943,11 @@ priv fn span_from(text: str, from: u64, accept: u32 -> bool from { accept }) -> 
 pub fn braced_reference(text: str) -> str {
     // `${!foo*bar*}` lists names.
     if text.starts_with("!") && text.len() > 1 && is_variable_char(text.byte(1).to_u64().to_u32()) {
-        let at = span_from(text, 1, is_variable_char)
+        let at = name_end(text, 1)
         if at < text.len() && among(text.byte(at).to_u64().to_u32(), "*?@") { return "" }
     }
     let prefix: u64 = if text.starts_with("!") || text.starts_with("#") { 1 } else { 0 }
-    let end = span_from(text, prefix, is_variable_char)
+    let end = name_end(text, prefix)
     if end > prefix { return text[prefix..end].clone() }
     for from in [prefix, 0u64] {
         if from < text.len() && is_special_variable(text.byte(from).to_u64().to_u32()) {
@@ -984,6 +981,10 @@ pub fn index_references(text: str) -> Vec<str> {
 /// The names in an offset such as `:x:y`, possibly after an index.
 pub fn offset_references(modifier: str) -> Vec<str> {
     if !modifier.contains(":") { return [] }
+    // Most are like `:-x`, and the pattern takes longer.
+    if modifier.len() > 1 && modifier.starts_with(":") && among(modifier.byte(1).to_u64().to_u32(), "-=?+") && !modifier.contains("\n") {
+        return []
+    }
     let .Some(r) = posix_regex.Regex.new("^(\\[.+\\])? *:([^-=?+].*)") else { return [] }
     if r.find(modifier) is .Some(m) { names_in(m.groups[1]) } else { [] }
 }

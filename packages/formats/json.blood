@@ -18,16 +18,23 @@ priv fn json_replacement(r: limulus.Replacement) -> str {
 
 pub fn quoted(text: str) -> str {
     let out = "\""
-    for c: u32 in text.chars() {
+    // What needs no escape is added in one go.
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 32 && c != '"' && c != '\\' { continue }
+        out.push(text[from..i])
+        from = i + 1
         match c {
             '"' => out.push("\\\"")
             '\\' => out.push("\\\\")
             '\n' => out.push("\\n")
             '\r' => out.push("\\r")
             '\t' => out.push("\\t")
-            _ => if c < 32 { out.push("\\u00${std.text.to_hex([c.to_u8()])}") } else { std.text.push_scalar(mut out, c) }
+            _ => out.push("\\u00${std.text.to_hex([c])}")
         }
     }
+    out.push(text[from..])
     out.push("\"")
     out
 }

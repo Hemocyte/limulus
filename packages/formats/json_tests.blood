@@ -1,0 +1,8 @@
+namespace formats
+
+test "quoted escapes only what JSON needs" {
+    assert quoted("") == "\"\""
+    assert quoted("aé€") == "\"aé€\""
+    assert quoted("\"a\\b\"\n") == "\"\\\"a\\\\b\\\"\\n\""
+    assert quoted("\r\t\u{1}x\u{1f}\u{7f}") == "\"\\r\\t\\u0001x\\u001f\u{7f}\""
+}

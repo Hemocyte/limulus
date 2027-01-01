@@ -85,12 +85,9 @@ pub fn check_unused_assignments(s: analysis.Script, mut out: analysis.Notes) {
 }
 
 priv fn name_at_start(text: str) -> str {
-    let out = ""
-    for c: u32 in text.chars() {
-        if !shell.is_variable_char(c) { break }
-        std.text.push_scalar(mut out, c)
-    }
-    out
+    let end: u64 = 0
+    while end < text.len() && shell.is_variable_char(text.byte(end).to_u64().to_u32()) { end += 1 }
+    text[..end].clone()
 }
 
 pub fn check_unassigned_references(s: analysis.Script, mut out: analysis.Notes) { check_unassigned(s, false, mut out) }
