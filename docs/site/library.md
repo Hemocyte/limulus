@@ -20,7 +20,7 @@ the line yourself, run `blood pkg lock` after it.
 Dep { name: "limulus", source: .Git { url: "https://github.com/hemocyte/limulus.git", tag: "v0.2.0", path: "packages/limulus" } }
 ```
 
-This version is built and tested with Blood 0.0.28.
+This version is built and tested with Blood 0.0.30.
 
 ## Check a script
 
