@@ -10,14 +10,14 @@ The package `limulus` finds problems in a script. It does no I/O and needs no ca
 This command adds it to a Blood project:
 
 ```sh
-blood pkg add https://github.com/hemocyte/limulus.git --tag v0.2.0 --path packages/limulus
+blood pkg add https://github.com/hemocyte/limulus.git --tag v0.3.0 --path packages/limulus
 ```
 
 It adds this line to the `deps` in `package.blood`, and locks the exact commit in `package.lock`. If you write
 the line yourself, run `blood pkg lock` after it.
 
 ```blood
-Dep { name: "limulus", source: .Git { url: "https://github.com/hemocyte/limulus.git", tag: "v0.2.0", path: "packages/limulus" } }
+Dep { name: "limulus", source: .Git { url: "https://github.com/hemocyte/limulus.git", tag: "v0.3.0", path: "packages/limulus" } }
 ```
 
 This version is built and tested with Blood 0.0.30.

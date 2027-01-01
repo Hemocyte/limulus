@@ -98,7 +98,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install Limulus
         run: |
-          curl -fsSL https://hemocyte.github.io/limulus/install.sh | sh -s -- --version 0.2.0
+          curl -fsSL https://hemocyte.github.io/limulus/install.sh | sh -s -- --version 0.3.0
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: limulus scripts/*.sh
 ```
