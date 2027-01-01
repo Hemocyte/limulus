@@ -1,6 +1,12 @@
 /// Cases that the comparison with ShellCheck found and its own tests don't have.
 namespace checks
 
+test "subshellAssignmentCheck remembers what was lost before a function, unless the function sets it too" {
+    check_codes("subshellAssignmentCheck", [2030, 2031], "( a=1 ); f() { b=2; }; echo $$a")
+    check_codes("subshellAssignmentCheck", [2030, 2031], "( a=1 ); f() { ( a=2 ); }; echo $$a")
+    check_codes("subshellAssignmentCheck", [], "( a=1 ); f() { a=2; }; echo $$a")
+}
+
 test "checkSingleQuotedVariables wants both backticks on one line" {
     check_finds("checkSingleQuotedVariables", "echo 'a `b` c'")
     check_finds_nothing("checkSingleQuotedVariables", "echo 'a `b\n` c'")

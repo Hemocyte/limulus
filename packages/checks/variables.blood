@@ -52,9 +52,10 @@ pub fn subshell_assignment_check(s: analysis.Script, mut out: analysis.Notes) {
                         }
                     }
                     .None => {
-                        for item in scope.outside.entries() {
-                            if !lost.contains(item.0) { lost.insert(item.0.clone(), item.1.clone()) }
-                        }
+                        // What the function does to a variable comes after what was lost outside it.
+                        let inside = lost
+                        lost = scope.outside
+                        for item in inside.entries() { lost.insert(item.0.clone(), item.1.clone()) }
                     }
                 }
             }
