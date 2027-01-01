@@ -4,6 +4,8 @@ namespace limulus_cli
 
 /// One script to check.
 priv struct Job {
+    /// Its place among the scripts that are checked together.
+    number: u64
     file: str
     /// Its text, or why it can't be read.
     text: Result<str, str>
@@ -40,6 +42,7 @@ pub fn read_batch(mut disk: Disk, options: limulus.Options, files: Vec<str>, nex
         let own = options.clone()
         own.filename = file.clone()
         jobs.push(Job {
+            number: i,
             file,
             text,
             options: own,
@@ -68,7 +71,10 @@ pub fn check_all(mut disk: Disk, mut jobs: Vec<Job>)
         if left == 1 || bytes < WORTH_THREADS || std.tasks.Tasks.width() == 1 {
             for job in mut jobs { job.proceed() }
         } else {
+            // A large script that starts last would keep one thread busy while the others wait.
+            jobs.sort_by { a, b => b.size().cmp(a.size()) }
             std.tasks.par_for_chunks_mut(mut jobs, 1, { _, some => for job in mut some { job.proceed() } })
+            jobs.sort_by { a, b => a.number.cmp(b.number) }
         }
         for job in mut jobs {
             match move job.started.take() {
@@ -82,6 +88,8 @@ pub fn check_all(mut disk: Disk, mut jobs: Vec<Job>)
         }
     }
 }
+
+priv fn Job.size(job: Job) -> u64 { if job.text is .Ok(text) { text.len() } else { 0 } }
 
 /// Goes on until the script needs files or is done.
 priv fn Job.proceed(mut job: Job) {
