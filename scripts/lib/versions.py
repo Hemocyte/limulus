@@ -1,4 +1,4 @@
-"""The version of Limulus, which several files have to state. Birgus changes all of them."""
+"""The version of Limulus, which several files have to state and Birgus changes, and the one of Blood."""
 import pathlib, re, tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
@@ -9,6 +9,11 @@ NUMBER = r"\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?"
 def current():
     """What `limulus --version` prints."""
     return re.search(rf'const VERSION: str = "({NUMBER})"', PROGRAM.read_text())[1]
+
+
+def blood():
+    """The version of Blood that this is built with."""
+    return re.search(r'toolchain: "(.*?)"', (ROOT / "workspace.blood").read_text())[1]
 
 
 def stated():
