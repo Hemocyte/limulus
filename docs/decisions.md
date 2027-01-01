@@ -86,12 +86,17 @@ Blood, by the author of Limulus.
 ## Library
 
 - **Files come through the service `ScriptFiles`.** `ScriptFiles.Absent` is the answer for a caller without
-  files. No package except `limulus_cli` has a capability.
+  files. No package except `limulus_cli` has a capability, and the one
+  that it gets from [plasma](https://github.com/hemocyte/plasma) for `limulus update`.
 - **Columns count a tab as 8**, as ShellCheck's own positions do. `Finding.on_characters` converts to the
   columns of the `json1` format, in which a tab is one character.
 
 ## Program
 
+- **`limulus update` is a command only without a file called `update`.** So a command line that works with
+  ShellCheck still does the same. The command is in the package `update` of plasma, which our other programs
+  can share. It starts `curl` for the downloads, so Limulus has no TLS of its own. The names of the archives in
+  a release can't change, because the programs that people have look for them.
 - **`--version`, `--help` and one error name Limulus.** The version is Limulus's own. The README says which
   version of ShellCheck it matches, because the two change for different reasons.
 - **Output is UTF-8 in every locale.**

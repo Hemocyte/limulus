@@ -97,19 +97,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Limulus
-        working-directory: ${{ runner.temp }}
         run: |
-          version=0.1.4
-          name=limulus-$version-linux-x64
-          curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/$name.tar.gz"
-          curl -fLO "https://github.com/hemocyte/limulus/releases/download/v$version/SHA256SUMS"
-          sha256sum --check --ignore-missing SHA256SUMS
-          tar -xzf "$name.tar.gz"
-          sudo install "$name/limulus" /usr/local/bin/
+          curl -fsSL https://hemocyte.github.io/limulus/install.sh | sh -s -- --version 0.1.4
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: limulus scripts/*.sh
 ```
 
-Other systems need the same commands.
+Other systems need the same first command, and `~/.local/bin` in the `PATH`. Without `--version`, a job gets
+the newest version, which can have new findings.
 
 ## In other tools
 

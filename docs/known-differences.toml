@@ -27,7 +27,7 @@ when.limulus = { exit = '^[01]$', stderr = '^$' }
 id = "name"
 title = "`--help`, `--version` and some errors name Limulus"
 cause = "Limulus is another program, so it uses its own name, version and website where ShellCheck's text would mislead."
-evidence = "`diff <(shellcheck --help) <(limulus --help)` has only the first line. With these texts replaced, the output must be the same."
+evidence = "`diff <(shellcheck --help) <(limulus --help)` has only the first line and the part about `limulus update`. With these texts replaced, the output must be the same."
 renames = [
     ['(?m)^Usage: shellcheck \[', 'Usage: limulus ['],
     [
@@ -35,7 +35,19 @@ renames = [
         'Limulus - shell script analysis tool, a port of ShellCheck\nversion: {version}\n\1website: https://github.com/hemocyte/limulus\n',
     ],
     ['see `shellcheck --list-optional`', 'see `limulus --list-optional`'],
+    # Only `--help` starts with the usage. In an error, the message is before it.
+    ['(?s)\A(Usage: limulus \[.*)\Z', '\1Update: limulus update [--check]\n  Gets the newest version. With --check, only says whether there is one.\n'],
 ]
+
+[[difference]]
+id = "update"
+title = "`limulus update` gets the newest version"
+cause = """
+ShellCheck has no commands, so `update` is the name of a script there. It's that in Limulus too, if there is
+one. Without one, `limulus update` and `limulus update --check` are about the newest version."""
+evidence = "In an empty folder, `shellcheck update` ends with `update: openBinaryFile: does not exist`. So does `shellcheck update --check`, where the option is short for `--check-sourced`."
+when.shellcheck = { exit = '^2$', stdout = '^$', stderr = '^update: .*does not exist' }
+when.limulus = { exit = '^[012]$', stdout = '^(Limulus .* (is the newest version|is available)|You have Limulus |Updated Limulus |$)', stderr = '^$|^limulus: .* Nothing has changed\.\n$' }
 
 [[difference]]
 id = "empty-number"

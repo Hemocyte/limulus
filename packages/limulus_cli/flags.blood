@@ -86,6 +86,12 @@ priv fn padded(text: str, width: u64) -> str { "$text${std.text.repeat(" ", widt
 
 pub fn usage() -> str { "Usage: limulus [OPTIONS...] FILES...\n${table(known_flags())}" }
 
+/// Only for `--help`, and not in the errors, which are the same as ShellCheck's.
+pub const UPDATE_USAGE: str = """
+Update: limulus update [--check]
+  Gets the newest version. With --check, only says whether there is one.
+"""
+
 /// The help for some flags, in columns.
 priv fn table(flags: Vec<FlagInfo>) -> str {
     let short: u64 = 0

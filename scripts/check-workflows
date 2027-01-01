@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the GitHub workflows with actionlint and zizmor, and the shell scripts of this repository
-# with Limulus. actionlint gives the scripts in the workflows to ShellCheck, and Limulus takes its
-# place there too.
+# with Limulus, also the installer. actionlint gives the scripts in the workflows to ShellCheck, and
+# Limulus takes its place there too.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 if [ ! -x .tools/bin/zizmor ]; then
@@ -20,4 +20,5 @@ sed -i 's#uses: \$/#uses: ./#' "$work"/.github/workflows/*.yml
   -ignore 'unexpected key "queue" for "concurrency" section')
 .tools/bin/zizmor --quiet --offline --persona pedantic .github
 grep --recursive --files-with-matches --null '^#!/usr/bin/env bash' scripts | xargs -0 build/limulus
+build/limulus docs/site/install.sh
 echo "the workflows and scripts are fine"

@@ -2,11 +2,16 @@ Package {
     name: "limulus_cli"
     version: "0.1.4"
     entry: "limulus_cli.main"
-    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
     deps: [
         Dep { name: "editorconfig", source: .Workspace }
         Dep { name: "formats", source: .Workspace }
         Dep { name: "limulus", source: .Workspace }
         Dep { name: "shell", source: .Workspace }
+        Dep {
+            name: "update"
+            source: .Git { url: "https://github.com/hemocyte/plasma.git", tag: "update-v0.1.0", path: "packages/update" }
+            caps: [.Fs, .Process]
+        }
     ]
 }

@@ -72,7 +72,9 @@ LINKS = {"link.sh": "a.sh", "dead.sh": "nowhere", "self.sh": "self.sh", "cfg/lin
 UNREADABLE = ["secret.sh", "cfg/locked/.shellcheckrc", "cfg/locked2/.editorconfig"]
 MORE = {"cfg/link/l.sh": "#!/bin/sh\necho $1\n", "cfg/locked/k.sh": "#!/bin/sh\necho $1\n", "cfg/locked2/k.sh": "#!/bin/sh\necho $1\n",
         "cfg/dir/.shellcheckrc/x": "", "cfg/dir/d.sh": "#!/bin/sh\necho $1\n", "secret.sh": "echo $1\n",
-        "cfg/locked/.shellcheckrc": "", "cfg/locked2/.editorconfig": ""}
+        "cfg/locked/.shellcheckrc": "", "cfg/locked2/.editorconfig": "",
+        # Without this file, `update` is a command of Limulus.
+        "update": "#!/bin/sh\necho $1\n"}
 
 FORMATS = ["checkstyle", "diff", "gcc", "json", "json1", "quiet", "tty"]
 SHELLS = ["sh", "bash", "dash", "ksh", "bats", "busybox"]
@@ -84,6 +86,10 @@ LONG_NAME = "x" * 300
 # directory. On Linux, `/proc/self/attr/exec` opens but can't be read.
 # `$PWD` is the directory of the project and `$LONG_NAME` the name above.
 COMMAND_LINES = r"""
+update
+update --check
+update -f gcc
+a.sh update
 --help
 --version
 -V

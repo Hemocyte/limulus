@@ -8,6 +8,7 @@ scripts from ShellCheck's own tests, 4,052 scripts from public repositories, 3,8
 random changes of those. It only allows these differences:
 
 - `--help`, `--version` and one error message name Limulus, which has a version number of its own.
+- `limulus update` [gets the newest version](install.mdx#update-it), unless there's a file called `update`.
 - A script that is nested too deeply gets one finding, SC1072, that says so. The limit is about 300 command
   substitutions inside each other, or 2,400 `&&` in one list. ShellCheck goes on, and needs gigabytes of
   memory for scripts nested a few thousand levels.
