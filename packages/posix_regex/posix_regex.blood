@@ -2,7 +2,7 @@
 /// `regex-tdfa` has them.
 ///
 /// There, `.` and `[^..]` don't match a line end, and `^` and `$` match at every line. An escaped character stands for itself, also in `\d`.
-/// There are no back references, equivalence classes or word boundaries.
+/// There are no back references or word boundaries.
 ///
 /// Text is matched character by character without backtracking, so the time is at
 /// worst quadratic in its length.
@@ -166,14 +166,19 @@ priv fn bracket(mut r: Reader) -> Option<u64> {
         let c = peek(r)
         if c == END { return .None }
         r.at += 1
-        if c == '[' && peek(r) == ':' {
+        let mark = peek(r)
+        if c == '[' && (mark == ':' || mark == '=' || mark == '.') {
             let from = r.at + 1
             let to = from
-            while to < r.chars.len() && r.chars[to] >= 'a' && r.chars[to] <= 'z' { to += 1 }
-            if to + 1 < r.chars.len() && to > from && r.chars[to] == ':' && r.chars[to + 1] == ']' {
+            while to < r.chars.len() && r.chars[to] != mark && r.chars[to] != ']' { to += 1 }
+            if to + 1 < r.chars.len() && to > from && r.chars[to] == mark && r.chars[to + 1] == ']' {
                 let name = ""
-                for i in from..to { std.text.push_scalar(mut name, r.chars[i]) }
-                class_ranges(name, mut ranges)
+                for i in from..to {
+                    std.text.push_scalar(mut name, r.chars[i])
+                    if mark == '=' { ranges.append_copy([r.chars[i], r.chars[i]]) }
+                }
+                // `[.a.]` never matches.
+                if mark == ':' { class_ranges(name, mut ranges) }
                 r.at = to + 2
                 first = false
                 continue
