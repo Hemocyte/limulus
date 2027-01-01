@@ -1029,8 +1029,12 @@ pub fn Engine.settle(mut e: Engine, g: Graph, entry: u32) -> Vec<Settled> {
             e.settled[step.to_u64()] = states.len().to_u32()
             states.push(result)
         }
-        let (next, end) = e.after.range(step)
-        for i in next..end { add_pending(mut pending, e.after.steps[i]) }
+        // The last one first, since a step that's lower than the others is added at the end.
+        let (next, i) = e.after.range(step)
+        while i > next {
+            i -= 1
+            add_pending(mut pending, e.after.steps[i])
+        }
     }
     for s in states { e.settled[s.step.to_u64()] = NOWHERE }
     states
