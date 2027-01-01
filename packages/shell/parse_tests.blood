@@ -65,6 +65,19 @@ test "code between backticks keeps offsets in the script" {
     assert commands_in("a `b \\`c d\\``")[2] == "c d"
 }
 
+test "names in an offset" {
+    assert offset_references(":x:y") == ["x", "y"]
+    assert offset_references("[1]:x") == ["x"]
+    for modifier in ["", ":-x", ":=x", ":?x", ":+x", "/a:b"] { assert offset_references(modifier).is_empty() }
+    assert offset_references(":-x\n:y") == ["y"]
+}
+
+test "a name ends at the first character that can't be in one" {
+    assert braced_reference("a1é") == "a1"
+    assert braced_reference("é") == "é"
+    assert braced_reference("!a_b@") == ""
+}
+
 test "compound commands" {
     assert commands_in("if a; then b; elif c; then d; else e; fi").len() == 5
     assert found("for x in 1 2; do a; done", { k => k is .For { .. } }).len() == 1

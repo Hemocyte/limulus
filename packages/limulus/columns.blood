@@ -41,7 +41,7 @@ priv fn realigned(at: Place, lines: Vec<str>) -> Place {
 
 /// The lines of a text. A line end at the end doesn't start another line.
 pub fn lines_of(text: str) -> Vec<str> {
-    let out = [x.clone() for x in text.split("\n")]
+    let out = text.split("\n")
     if !out.is_empty() && out[out.len() - 1] == "" { out.truncate(out.len() - 1) }
     out
 }
