@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.3.0](https://github.com/hemocyte/limulus/compare/v0.2.0...v0.3.0) (2027-01-01)
+<!-- birgus: 82d7f95a5b9bb4091e708a66ec59c0dc8c9d7f55 -->
+
+### ⚠ BREAKING CHANGES
+
+* remove three functions of the shell package that nothing uses ([#48](https://github.com/hemocyte/limulus/issues/48)) ([f48b284](https://github.com/hemocyte/limulus/commit/f48b284f7b68568e82a642480617f798de7b97cb))
+
+### Bug Fixes
+
+* read short numbers in $'..' like ShellCheck ([#32](https://github.com/hemocyte/limulus/issues/32)) ([3f7dd0c](https://github.com/hemocyte/limulus/commit/3f7dd0c43c49e29214fbca0ba56a5a5adf8b2f21))
+* skip here documents inside here documents like ShellCheck ([#33](https://github.com/hemocyte/limulus/issues/33)) ([869025f](https://github.com/hemocyte/limulus/commit/869025f56e7c2704b28be0255bd02a959fbee15c))
+* find flags after a line break in echo and set like ShellCheck ([#34](https://github.com/hemocyte/limulus/issues/34)) ([84fa542](https://github.com/hemocyte/limulus/commit/84fa542323f2205b27d1a4ad8e5a9ecd4118c673))
+* match sections of .editorconfig like ShellCheck ([#35](https://github.com/hemocyte/limulus/issues/35)) ([2209edc](https://github.com/hemocyte/limulus/commit/2209edce035bc2ec96fcc0cd5f609020a58e438d))
+* correct the pages on config files, exit statuses and differences ([#41](https://github.com/hemocyte/limulus/issues/41)) ([89bc61d](https://github.com/hemocyte/limulus/commit/89bc61dd37007f8667f282482c19c39a56e08840))
+* don't crash on functions that call each other thousands of levels deep ([#45](https://github.com/hemocyte/limulus/issues/45)) ([b2a6abb](https://github.com/hemocyte/limulus/commit/b2a6abbb7f64aa79682a8d1b5d7c639d13dea62c))
+* keep the old version if the new one doesn't work, and try again after a stalled download ([#50](https://github.com/hemocyte/limulus/issues/50)) ([90bd6e0](https://github.com/hemocyte/limulus/commit/90bd6e016218d2099cdb183b7d4cd9108455675f))
+* stop when the data flow takes too long, instead of giving wrong findings ([#46](https://github.com/hemocyte/limulus/issues/46)) ([3a2d171](https://github.com/hemocyte/limulus/commit/3a2d17130d59e48cdccc3d239fb2b42b1c7433a9))
+* stop when sourced files have too much text together ([#47](https://github.com/hemocyte/limulus/issues/47)) ([82d7f95](https://github.com/hemocyte/limulus/commit/82d7f95a5b9bb4091e708a66ec59c0dc8c9d7f55))
+
+### Performance Improvements
+
+* check the largest scripts first ([#36](https://github.com/hemocyte/limulus/issues/36)) ([c2a6cec](https://github.com/hemocyte/limulus/commit/c2a6cecf43ad0757d62a21a4eaf2651e8164a05f))
+* copy less text for names and JSON ([#37](https://github.com/hemocyte/limulus/issues/37)) ([d93f616](https://github.com/hemocyte/limulus/commit/d93f616dcd4cf77eb22b607a5d5efdc977cddbe3))
+* check long lists and scripts with many functions faster ([#38](https://github.com/hemocyte/limulus/issues/38)) ([dd09188](https://github.com/hemocyte/limulus/commit/dd0918837fd5bc549a3943599eecd97c3db544ad))
+
 ## [0.2.0](https://github.com/hemocyte/limulus/compare/v0.1.4...v0.2.0) (2027-01-01)
 <!-- birgus: 77463e2776b5fe4ce76f6935f2b15b8eab553c38 -->
 
