@@ -44,6 +44,15 @@ test "positions count characters, not bytes" {
     assert commands_in("écho ü | b") == ["écho ü", "b"]
 }
 
+test "the characters after a short number in $'..' aren't decoded" {
+    for (text, expected) in [
+        ("\\7\\n", "\u{7}\\n"), ("\\1\\45s", "\u{1}\\45s"), ("ls\\x4\\n", "ls\u{4}\\n"), ("\\u41\\nq", "A\\nq"),
+        ("\\U0041\\t\\n", "A\\t\\n"), ("\\18\\n", "\u{1}8\\n"), ("\\101\\n", "A\n"), ("\\x41\\n", "A\n"), ("\\7", "\u{7}"),
+    ] {
+        assert decode_escapes(text) == expected
+    }
+}
+
 test "commands inside substitutions are part of the tree" {
     let got = commands_in("a $$(b `c`) <(d) \"$$(e)\" $${f:-$$(g)}")
     assert got.len() == 6
