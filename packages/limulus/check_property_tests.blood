@@ -91,6 +91,18 @@ test "any script gives findings in order, with positions inside it" {
     }
 }
 
+test "a script that includes too much text gives one finding, and no more files are needed" {
+    let asked = Asked {}
+    let large = shell.Request { name: "large", paths: [], external: .None }
+    asked.add(large, SourcedFile { path: "large", content: .Ok(std.text.repeat("#\n", 5_000_000)) })
+    let .Findings(found) = check_with("#!/bin/sh\n. other\n. large\necho $$1\n", Options { filename: "x.sh" }, asked) else {
+        assert "needs more files" == ""
+        return
+    }
+    assert [(f.code, f.file.clone(), f.start) for f in found] == [(1072, "x.sh", Place { line: 1, column: 1 })]
+    assert found[0].message == "This script takes too long to parse, so Limulus can't check it."
+}
+
 test "any bytes give text" {
     verify.property(seed: 12, trials: 2000) { mut t =>
         let bytes: Vec<u8> = []

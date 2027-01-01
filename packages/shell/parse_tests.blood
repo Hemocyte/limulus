@@ -115,6 +115,39 @@ test "syntax beyond the limits is reported as unsupported" {
     assert parse_script(ambiguous, ParseOptions { max_steps: 100_000 }).limit == .Some(.Steps)
 }
 
+/// A file that includes others, and has 200 bytes.
+priv fn including(names: Vec<str>) -> str {
+    let text = ""
+    for name in names { text.push(". $name\n") }
+    "$text# ${std.text.repeat("x", 197 - text.len())}\n"
+}
+
+priv fn answer(name: str, text: str) -> Answer {
+    Answer { request: Request { name: name.clone(), paths: [], external: .None }, file: name.clone(), content: .Ok(text.clone()) }
+}
+
+test "a script that includes too much text is unsupported and asks for nothing" {
+    let lib: Vec<Answer> = [answer("lib", including([]))]
+    // Each time takes 50 bytes more.
+    let fine = parse_script(std.text.repeat(". lib\n", 4), ParseOptions { max_included: 1000, sources: lib.clone() })
+    assert fine.limit == Option<Limit>.None
+    let often = parse_script(". other\n${std.text.repeat(". lib\n", 5)}", ParseOptions { max_included: 1000, sources: lib })
+    assert often.limit == .Some(.Steps)
+    assert often.requests.is_empty()
+    assert [(n.message.clone(), n.range.start) for n in often.notes] == [(Limit.Steps.message(), Position {})]
+}
+
+test "files that include each other on many levels count once for each parse it takes" {
+    let sources: Vec<Answer> = [answer("f$i", including(["f${i + 1}"])) for i in 0..50]
+    sources.push(answer("f50", ""))
+    // With 27 of them, all parses together have a file of 250 bytes 405 times, and 434 times with 28.
+    let starts: Vec<(u64, Option<Limit>)> = [(23, .None), (22, .Some(.Steps))]
+    for (start, limit) in starts {
+        let parsed = parse_script(". f$start\n", ParseOptions { max_included: 10_200, sources: sources.clone() })
+        assert parsed.limit == limit
+    }
+}
+
 test "parse has enough stack for the deepest script that it takes" {
     assert parse(nested(240)) is .Script(_)
     assert parse(nested(3000)) is .Unsupported(.Depth)

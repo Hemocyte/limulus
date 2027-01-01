@@ -102,6 +102,18 @@ when.shellcheck = { exit = '^[01]$|^-9$|^-1000$' }
 when.limulus = { exit = '^1$', stdout = 'This script takes too long to parse, so Limulus can.{1,6}t check it\.' }
 
 [[difference]]
+id = "too-much-included"
+title = "Limulus has a limit on the text of sourced files"
+cause = """
+Both programs parse a file again each time it's sourced. They only leave out one that sources itself
+by the same name, and stop at 100 levels. So 20 files that each source the next one twice are a million
+files. Limulus stops after 10 MB, or 100 MB for all the times together that it starts over because
+it found more files."""
+evidence = "For 5 files that each source one of 143 kB, both give the same findings. ShellCheck takes 27 s and 2.5 GB. With 20 files it takes more than 110 s and 8 GB, and Limulus 1.2 s. Limulus stops at 70. ShellCheck finishes 12.5 MB in 4 s if that's almost only comments, and Limulus stops there too."
+when.shellcheck = { exit = '^[01]$|^-9$|^-1000$' }
+when.limulus = { exit = '^1$', stdout = 'This script takes too long to parse, so Limulus can.{1,6}t check it\.' }
+
+[[difference]]
 id = "half-surrogate"
 title = "ShellCheck can't print half of a surrogate pair"
 cause = """

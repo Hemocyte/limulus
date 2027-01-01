@@ -77,6 +77,14 @@ LONG = {
     "braces of braces": "echo " + "{a,b}" * 2000, "array": "x=(" + "$a " * 30_000 + ")",
 }
 
+TOO_LARGE = "This script takes too long to parse, so Limulus can't check it."
+INCLUDING = {
+    "files that include the next one twice": {"a.sh": ". ./0.sh\n"} | {f"{i}.sh": f". ./{i + 1}.sh\n" * 2 for i in range(60)},
+    "a file that includes itself twice": {"a.sh": ". ./s/b.sh\n", "s/b.sh": "# shellcheck source-path=SCRIPTDIR/s\n. b.sh\n. b.sh\n"},
+    "a large file that is included often": {"a.sh": ". ./b.sh\n" * 200, "b.sh": "echo \"$x\"\n" * 10_000},
+}
+BEYOND |= {name: (files, TOO_LARGE, TOO_LARGE) for name, files in INCLUDING.items()}
+
 
 def texts():
     for name, (open_, inside, close) in NESTED.items():
