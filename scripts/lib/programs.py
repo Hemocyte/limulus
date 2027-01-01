@@ -99,15 +99,6 @@ def in_batches(work, names, size, cwd):
     yield from ((b, work(b)) for b in heavy)
 
 
-def codes_done():
-    """The codes that Limulus reports."""
-    found = set()
-    for path in (ROOT / "packages").rglob("*.blood"):
-        if not path.name.endswith("_tests.blood"):
-            found |= {int(c) for c in re.findall(r"\b([123]\d{3}),", path.read_text())}
-    return found
-
-
 def parser_codes():
     """The codes that only the parser reports."""
     used = lambda name: set(re.findall(r"\b([123]\d{3})\b", (SOURCE / "src/ShellCheck" / name).read_text()))

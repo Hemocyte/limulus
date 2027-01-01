@@ -7,7 +7,6 @@
     scripts/compare --run                 the scripts of the RUN instructions of Dockerfiles
     scripts/compare --mutate 5000         random changes of the scripts instead
     scripts/compare --only parser         only the codes of the parser
-    scripts/compare --only done           only the codes that Limulus has
     scripts/compare --only SC2086         only one code
     scripts/compare --formats all         also each format, byte for byte
     scripts/compare file...               only these files
@@ -51,7 +50,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mutate", type=int, default=0, metavar="N")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--only", default="", help="codes, `parser` or `done`")
+    parser.add_argument("--only", default="", help="codes or `parser`")
     parser.add_argument("--not", default="", dest="without", help="codes to leave out")
     parser.add_argument("--formats", default="", help="formats to compare byte for byte, or `all`")
     parser.add_argument("--args", default="", help="more flags for both programs, split at spaces")
@@ -69,8 +68,7 @@ def main():
         programs.build()
 
     codes = lambda text: {int(c.removeprefix("SC")) for c in text.split(",") if c}
-    named = {"parser": programs.parser_codes, "done": programs.codes_done}
-    only = named[options.only]() if options.only in named else codes(options.only)
+    only = programs.parser_codes() if options.only == "parser" else codes(options.only)
     without = codes(options.without)
     wanted = lambda code: (not only or code in only) and code not in without
     flags = ["--norc", "-S", "style", *options.args.split()]

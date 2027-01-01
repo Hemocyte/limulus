@@ -8,6 +8,9 @@ It works on a copy outside this directory, since Blood looks for a workspace in 
 """
 import argparse, os, pathlib, re, shutil, subprocess, sys, tempfile
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
+import versions
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PROJECT = ROOT / "tests/consumer"
 PACKAGES = ["limulus", "formats", "editorconfig", "shell", "unicode"]
@@ -20,7 +23,7 @@ def main():
     options = parser.parse_args()
     env = {**os.environ, "PATH": f"{os.environ.get('PATH', '')}:{pathlib.Path.home() / '.blood/bin'}"}
     # Outside this directory, Blood would use the default version of this computer.
-    env["BLOOD_TOOLCHAIN"] = re.search(r'toolchain: "(.*?)"', (ROOT / "workspace.blood").read_text())[1]
+    env["BLOOD_TOOLCHAIN"] = versions.blood()
     if options.tag:
         source = [GITHUB, "--tag", options.tag]
     else:
