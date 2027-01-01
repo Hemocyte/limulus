@@ -4,6 +4,7 @@
     scripts/benchmark                   prints the table that's in docs/site/speed.mdx
     scripts/benchmark --write           also puts it there, with a chart
     scripts/benchmark --against FILE    also measures another build of Limulus
+    scripts/benchmark --with TEXT       says what this build has more than the last version, if it isn't released
 
 Use a computer that does nothing else. The programs take turns, and times are the median of
 several runs, and so is the most memory that they used. That takes GNU time in /usr/bin/time.
@@ -93,6 +94,7 @@ def main():
     parser.add_argument("--no-build", action="store_true")
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--against", type=pathlib.Path, metavar="FILE")
+    parser.add_argument("--with", dest="more", metavar="TEXT")
     options = parser.parse_args()
     if not options.no_build:
         programs.build()
@@ -144,12 +146,12 @@ def main():
     alone = lambda program, name: statistics.median(run(program, [name])[0] for _ in range(1 if size(name) > 10_000 else 5))
     gains = sorted(alone(programs.SHELLCHECK, name) / alone(programs.LIMULUS, name) for name in many)
     cpu, count, name = system()
-    blood = re.search(r'toolchain: "(.*?)"', (ROOT / "workspace.blood").read_text())[1]
+    more = f" with {options.more}" if options.more else ""
     after = [
         f"Checking each of those {len(gains)} scripts alone was {times(gains[0])} to {times(gains[-1])} times as fast with Limulus, with a median of {times(statistics.median(gains))}.",
         "",
         f"Measured on {datetime.date.today():%Y-%m-%d} on an {cpu} with {count} cores and {name}. ShellCheck is the official program of release 0.12.0,"
-        f" and Limulus {versions.current()} was built with Blood {blood} in the same way as the released programs. Both ran with `{' '.join(FLAGS)}`.",
+        f" and Limulus {versions.current()}{more} was built with Blood {versions.blood()} in the same way as the released programs. Both ran with `{' '.join(FLAGS)}`.",
     ]
     print(*table, "", *after, sep="\n")
 
