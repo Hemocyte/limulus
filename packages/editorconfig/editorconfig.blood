@@ -55,20 +55,17 @@ pub fn settings_text(config: str, script: str) -> str {
 pub fn invalid_lines(config: str, script: str) -> Vec<u64> {
     let out: Vec<u64> = []
     for s in settings(config, script) {
-        let invalid = if s.key == "shell" {
-            !s.value.is_empty() && shell.shell_for_executable(s.value) is .None
-        } else {
-            has_comment(s.value)
-        }
-        if invalid { out.push(s.line) }
+        if is_invalid(s) { out.push(s.line) }
     }
     out
 }
 
-priv fn is_usable(s: Setting) -> bool {
-    if s.key == "shell" { return s.value.is_empty() || shell.shell_for_executable(s.value) is .Some(_) }
-    !s.value.is_empty() && !has_comment(s.value)
+priv fn is_invalid(s: Setting) -> bool {
+    if s.key == "shell" { return !s.value.is_empty() && shell.shell_for_executable(s.value) is .None }
+    has_comment(s.value)
 }
+
+priv fn is_usable(s: Setting) -> bool { !is_invalid(s) && (s.key == "shell" || !s.value.is_empty()) }
 
 priv fn has_comment(value: str) -> bool { value.contains("#") || value.contains(";") }
 

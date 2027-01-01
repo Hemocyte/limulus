@@ -432,9 +432,7 @@ priv fn resolved_indices(
             }
         }?
         // An index can have indices of its own.
-        if !p.enter() { return p.refuse<Vec<NodeId>>() }
-        resolve_indices(mut p, id, arrays)?
-        p.leave()
+        p.nested { p => resolve_indices(mut p, id, arrays) }?
         out.push(id)
     }
     .Some(out)

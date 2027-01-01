@@ -1,8 +1,6 @@
 /// Turns flags into settings.
 namespace limulus_cli
 
-pub const SHELLS: [str; 5] = ["sh", "bash", "dash", "ksh", "busybox"]
-
 @derive(Copy, Eq, Show)
 pub enum Color {
     Auto
@@ -42,7 +40,7 @@ pub fn decide(flags: Vec<Flag>) -> Decision {
         let value = f.value.clone()
         match f.name {
             "shell" => {
-                if !shell.one_of(value, SHELLS) { return unsupported("Unknown shell: $value") }
+                if !shell.one_of(value, shell.data.SUPPORTED_SHELL_DIALECTS) { return unsupported("Unknown shell: $value") }
                 s.check.shell = shell.shell_for_executable(value)
             }
             "exclude" => match move codes(value) {

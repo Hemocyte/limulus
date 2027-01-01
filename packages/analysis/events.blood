@@ -351,7 +351,7 @@ priv fn Script.flag_sets(s: Script, id: shell.NodeId, options: Vec<shell.Opt>, f
 }
 
 priv fn Script.mapfile_sets(s: Script, id: shell.NodeId, words: [shell.NodeId]) -> Vec<Assigned> {
-    if s.tree.gnu_opts("d:n:O:s:u:C:c:t", words) is .Some(options) {
+    if s.tree.gnu_opts(shell.data.FLAGS_FOR_MAPFILE[0], words) is .Some(options) {
         let first: Option<shell.NodeId> = .None
         for o in options { if o.name == "" && first is .None { first = .Some(o.value) } }
         let .Some(w) = first else {

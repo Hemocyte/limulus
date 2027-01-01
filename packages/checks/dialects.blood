@@ -343,7 +343,7 @@ priv fn check_builtin(s: analysis.Script, id: shell.NodeId, words: Vec<shell.Nod
     if allowed_flags(s, name) is .Some(allowed) {
         for flag in s.tree.leading_flags(id) {
             // Long flags are never allowed.
-            if flag.name == "" || (is_one_character(flag.name) && allowed.contains(flag.name)) { continue }
+            if flag.name == "" || (std.text.char_count(flag.name) == 1 && allowed.contains(flag.name)) { continue }
             report(s, flag.word, 3045, "$name -${flag.name} is", mut out)
             break
         }
@@ -366,12 +366,6 @@ priv fn check_builtin(s: analysis.Script, id: shell.NodeId, words: Vec<shell.Nod
     if name == "read" && !words[1..].to_vec().any({ w => !s.tree.is_flag(w) }) {
         report(s, words[0], 3061, "read without a variable is", mut out)
     }
-}
-
-priv fn is_one_character(text: str) -> bool {
-    let count: u64 = 0
-    for _ in text.chars() { count += 1 }
-    count == 1
 }
 
 pub fn check_echo_sed(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {

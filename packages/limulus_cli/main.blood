@@ -35,8 +35,9 @@ priv fn start() -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError }
 {
-    // Without SHELLCHECK_OPTS, because its options are for checking scripts.
-    if update.requested(std.os.args()) is .Some(request) && !has_script("update") { return update_to_newest(request)? }
+    // Without SHELLCHECK_OPTS, because its options are for checking scripts. ShellCheck has no
+    // commands, so a script with this name wins.
+    if update.requested(std.os.args()) is .Some(request) && !is_file("update") { return update_to_newest(request)? }
     let arguments: Vec<str> = []
     for part in (std.sys.Env.var("SHELLCHECK_OPTS") ?? "").split(" ") {
         if !part.is_empty() { arguments.push(part.clone()) }
@@ -65,14 +66,6 @@ priv fn start() -> u8
             status
         }
         .Run(settings) => run(settings, line.files)?
-    }
-}
-
-/// Whether the command line can mean a script with this name. ShellCheck has no commands, so the script wins.
-priv fn has_script(name: str) -> bool needs { std.sys.Fs } {
-    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(name)) {
-        .Ok(stat) => !(stat.kind is .Dir)
-        .Err(_) => false
     }
 }
 

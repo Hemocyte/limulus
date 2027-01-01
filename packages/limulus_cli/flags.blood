@@ -35,7 +35,7 @@ pub struct CommandLine {
 
 priv fn known_flags() -> Vec<FlagInfo> {
     let formats = std.text.join([f.0.clone() for f in formats.NAMES], ", ")
-    let shells = std.text.join([s.clone() for s in SHELLS], ", ")
+    let shells = std.text.join([s.clone() for s in shell.data.SUPPORTED_SHELL_DIALECTS], ", ")
     [
         info("a", "check-sourced", .Nothing, "", "Include warnings from sourced files"),
         info("C", "color", .Maybe, "WHEN", "Use color (auto, always, never)"),
