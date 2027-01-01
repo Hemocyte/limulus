@@ -147,11 +147,12 @@ def check_examples(here):
             expect(f"`{mistake}` in {name}", codes(shell(place, "limulus -f gcc a.sh")[1]), wanted)
         (place / name).write_text("")
 
-    # Every other command line is one that Limulus accepts.
+    # Every other command line is one that Limulus accepts. scripts/test-install tries `limulus update`,
+    # which needs a release.
     (here / "home").mkdir()
     for file in sorted((ROOT / "docs/site").glob("*.md*")):
         for line in "".join(blocks(file.read_text(), "sh")).splitlines():
-            if line.startswith("limulus "):
+            if line.startswith("limulus ") and not line.startswith("limulus update"):
                 (here / "deploy.sh").write_text(script)
                 status, _, problem = shell(here, line)
                 expect(f"`{line}` in {file.name}", (status in (0, 1), problem), (True, ""))

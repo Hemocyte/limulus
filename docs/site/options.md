@@ -10,6 +10,9 @@ limulus [options] [script...]
 `limulus --help` prints a shorter version of this page. A long option takes its value after a space or a `=`, except
 for `--color`, which needs the `=`.
 
+`limulus update` gets the newest version, and `limulus update --check` only says whether there is one.
+[Install](install.mdx#update-it) has more about it.
+
 ## Scripts
 
 | Option | What it does |

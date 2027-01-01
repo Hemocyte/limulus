@@ -83,6 +83,7 @@ Never run a script from the corpus. The scripts are other people's, and Limulus 
 | `blood check`, `blood lint`, `blood test` | Types, lints and unit tests |
 | `scripts/check-version` | Whether all files have the same version |
 | `scripts/test-docs` | Compares the README and the pages of the site with the program: the lists, the examples and the numbers |
+| `scripts/test-install` | The installer, `limulus update` and `limulus update --check`, with a made-up release and without the network |
 | `scripts/check-workflows` | actionlint and zizmor on the GitHub workflows, and Limulus on the shell scripts here |
 | `scripts/test-consumer` | Builds a small project that has Limulus as a Git dependency. It takes the last commit, so commit first. |
 | `scripts/port-tests --check` | Whether the tests that are converted from ShellCheck's are up to date |

@@ -66,6 +66,7 @@ def main():
         ("tests", "blood", "test"),
         ("version", "scripts/check-version"),
         ("documentation", "scripts/test-docs"),
+        ("install and update", "scripts/test-install"),
         ("workflows", "scripts/check-workflows"),
         ("use as a dependency", "scripts/test-consumer"),
         ("upstream tests", "scripts/port-tests", "--check"),

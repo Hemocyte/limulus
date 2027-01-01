@@ -22,3 +22,9 @@ less severe ones:
 ```sh
 limulus --severity error scripts/*.sh
 ```
+
+## `limulus update`
+
+`limulus update` ends with 0 if it updated Limulus or had nothing to do, and with 2 if it failed.
+`limulus update --check` ends with 0 if you have the newest version, 1 if there's a newer one, and 2 if it
+couldn't find out.

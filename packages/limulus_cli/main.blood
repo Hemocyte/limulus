@@ -31,7 +31,12 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn start() -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    // Without SHELLCHECK_OPTS, because its options are for checking scripts.
+    if update.requested(std.os.args()) is .Some(request) && !has_script("update") { return update_to_newest(request)? }
     let arguments: Vec<str> = []
     for part in (std.sys.Env.var("SHELLCHECK_OPTS") ?? "").split(" ") {
         if !part.is_empty() { arguments.push(part.clone()) }
@@ -48,7 +53,7 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.
             0
         }
         .Help => {
-            say("${usage()}\n")?
+            say("${usage()}\n$UPDATE_USAGE\n")?
             0
         }
         .ListOptional => {
@@ -61,6 +66,25 @@ priv fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.
         }
         .Run(settings) => run(settings, line.files)?
     }
+}
+
+/// Whether the command line can mean a script with this name. ShellCheck has no commands, so the script wins.
+priv fn has_script(name: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(name)) {
+        .Ok(stat) => !(stat.kind is .Dir)
+        .Err(_) => false
+    }
+}
+
+priv fn update_to_newest(request: update.Request) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let program = update.Program { name: "Limulus", command: "limulus", repository: "hemocyte/limulus", version: VERSION }
+    let answer = update.answer(program, request)
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str(answer.problem))?
+    say(answer.text)?
+    answer.status
 }
 
 priv fn optional_checks() -> str {
