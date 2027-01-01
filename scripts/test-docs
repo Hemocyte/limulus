@@ -135,17 +135,24 @@ def check_examples(here):
         expect(f"the example of {name}", (found[0], codes(found[1]) & {"SC2148", "SC2034", "SC2059"}, found[2]), (1, set(), ""))
         expect(f"{name} with --norc", codes(shell(place, "limulus -f gcc --norc a.sh")[1]) >= {"SC2148", "SC2034", "SC2059"}, True)
 
-    # A setting that doesn't exist is ignored, and a wrong value stops the rest of the file.
+    # Some mistakes only take out their own setting, and others the whole file.
     place = here / "mistakes"
     place.mkdir()
     (place / "a.sh").write_text("#!/bin/sh\necho $1\n")
-    documented = [cells[0].strip() for cells in rows(config) if cells[0].strip().startswith("SC")]
-    expect("the codes for mistakes in config-files.md", documented, ["SC1107", "SC1134"])
+    documented = {code for cells in rows(config) for code in re.findall(r"SC\d+", cells[0])}
+    mistakes = {"nonsense=1": "SC1107", "shell=zsh": "SC1103", "external-sources=x": "SC1145", "extended-analysis=x": "SC1146", "disable=x": "SC1134"}
+    expect("the codes for mistakes in config-files.md", documented, set(mistakes.values()))
     for name, start, setting in (".shellcheckrc", "", ""), (".editorconfig", "root = true\n[*]\n", "shellcheck."):
-        for mistake, wanted in ("nonsense=1", {"SC1107"}), ("disable=nonsense", {"SC1134", "SC2086"}):
+        for mistake, code in mistakes.items():
+            if setting and mistake == "shell=zsh":
+                code = "SC1134"
             (place / name).write_text(f"{start}{setting}{mistake}\n{setting}{'enable=all' if 'disable' in mistake else 'disable=SC2086'}\n")
-            expect(f"`{mistake}` in {name}", codes(shell(place, "limulus -f gcc a.sh")[1]), wanted)
-        (place / name).write_text("")
+            status, out, _ = shell(place, "limulus -f gcc a.sh")
+            expect(f"`{mistake}` in {name}", codes(out), {code, "SC2086"} if code == "SC1134" else {code})
+            expect(f"the exit status for `{mistake}` in {name}", status, 4 if setting and code == "SC1134" else 1)
+        (place / name).write_text(f"{start}{setting}enable=nonsense\n")
+        expect(f"`enable=nonsense` in {name}", codes(shell(place, "limulus -f gcc a.sh")[1]), {"SC2086"})
+        (place / name).unlink()
 
     # Every other command line is one that Limulus accepts. scripts/test-install tries `limulus update`,
     # which needs a release.
@@ -171,6 +178,7 @@ def check_exit_status(here):
         "only findings below the severity": (0, "--severity error deploy.sh"),
         "a file that isn't there": (2, "nowhere.sh"),
         "a file that isn't there, beside findings": (2, "deploy.sh nowhere.sh"),
+        "a file that isn't there, in the format quiet": (1, "-f quiet good.sh nowhere.sh"),
         "an option that doesn't exist": (3, "--nonsense"),
         "no script": (3, ""),
         "an unknown format": (4, "-f nonsense good.sh"),

@@ -54,7 +54,15 @@ A mistake is a finding, whose place is in the config file:
 | Code | What's wrong |
 | --- | --- |
 | SC1107 | There's no such setting. Limulus ignores it, and uses the others |
-| SC1134 | A setting has a value that's wrong. Limulus uses nothing from that file |
+| SC1103 | `shell` names a shell that Limulus doesn't know. It uses the other settings |
+| SC1145, SC1146 | `external-sources` or `extended-analysis` has a wrong value. Limulus uses the other settings |
+| SC1134 | Limulus can't read a line, such as one with a space before the `=` or with `disable=foo`. It uses nothing from that file |
+
+In an `.editorconfig`, a wrong `shellcheck.shell` and a comment after a value are SC1134 too. If that finding is in an
+`.editorconfig`, the [exit status](exit-status.md) is 4 instead of 1.
+
+Limulus says nothing if `enable` names an optional check that doesn't exist, so compare the name with
+[the list](optional-checks.md).
 
 ## What wins
 

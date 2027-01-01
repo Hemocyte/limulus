@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs Limulus on scripts that are nested very deeply, very long or very ambiguous, to show
-that it never crashes, always finishes and doesn't take gigabytes of memory."""
+that it never crashes, always finishes and never takes more than 4 GB of memory."""
 import pathlib, resource, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 

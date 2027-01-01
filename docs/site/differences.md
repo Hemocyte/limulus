@@ -7,7 +7,9 @@ The output and the exit status are the same, byte for byte. Before each release,
 scripts from ShellCheck's own tests, 4,052 scripts from public repositories, 3,843 from Dockerfiles, and
 random changes of those. It only allows these differences:
 
-- `--help`, `--version` and one error message name Limulus, which has a version number of its own.
+- `--help`, `--version` and the errors that name the program say Limulus, which has a version number of its own.
+- Errors about files have the same words on every platform. ShellCheck's own programs say `Symbolic link loop` on
+  Linux on x86-64, and `Too many levels of symbolic links` on arm64 and macOS.
 - `limulus update` [gets the newest version](install.mdx#update-it), unless there's a file called `update`.
 - A script that is nested too deeply gets one finding, SC1072, that says so. The limit is about 300 command
   substitutions inside each other, or 2,400 `&&` in one list. ShellCheck goes on, and needs gigabytes of
