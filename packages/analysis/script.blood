@@ -31,6 +31,8 @@ pub struct Script {
     /// Where the events of each node are in `events`.
     event_spans: Vec<Stretch>
     pub flow: Option<Flow>
+    /// Why the script can't be checked.
+    pub stopped: Option<str>
 }
 
 /// Part of a list.
@@ -83,8 +85,13 @@ pub fn Script.new(move tree: shell.Tree, setup: Setup) -> Script {
     let dialect = setup.dialect ?? dialect_of(tree, setup.fallback)
     let settings = settings_of(tree, nodes, dialect)
     let depth = setup.depth ?? directive_depth(tree) ?? .Full
-    let flow: Option<Flow> = if depth is .Off { .None } else {
-        .Some(Flow.analyze(tree, Rules { lastpipe: settings.lastpipe, skip_sourced: depth is .Local }))
+    let flow: Option<Flow> = .None
+    let stopped: Option<str> = .None
+    if !(depth is .Off) {
+        match move (Flow.analyze(tree, Rules { lastpipe: settings.lastpipe, skip_sourced: depth is .Local })) {
+            .Ok(found) => flow = .Some(found)
+            .Err(why) => stopped = .Some(why)
+        }
     }
     let s = Script {
         tree,
@@ -97,6 +104,7 @@ pub fn Script.new(move tree: shell.Tree, setup: Setup) -> Script {
         events: [],
         event_spans: [],
         flow,
+        stopped,
     }
     let found: Vec<Event> = []
     let event_spans: Vec<Stretch> = Vec.filled(s.nodes.len(), Stretch {})

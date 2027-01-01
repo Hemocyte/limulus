@@ -1,15 +1,31 @@
 #!/usr/bin/env python3
 """Runs Limulus on scripts that are nested very deeply, very long or very ambiguous, to show
 that it never crashes, always finishes and never takes more than 4 GB of memory."""
-import pathlib, resource, subprocess, sys, time
+import pathlib, resource, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
 import programs
 
 MOST_SECONDS = 20
-# "functions" needs the most, 1.6 GB, and a list that grows is there twice for a moment. Only Linux keeps to it.
+# A list that grows is there twice for a moment. Only Linux keeps to it.
 MOST_MEMORY = 4 << 30
+
+
+def chain(count, call):
+    """Functions that each call the next one."""
+    lines = [f"f{i}() {{ {call.format(f'f{i + 1}')} }}" for i in range(count)]
+    return {"a.sh": "\n".join([*lines, f"f{count}() {{ :; }}", "f0", ""])}
+
+
+TOO_DEEP = "This is nested too deeply for Limulus, so it can't check the script."
+# Projects with a script `a.sh` that is beyond another limit than those for nested syntax. The text is what SC1072 says
+# about it, if it says anything, with the data flow and without.
+BEYOND = {
+    "calls": (chain(5000, "{};"), TOO_DEEP, None),
+    "calls in subshells": (chain(5000, "( {} );"), TOO_DEEP, None),
+    "calls in substitutions": (chain(5000, "x=$({});"), TOO_DEEP, None),
+}
 # What opens each level, what's inside and what closes it.
 NESTED = {
     "$( )": ("$(", "ls", ")"), "( )": ("( ", "ls", " )"), "{ }": ("{ ", "ls", "; }"), '"$( )"': ('"$(', "ls", ')"'),
@@ -70,6 +86,34 @@ def run(job):
     return time.monotonic() - start, name, problem
 
 
+def beyond(place, pool):
+    """What goes wrong with the projects in `BEYOND`."""
+    for name, (files, *_) in BEYOND.items():
+        for file, text in files.items():
+            path = place / name / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+    jobs = [([name], True) for name in BEYOND] + [([name], False) for name in BEYOND]
+    # Threads may have smaller stacks.
+    jobs.append(([name for name, (_, message, _) in BEYOND.items() if message == TOO_DEEP], True))
+
+    def wrong(job):
+        names, flow = job
+        said = [(name, BEYOND[name][1 if flow else 2]) for name in names]
+        lines = [f"{name}/a.sh:1:1: error: {message} [SC1072]" for name, message in said if message]
+        command = [programs.LIMULUS, "--norc", "-s", "bash", "-x", "-P", "SCRIPTDIR", "-i", "SC1072,SC2317", "-f", "gcc",
+                   f"--extended-analysis={str(flow).lower()}", *(f"{name}/a.sh" for name in names)]
+        try:
+            done = subprocess.run(command, cwd=place, capture_output=True, text=True, env=programs.ENV, timeout=MOST_SECONDS)
+        except subprocess.TimeoutExpired:
+            return ", ".join(names), f"more than {MOST_SECONDS} s"
+        if done.stdout.splitlines() == lines and not done.stderr:
+            return None
+        return ", ".join(names), f"status {done.returncode} {done.stdout[:200]!r} {done.stderr[:200]!r}"
+
+    return [found for found in pool.map(wrong, jobs) if found]
+
+
 def main():
     if "--no-build" not in sys.argv:
         programs.build()
@@ -78,12 +122,14 @@ def main():
         resource.setrlimit(resource.RLIMIT_AS, (MOST_MEMORY, resource.getrlimit(resource.RLIMIT_AS)[1]))
     with ThreadPoolExecutor(programs.WORKERS) as pool:
         results = list(pool.map(run, texts()))
-    wrong = [(name, problem) for _, name, problem in results if problem]
+        with tempfile.TemporaryDirectory() as place:
+            wrong = beyond(pathlib.Path(place), pool)
+    wrong += [(name, problem) for _, name, problem in results if problem]
     for name, problem in wrong:
         print(f"{name}: {problem}")
     took = sorted(results, reverse=True)[:4]
     print("slowest:", ", ".join(f"{name} {seconds:.1f} s" for seconds, name, _ in took))
-    print(f"{len(results)} extreme scripts, {len(wrong)} fail")
+    print(f"{len(results) + len(BEYOND)} extreme scripts, {len(wrong)} fail")
     return 1 if wrong else 0
 
 

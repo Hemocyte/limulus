@@ -316,6 +316,8 @@ priv struct Engine {
     cache: Map<u32, Vec<Cached>> = Map.new()
     use_cache: bool = true
     runs: Map<Vec<u32>, Run> = Map.new()
+    /// Why it gave up.
+    stopped: Option<str> = .None
 }
 
 /// How many steps one function may take to settle, and how many before the end the
@@ -324,6 +326,9 @@ priv const MOST_ROUNDS: u64 = 1_000_000
 priv const LAST_ROUNDS: u64 = 10_000
 /// How many results to remember for a function.
 priv const REMEMBERED: u64 = 10
+/// How many functions and subshells can run inside each other, which takes about half of a
+/// stack of 8 MiB in `blood test`, and less in a program.
+priv const MOST_FRAMES: u64 = 700
 
 priv const INTEGER_VALUE: Variable = Variable { spaces: .Clean, number: .Surely }
 priv const UNKNOWN_FUNCTION: u32 = 0
@@ -896,6 +901,8 @@ pub fn Engine.run_cached(mut e: Engine, g: Graph, entry: u32, exit: u32, is_call
 pub fn Engine.run_frame(mut e: Engine, g: Graph, entry: u32, exit: u32, is_call: bool)
     -> (Vec<Dependency>, Option<State>)
 {
+    if e.frames.len() >= MOST_FRAMES { e.stopped = .Some(shell.Limit.Depth.message()) }
+    if e.stopped is .Some(_) { return ([], .None) }
     let input = e.input
     let output = e.output
     let step = e.step
@@ -1015,6 +1022,7 @@ pub fn Engine.settle(mut e: Engine, g: Graph, entry: u32) -> Vec<Settled> {
         e.output = start
         e.step = step
         e.run_step(g, step)
+        if e.stopped is .Some(_) { break }
         let result = Settled { step, before: start, after: e.output }
         let at = e.settled[step.to_u64()]
         if at != NOWHERE {
@@ -1098,7 +1106,8 @@ pub struct Moment {
     unreachable: bool
 }
 
-pub fn Flow.analyze(t: shell.Tree, rules: Rules) -> Flow {
+/// Gives a message instead if the script is beyond a limit.
+pub fn Flow.analyze(t: shell.Tree, rules: Rules) -> Result<Flow, str> {
     let g = Graph.build(t, rules)
     let reads_status = g.index.contains("?")
     let status = g.name("?")
@@ -1150,6 +1159,7 @@ pub fn Flow.analyze(t: shell.Tree, rules: Rules) -> Flow {
         e.step = entry
         e.run_function(g, entry)
     }
+    if e.stopped is .Some(why) { return .Err(why.clone()) }
 
     // Each run says what changed in it. With what it depended on, that is the state.
     let runs = std.mem.replace(mut e.runs, Map.new())
@@ -1177,7 +1187,7 @@ pub fn Flow.analyze(t: shell.Tree, rules: Rules) -> Flow {
     }
     // Only checks about functions and `$?` ask for it.
     let dominated = if reads_status || !e.ends.is_empty() { post_dominated(g, main.last) } else { [] }
-    Flow {
+    .Ok(Flow {
         variables: std.mem.replace(mut e.variables, []),
         sets: std.mem.replace(mut e.sets, []),
         exits: std.mem.replace(mut e.exits, []),
@@ -1187,7 +1197,7 @@ pub fn Flow.analyze(t: shell.Tree, rules: Rules) -> Flow {
         last_seen,
         dominated,
         graph: g,
-    }
+    })
 }
 
 /// The variables that every script has. Those that this one doesn't mention are left out,

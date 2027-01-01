@@ -202,6 +202,15 @@ priv fn analyze(move tree: shell.Tree, files: Vec<str>, options: Options, mut ou
             .None => .None
         },
     })
+    if s.stopped is .Some(why) {
+        // The same as for a limit of the parser.
+        out.clear()
+        if wanted(.Error, 1072, options) {
+            let start = place(shell.Position {})
+            out.push(Finding { file: files[0].clone(), start, end: start, severity: .Error, code: 1072, message: why.clone() })
+        }
+        return
+    }
     let notes = checks.run(s, options.optional_checks)
     for note in s.kept(notes, options.check_sourced) {
         if !wanted(note.severity, note.code, options) { continue }

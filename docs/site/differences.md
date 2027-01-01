@@ -14,6 +14,9 @@ random changes of those. It only allows these differences:
 - A script that is nested too deeply gets one finding, SC1072, that says so. The limit is about 300 command
   substitutions inside each other, or 2,400 `&&` in one list. ShellCheck goes on, and needs gigabytes of
   memory for scripts nested a few thousand levels.
+- Functions and subshells can run 700 deep inside each other. Beyond that, the script gets the same finding.
+  ShellCheck goes on. For functions that each call the next one, it takes 2 seconds for 1,000 of them, and
+  45 seconds and 3.3 GB of memory for 5,000.
 - The same goes for scripts that take the parser too long, such as 18 nested `$((` that could each also be a
   subshell in a command substitution. ShellCheck takes a minute for 15 of those, and about three times as long
   for each level more.
