@@ -12,9 +12,10 @@ message, belongs in [ShellCheck](https://github.com/koalaman/shellcheck) first. 
 
 You need Linux on x86-64 or arm64, or a Mac with Apple silicon, and these:
 
-- Blood 0.0.28, which its [install script](https://github.com/anomalyco/blood/tree/v0.0.28/tools/install) can
+- Blood 0.0.30, which its [install script](https://github.com/anomalyco/blood/tree/v0.0.30/tools/install) can
   get for you
-- `clang`, `git`, `curl` and Python 3.11 or newer
+- `clang`, which has to be version 18 or newer on arm64, or 17 or newer if it's Apple's
+- `git`, `curl` and Python 3.11 or newer
 - for `scripts/benchmark` and the full check, GNU `time` in `/usr/bin/time`
 
 `scripts/check --quick` downloads everything else to `.tools/`: ShellCheck's program and source, and the
