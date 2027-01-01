@@ -29,16 +29,6 @@ pub fn commands_or_none(mut p: Parser) -> Option<Vec<NodeId>> {
     .Some(p.optional(command_list)? ?? [])
 }
 
-/// ShellCheck's `readTermOrNone`: only the end of the input will do for no commands.
-pub fn commands_or_end(mut p: Parser) -> Option<Vec<NodeId>> {
-    let _ = all_spacing(mut p)?
-    p.choice(2) { p, i =>
-        if i == 0 { return command_list(mut p) }
-        p.eof()?
-        .Some([])
-    }
-}
-
 @derive(Copy)
 priv enum SeparatorKind {
     Sequence

@@ -15,12 +15,6 @@ pub fn Tree.same(t: Tree, a: NodeId, b: NodeId) -> bool {
     true
 }
 
-pub fn Tree.all_same(t: Tree, a: Vec<NodeId>, b: Vec<NodeId>) -> bool {
-    if a.len() != b.len() { return false }
-    for i in 0..a.len() { if !t.same(a[i], b[i]) { return false } }
-    true
-}
-
 /// Everything about a node except its children: its kind, the text and flags in it, and
 /// how many children are in each list.
 priv fn label(kind: Kind) -> str {

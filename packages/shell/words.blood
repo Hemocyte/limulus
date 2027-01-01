@@ -296,11 +296,6 @@ priv fn generic_escaped(mut p: Parser) -> Option<str> {
     .Some(if c == '\n' { "" } else { "\\$text" })
 }
 
-pub fn any_text(mut p: Parser) -> Option<str> {
-    let c = p.satisfy { _ => true }?
-    .Some(std.text.from_scalar(c))
-}
-
 pub fn generic_literal(mut p: Parser, ends: str) -> Option<str> {
     let out = ""
     p.skip_many { p =>
