@@ -111,6 +111,10 @@ def install(place):
     has("install.sh without the network", place.install(RELEASES="/nowhere"), 1, "couldn't ask GitHub")
     place.break_sums(OLDER)
     has("install.sh with a wrong checksum", place.install("--version", OLDER), 1, "is wrong, so nothing was installed")
+    for version, content in (("98.0.1", b"#!/bin/sh\nexit 101\n"), ("98.0.2", b"#!/nowhere/sh\n")):
+        release(place.releases, version, content)
+        has(f"install.sh with a program that is {content}", place.install("--version", version), 1, f"Limulus {version} doesn't work on this system, so nothing was installed")
+    expect("install.sh: nothing of those in the folder", [p.name for p in place.bin.iterdir()], ["limulus"])
     expect("install.sh: the program after all that", (place.bin / "limulus").read_bytes(), program(NEWEST))
 
     # Only a part of it, as after a lost connection.
