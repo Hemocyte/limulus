@@ -315,15 +315,18 @@ priv struct Engine {
     found: Vec<Found>
     cache: Map<u32, Vec<Cached>> = Map.new()
     use_cache: bool = true
+    steps: u64 = 0
     runs: Map<Vec<u32>, Run> = Map.new()
     /// Why it gave up.
     stopped: Option<str> = .None
 }
 
-/// How many steps one function may take to settle, and how many before the end the
-/// cache is no longer used.
-priv const MOST_ROUNDS: u64 = 1_000_000
-priv const LAST_ROUNDS: u64 = 10_000
+/// How many steps a script may take. A run of a function also counts the ones it's in, since
+/// it keeps the way to it.
+priv const MOST_STEPS: u64 = 3_000_000
+priv const TOO_LONG: str = "The data flow in this script takes too long to follow, so Limulus can't check it."
+/// After how many steps in one function the cache is no longer used.
+priv const CACHED_ROUNDS: u64 = 990_000
 /// How many results to remember for a function.
 priv const REMEMBERED: u64 = 10
 /// How many functions and subshells can run inside each other, which takes about half of a
@@ -907,6 +910,7 @@ pub fn Engine.run_frame(mut e: Engine, g: Graph, entry: u32, exit: u32, is_call:
     let output = e.output
     let step = e.step
     e.made += 1
+    e.steps += e.frames.len()
     e.frames.push(Frame { entry, is_call, from: step, state: output, known: Set.new(), id: e.made })
     let states = e.settle(g, entry)
     let needs: Vec<Dependency> = []
@@ -993,12 +997,16 @@ priv struct Joined {
 pub fn Engine.settle(mut e: Engine, g: Graph, entry: u32) -> Vec<Settled> {
     let states: Vec<Settled> = []
     let pending: Vec<u32> = [entry]
-    let rounds = MOST_ROUNDS
+    let rounds: u64 = 0
     let joined: Map<u32, Joined> = Map.new()
     while pending.try_pop() is .Some(step) {
-        if rounds == LAST_ROUNDS { e.use_cache = false }
-        if rounds == 0 { break }
-        rounds -= 1
+        if e.steps >= MOST_STEPS {
+            e.stopped = .Some(TOO_LONG)
+            break
+        }
+        e.steps += 1
+        if rounds == CACHED_ROUNDS { e.use_cache = false }
+        rounds += 1
         let (first, last) = e.before.range(step)
         let many = last - first >= MANY
         let known = if many { joined.lookup(step) ?? Joined {} } else { Joined {} }

@@ -130,3 +130,15 @@ allow, and writing the line that has them fails. Limulus reads them as U+FFFD.""
 evidence = "`printf 'echo \\xed\\xa0\\x80 $1' | shellcheck -s sh -` ends with `cannot encode character '\\55296'`."
 when.shellcheck = { stderr = "commitBuffer: invalid argument \\(cannot encode character '\\\\5[5-7]\\d{3}'\\)" }
 when.limulus = { exit = '^[01]$', stdout = '\xef\xbf\xbd' }
+
+[[difference]]
+id = "too-long-to-follow"
+title = "Limulus has a limit on the time for the data flow"
+cause = """
+Both programs follow a function again for each place that calls it, unless one of the last results
+fits. So functions that call each other can take a number of steps that grows with each function by
+about ten times. Limulus stops after 3,000,000 steps. ShellCheck stops with an error after 1,000,000 in
+one function, `iterationCount` in CFGAnalysis.hs, but doesn't count them together."""
+evidence = "For 9 functions that each call all the others, both give the same findings. ShellCheck takes 7 s and 1.5 GB. For 10 it runs out of memory at 12 GB, and Limulus stops. ShellCheck does finish 4 separate groups of 9 in one script, in 29 s with 5.5 GB, and Limulus stops there too."
+when.shellcheck = { exit = '^[01]$|^-9$|^-1000$' }
+when.limulus = { exit = '^1$', stdout = 'The data flow in this script takes too long to follow, so Limulus can.{1,6}t check it\.' }
