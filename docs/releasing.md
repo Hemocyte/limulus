@@ -10,8 +10,9 @@ version, which the README has. Below 1.0, a breaking change raises the minor ver
    version, the changelog, and the version in every file that has one. `feat`, `fix` and `perf` commits and
    breaking changes lead to a release, and others wait for the next one. CI runs the full check on this pull
    request.
-3. Merge that pull request when you want to release.
-4. The workflow [release.yml](../.github/workflows/release.yml) does the rest. It makes the tag and a draft
+3. Measure [the speed page](#the-speed-page) for the new version.
+4. Merge the pull request of the release.
+5. The workflow [release.yml](../.github/workflows/release.yml) does the rest. It makes the tag and a draft
    release. Then it builds and tests the programs on each platform, and builds the project in `tests/consumer`
    with the new tag from GitHub. At the end it adds the archives, `SHA256SUMS` and attestations, and publishes
    the release. Then it starts the build of [the documentation](https://hemocyte.github.io/limulus/), which
@@ -22,6 +23,32 @@ Nothing can change in a release after it's published, and nobody can move or del
 The builds test with thousands of scripts from GitHub. One job gets those from the cache that CI fills, and
 hands them to the builds, which check each SHA-256 again. The builds use no cache themselves, because another
 run could have put something else in it.
+
+## The speed page
+
+[Speed](https://hemocyte.github.io/limulus/speed/) has the numbers of one version, which is the newest release.
+So measure when the pull request of the release has everything, on a computer that does nothing else:
+
+1. Check out the branch of the release, which has the new version already:
+
+   ```sh
+   git fetch origin
+   git switch --detach origin/birgus/release
+   ```
+
+2. Run `scripts/benchmark --write`. It builds Limulus the way it's released, and takes a few minutes. Then it
+   writes the numbers, the version and the date into `docs/site/speed.mdx`.
+3. Put the page on a new branch from `main`, and open a pull request such as `docs: measure 0.4.0`:
+
+   ```sh
+   git switch --create docs/measure-0.4.0 --no-track --merge origin/main
+   ```
+
+4. Merge that. Then run the job "Speed page" of the release's pull request again. It fails as long as the page
+   on `main` is from another version.
+
+If the program changes after that, measure it again. That job doesn't stop a release, so when a fix is urgent,
+release first and measure after it.
 
 ## When a job fails
 
