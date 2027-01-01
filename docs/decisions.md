@@ -97,16 +97,16 @@ Blood, by the author of Limulus.
   ShellCheck still does the same. The command is in the package `update` of plasma, which our other programs
   can share. It starts `curl` for the downloads, so Limulus has no TLS of its own. The names of the archives in
   a release can't change, because the programs that people have look for them.
-- **`--version`, `--help` and one error name Limulus.** The version is Limulus's own. The README says which
-  version of ShellCheck it matches, because the two change for different reasons.
+- **`--version`, `--help` and the errors that name the program say Limulus.** The version is Limulus's own. The
+  README says which version of ShellCheck it matches, because the two change for different reasons.
 - **Output is UTF-8 in every locale.**
 - **Bytes that aren't valid UTF-8** become the characters with the same number, one by one, as in ShellCheck.
 - **Without `HOME`**, the home directory comes from `/etc/passwd`, like in ShellCheck.
 - **Several scripts are checked at the same time**, on as many threads as there are cores. Only the program
   does that. The library checks one script on the thread that calls it, so its callers can choose. The program
   reads and prints everything in order, and reads about 2 MB of scripts ahead.
-- **Configuration files are looked up once per directory.** One that can't be read is tried again for each
-  script, because ShellCheck warns each time.
+- **Configuration files are looked up once per directory.** An `.editorconfig` that can't be read is tried
+  again for each script, because ShellCheck warns each time.
 - **No profile-guided build.** Blood can tune a build with a recorded run. That made ordinary scripts 8%
   faster, but takes `llvm-profdata` and a run on a corpus before each release, and programs that use the
   library wouldn't have it.

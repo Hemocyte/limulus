@@ -81,7 +81,7 @@ Never run a script from the corpus. The scripts are other people's, and Limulus 
 | --- | --- |
 | `scripts/check` | Everything below, which takes more than an hour, because ShellCheck is slow on some scripts. `--quick` does a part of the comparisons, and `--job 2/8` the second of eight parts of everything. |
 | `blood check`, `blood lint`, `blood test` | Types, lints and unit tests |
-| `scripts/check-version` | Whether all files have the same version |
+| `scripts/check-version` | Whether all files have the same version, and the pages name the version of Blood in `workspace.blood` |
 | `scripts/test-docs` | Compares the README and the pages of the site with the program: the lists, the examples and the numbers |
 | `scripts/test-install` | The installer, `limulus update` and `limulus update --check`, with a made-up release and without the network |
 | `scripts/check-workflows` | actionlint and zizmor on the GitHub workflows, and Limulus on the shell scripts here |
