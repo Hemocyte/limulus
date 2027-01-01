@@ -35,8 +35,8 @@ priv fn command_steps(
                 "unset" => unset_effects(t, mut g, rest)
                 "printf" => printf_effects(t, mut g, rest)
                 "wait" => wait_effects(t, mut g, rest)
-                "mapfile" | "readarray" => mapfile_effects(t, mut g, id, rest)
-                "read" => read_effects(t, mut g, id, rest)
+                "mapfile" | "readarray" => mapfile_effects(t, mut g, rest)
+                "read" => read_effects(t, mut g, rest)
                 _ => define_effects(t, mut g, rest)
             }
             let run = g.single(.Effects(effects))
@@ -126,7 +126,7 @@ priv fn set_by_flag(t: shell.Tree, mut g: Graph, options: Vec<shell.Opt>, flag: 
     []
 }
 
-priv fn mapfile_effects(t: shell.Tree, mut g: Graph, id: shell.NodeId, words: [shell.NodeId]) -> Vec<Effect> {
+priv fn mapfile_effects(t: shell.Tree, mut g: Graph, words: [shell.NodeId]) -> Vec<Effect> {
     let found: Option<str> = .None
     if t.gnu_opts(shell.data.FLAGS_FOR_MAPFILE[0], words) is .Some(options) {
         for o in options {
@@ -148,7 +148,7 @@ priv fn mapfile_effects(t: shell.Tree, mut g: Graph, id: shell.NodeId, words: [s
     [write(g.name(found ?? "MAPFILE"), .Array)]
 }
 
-priv fn read_effects(t: shell.Tree, mut g: Graph, id: shell.NodeId, words: [shell.NodeId]) -> Vec<Effect> {
+priv fn read_effects(t: shell.Tree, mut g: Graph, words: [shell.NodeId]) -> Vec<Effect> {
     if t.gnu_opts(shell.data.FLAGS_FOR_READ[0], words) is .Some(options) {
         for o in options {
             if o.name == "a" {

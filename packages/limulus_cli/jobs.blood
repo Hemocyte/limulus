@@ -54,7 +54,6 @@ pub fn read_batch(mut disk: Disk, options: limulus.Options, files: Vec<str>, nex
 pub fn check_all(mut disk: Disk, mut jobs: Vec<Job>)
     needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
 {
-    for job in mut jobs { if job.text is .Err(_) { job.done = true } }
     while true {
         let left: u64 = 0
         let bytes: u64 = 0
