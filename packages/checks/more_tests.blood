@@ -6,3 +6,15 @@ test "checkSingleQuotedVariables wants both backticks on one line" {
     check_finds_nothing("checkSingleQuotedVariables", "echo 'a `b\n` c'")
     check_finds_nothing("checkSingleQuotedVariables", "echo '`'\nfoo '\n``'")
 }
+
+test "checkBashisms looks for flags at every line of a word" {
+    check_codes("checkBashisms", [3037], "#!/bin/sh\necho \"foo\n-e\" bar")
+    check_codes("checkBashisms", [3040], "#!/bin/sh\nset \"x\n-o\" foo")
+    check_codes("checkBashisms", [3042], "#!/bin/sh\nset \"x\n--foo\"")
+    check_codes("checkBashisms", [3036], "#!/bin/dash\necho \"-n\n-n\" bar")
+    check_codes("checkBashisms", [3041, 3041, 3041], "#!/bin/sh\nset \"--foo\n-z\"")
+    check_codes("checkBashisms", [3041, 3041, 3041], "#!/bin/sh\nset \"é\n-z\"")
+    for script in ["#!/bin/sh\nset \"-e\no\" foo", "#!/bin/sh\nset \"-\n-o\"", "#!/bin/busybox sh\necho \"-E\n-n\" bar"] {
+        check_codes("checkBashisms", [], script)
+    }
+}

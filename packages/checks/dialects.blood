@@ -233,9 +233,9 @@ priv fn check_command(s: analysis.Script, id: shell.NodeId, words: Vec<shell.Nod
     }
     if words.len() > 1 {
         let argument = s.tree.simplified(words[1])
-        if s.is_command(id, "echo") && is_echo_flag(argument) {
+        if s.is_command(id, "echo") && has_echo_flag(argument, "eEsn") {
             match s.dialect {
-                .BusyboxSh => if argument.contains("E") || argument.contains("s") {
+                .BusyboxSh => if !has_echo_flag(argument, "en") {
                     report(s, words[1], 3036, "echo flags besides -n and -e", mut out)
                 }
                 .Dash => if argument != "-n" { report(s, words[1], 3036, "echo flags besides -n", mut out) }
@@ -259,28 +259,30 @@ priv fn check_command(s: analysis.Script, id: shell.NodeId, words: Vec<shell.Nod
     check_builtin(s, id, words, mut out)
 }
 
-/// ^-[eEsn]+$
-priv fn is_echo_flag(text: str) -> bool {
-    if text.len() < 2 || !text.starts_with("-") { return false }
-    for c: u32 in text[1..].chars() { if !"eEsn".contains(std.text.from_scalar(c)) { return false } }
+// ShellCheck looks for flags with regular expressions, which match at every line of a word.
+
+/// Whether a line is a sign and then one or more of the characters in `allowed`.
+priv fn is_flags(line: str, allowed: str) -> bool {
+    if line.len() < 2 || !(line.starts_with("-") || line.starts_with("+")) { return false }
+    for c: u32 in line[1..].chars() { if !allowed.contains(std.text.from_scalar(c)) { return false } }
     true
+}
+
+priv fn has_echo_flag(text: str, allowed: str) -> bool {
+    text.split("\n").any({ line => line.starts_with("-") && is_flags(line, allowed) })
 }
 
 priv const SET_OPTIONS: str = "abCefhmnuvxo"
-
-priv fn is_set_flags(text: str) -> bool {
-    for c: u32 in text.chars() { if !SET_OPTIONS.contains(std.text.from_scalar(c)) { return false } }
-    true
-}
 
 priv fn check_set_options(s: analysis.Script, words: Vec<shell.NodeId>, mut out: analysis.Notes) {
     let i: u64 = 1
     while i < words.len() {
         let .Some(flag) = s.tree.literal(words[i]) else { return }
         let id = words[i]
+        let lines: Vec<str> = [line.clone() for line in flag.split("\n")]
         i += 1
         // -o takes the next word.
-        if (flag.starts_with("-") || flag.starts_with("+")) && flag.ends_with("o") && is_set_flags(flag[1..])
+        if lines.any({ line => line.ends_with("o") && is_flags(line, SET_OPTIONS) })
             && i < words.len() && s.tree.literal(words[i]) is .Some(option)
         {
             if !shell.one_of(option, [
@@ -291,16 +293,18 @@ priv fn check_set_options(s: analysis.Script, words: Vec<shell.NodeId>, mut out:
             }
             i += 1
         }
-        if flag.starts_with("--") {
-            // `--` ends the options.
-            if flag == "--" { return }
-            report(s, id, 3042, "set flag $flag is", mut out)
-        } else if flag.starts_with("+") || (flag.starts_with("-") && flag != "-") {
-            for c: u32 in flag[1..].chars() {
+        if lines.any({ line => line.starts_with("+") || (line.starts_with("-") && line != "-" && !line.starts_with("--")) }) {
+            if lines.any({ line => is_flags(line, SET_OPTIONS) }) { continue }
+            let first = true
+            for c: u32 in flag.chars() {
                 let letter = std.text.from_scalar(c)
-                if !SET_OPTIONS.contains(letter) { report(s, id, 3041, "set flag -$letter is", mut out) }
+                if !first && !SET_OPTIONS.contains(letter) { report(s, id, 3041, "set flag -$letter is", mut out) }
+                first = false
             }
+        } else if lines.any({ line => line.starts_with("--") && line != "--" }) {
+            report(s, id, 3042, "set flag $flag is", mut out)
         } else {
+            // `--` or a word without a sign ends the options.
             return
         }
     }
