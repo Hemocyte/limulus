@@ -67,6 +67,7 @@ Never run a script from the corpus. The scripts are other people's, and Limulus 
   change to them is on the site after the next release. To look at it before,
   [run the site](https://github.com/hemocyte/hemocyte.github.io#look-at-it) with your copy.
 - [docs/decisions.md](docs/decisions.md) has the reasons behind the design.
+- [docs/measurements.md](docs/measurements.md) has what made Limulus faster, and what didn't.
 - Comments that start with `Blood:` explain where the code works around Blood. Our
   [issues with the label `blood`](https://github.com/hemocyte/.github/issues?q=label%3Ablood) have an example of
   each problem.
