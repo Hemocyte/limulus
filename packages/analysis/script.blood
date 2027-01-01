@@ -33,6 +33,8 @@ pub struct Script {
     pub flow: Option<Flow>
     /// Why the script can't be checked.
     pub stopped: Option<str>
+    /// How many steps the data flow took.
+    pub steps: u64
 }
 
 /// Part of a list.
@@ -87,8 +89,9 @@ pub fn Script.new(move tree: shell.Tree, setup: Setup) -> Script {
     let depth = setup.depth ?? directive_depth(tree) ?? .Full
     let flow: Option<Flow> = .None
     let stopped: Option<str> = .None
+    let steps: u64 = 0
     if !(depth is .Off) {
-        match move (Flow.analyze(tree, Rules { lastpipe: settings.lastpipe, skip_sourced: depth is .Local })) {
+        match move (Flow.analyze(tree, Rules { lastpipe: settings.lastpipe, skip_sourced: depth is .Local }, mut steps)) {
             .Ok(found) => flow = .Some(found)
             .Err(why) => stopped = .Some(why)
         }
@@ -105,6 +108,7 @@ pub fn Script.new(move tree: shell.Tree, setup: Setup) -> Script {
         event_spans: [],
         flow,
         stopped,
+        steps,
     }
     let found: Vec<Event> = []
     let event_spans: Vec<Stretch> = Vec.filled(s.nodes.len(), Stretch {})

@@ -40,6 +40,9 @@ for f in found {
 - `check` needs the service `ScriptFiles`, which finds the `.shellcheckrc` for a script and the files that it
   sources. `ScriptFiles.Absent` is the layer without any files. Write another layer to read them from wherever
   they are.
+- `check_counted` gives the same findings, and the steps that the parser and the data flow took. That shows how
+  much work a script was. The number is the same on every computer, and most scripts take 1 to 4 steps for each
+  character. The checks that run after the data flow don't count.
 - `check_with` does the same without a service. It gives either the findings or the list of files that it
   needs, for callers that find files themselves.
 - `start`, `settle` and `finish` are the steps of `check_with`. They only parse a script again when there's a

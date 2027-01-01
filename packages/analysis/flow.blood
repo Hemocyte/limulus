@@ -1114,8 +1114,8 @@ pub struct Moment {
     unreachable: bool
 }
 
-/// Gives a message instead if the script is beyond a limit.
-pub fn Flow.analyze(t: shell.Tree, rules: Rules) -> Result<Flow, str> {
+/// Gives a message instead if the script is beyond a limit. `steps` becomes how many it took.
+pub fn Flow.analyze(t: shell.Tree, rules: Rules, mut steps: u64) -> Result<Flow, str> {
     let g = Graph.build(t, rules)
     let reads_status = g.index.contains("?")
     let status = g.name("?")
@@ -1167,6 +1167,7 @@ pub fn Flow.analyze(t: shell.Tree, rules: Rules) -> Result<Flow, str> {
         e.step = entry
         e.run_function(g, entry)
     }
+    steps = e.steps
     if e.stopped is .Some(why) { return .Err(why.clone()) }
 
     // Each run says what changed in it. With what it depended on, that is the state.

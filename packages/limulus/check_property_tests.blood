@@ -38,7 +38,7 @@ test "a finding has a code, severity, message, position and fix" {
 test "a script nested too deeply gives one finding that says so" {
     // Blood: a test build needs more stack for each call, so the limit for programs doesn't fit.
     let parsed = shell.parse_script(std.text.repeat("$$(", 300), shell.ParseOptions { max_depth: 100 })
-    let found = findings(parsed, Options {})
+    let found = finish(Started { parsed }, Options {})
     assert [f.code for f in found] == [1072]
     assert found[0].message == "This is nested too deeply for Limulus, so it can't check the script."
 }
@@ -132,4 +132,41 @@ test "a script whose data flow takes too long gives one finding that says so" {
     assert found[0].message == "The data flow in this script takes too long to follow, so Limulus can't check it."
     assert [f.code for f in found_in(long, Options { data_flow: .Some(.Off) })] == Vec.filled(11, 2086)
     assert [f.code for f in found_in(long.replace("bash\n", "bash\n# shellcheck extended-analysis=false\n"), Options {})] == Vec.filled(11, 2086)
+}
+
+/// Every file that a script sources has the same text.
+layer OneLibrary: ScriptFiles {
+    fn config(script: str) -> Option<(str, str)> { .None }
+    fn source(script: str, request: shell.Request) -> SourcedFile {
+        SourcedFile { path: request.name.clone(), content: .Ok("echo $$1\n") }
+    }
+}
+
+priv fn steps_of(script: str, options: Options) -> u64 {
+    provide { ScriptFiles.Absent } { check_counted(script, options).steps }
+}
+
+test "check_counted gives the same findings as check, and the steps" {
+    let script = "#!/bin/sh\necho $$1\n"
+    let checked = provide { ScriptFiles.Absent } { check_counted(script, Options {}) }
+    assert checked.found == found_in(script, Options {})
+    // The same numbers on every computer.
+    assert checked.steps == 36
+    assert steps_of(all_calling(7), Options {}) == 16302
+}
+
+test "the steps grow with the script, its data flow and the files it sources" {
+    let line = "echo $$1\n"
+    let short = steps_of(std.text.repeat(line, 100), Options {})
+    let long = steps_of(std.text.repeat(line, 1000), Options {})
+    assert long > 9 * short && long < 11 * short
+    // At a limit, it's as many as it took to get there.
+    assert steps_of(all_calling(11), Options {}) > 3_000_000
+    assert steps_of(all_calling(11), Options { data_flow: .Some(.Off) }) < 10_000
+    let nested = "echo ${std.text.repeat("$$(( ", 18)}1${std.text.repeat(" ) )", 18)}\n"
+    assert steps_of(nested, Options {}) > 2_000_000
+    // Every parse that it takes to find the files counts.
+    let sourcing = "#!/bin/sh\n. ./lib\n"
+    let with_library = provide { OneLibrary } { check_counted(sourcing, Options {}).steps }
+    assert with_library > 2 * steps_of(sourcing, Options {})
 }
