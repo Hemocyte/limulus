@@ -46,6 +46,20 @@ INSIDE = {
     "arithmetic -": ("echo $(( ", "- ", "1", "", " ))"), "condition ( )": ("[[ ", "( ", "a", " )", " ]]"),
     "condition !": ("[[ ", "! ", "a", "", " ]]"), "regex ( )": ("[[ a =~ ", "(", "a", ")", " ]]"),
 }
+
+
+def all_calling(count):
+    """Functions that each call all the others."""
+    lines = [f"f{i}() {{ " + " ".join(f"f{j};" for j in range(count) if i != j) + " }" for i in range(count)]
+    return {"a.sh": "\n".join([*lines, "f0", ""])}
+
+
+TOO_LONG = "The data flow in this script takes too long to follow, so Limulus can't check it."
+BEYOND |= {
+    "calls to all others": (all_calling(40), TOO_LONG, None),
+    # This takes more than a million steps, where ShellCheck gives up.
+    "commands": ({"a.sh": "ls;\n" * 400_000}, None, None),
+}
 LONG = {
     "lines": "echo $x\n" * 50_000, "one line": "echo " + "$x " * 50_000, "one word": "echo " + "$x" * 30_000,
     "one string": "echo '" + "a b\n" * 200_000 + "'", "comments": "# comment\n" * 100_000,

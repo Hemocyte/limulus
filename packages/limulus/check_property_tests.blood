@@ -99,3 +99,25 @@ test "any bytes give text" {
         text.len() >= bytes.len() / 4
     }
 }
+
+/// Functions that each call all the others.
+priv fn all_calling(count: u64) -> str {
+    let script = "#!/bin/bash\n"
+    for i in 0..count {
+        script.push("f$i() { read -r x; echo $$x; ")
+        for j in 0..count { if j != i { script.push("f$j; ") } }
+        script.push("}\n")
+    }
+    script.push("f0\n")
+    script
+}
+
+test "a script whose data flow takes too long gives one finding that says so" {
+    assert [f.code for f in found_in(all_calling(7), Options {})] == Vec.filled(7, 2086)
+    let long = all_calling(11)
+    let found = found_in(long, Options {})
+    assert [f.code for f in found] == [1072]
+    assert found[0].message == "The data flow in this script takes too long to follow, so Limulus can't check it."
+    assert [f.code for f in found_in(long, Options { data_flow: .Some(.Off) })] == Vec.filled(11, 2086)
+    assert [f.code for f in found_in(long.replace("bash\n", "bash\n# shellcheck extended-analysis=false\n"), Options {})] == Vec.filled(11, 2086)
+}

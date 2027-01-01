@@ -20,6 +20,10 @@ random changes of those. It only allows these differences:
 - The same goes for scripts that take the parser too long, such as 18 nested `$((` that could each also be a
   subshell in a command substitution. ShellCheck takes a minute for 15 of those, and about three times as long
   for each level more.
+- It also goes for scripts whose data flow takes more than 3 million steps to follow, such as 10 functions
+  that each call all the others. ShellCheck ran out of memory at 12 GB for those. But it does finish 4
+  separate groups of 9 in one script, in 29 seconds and with 5.5 GB, where Limulus stops too. With
+  [`--extended-analysis=false`](options.md), Limulus runs the checks that don't need the data flow.
 - ShellCheck crashes on `return ""`, on `--exclude SC`, and on lists of files that aren't UTF-8. Limulus
   reports the problem or goes on.
 - ShellCheck runs out of memory on some scripts of a few hundred kB, such as large `configure` scripts.
