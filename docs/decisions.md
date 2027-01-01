@@ -40,8 +40,10 @@ Blood, by the author of Limulus.
   Both still count the same steps and leave the same error, since SC1072 quotes it.
 - **Limits.** Nesting is limited to 620 levels, where a `$(` counts as two, and the tree to a height of 2500,
   since each `&&` in a list adds a level. A script at those limits needs about half of the usual 8 MB of
-  stack. The parser takes at most 2,000,000 steps and 50 more for each character. Real scripts take 1 to 4 for
-  each. A script beyond a limit gets one finding, SC1072, that says so. ShellCheck has no such limits, but
+  stack. Functions and subshells can run 700 deep inside each other. That takes half of the stack in
+  `blood test`, and a sixth in a program. Real scripts get to 23.
+  The parser takes at most 2,000,000 steps and 50 more for each character. Real scripts take 1 to 4 for each.
+  A script beyond a limit gets one finding, SC1072, that says so. ShellCheck has no such limits, but
   takes gigabytes for scripts nested a few thousand levels.
 - **Each node owns its lists and texts.** In a trial, words and literal text, 44% of all nodes, went into one
   list and one text that the whole tree shares. That took 5% off the allocations. Big scripts got 1 to 2%

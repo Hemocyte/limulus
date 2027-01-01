@@ -43,6 +43,34 @@ test "a script nested too deeply gives one finding that says so" {
     assert found[0].message == "This is nested too deeply for Limulus, so it can't check the script."
 }
 
+/// Functions that each call the next one.
+priv fn chain(count: u64, call: str -> str) -> str {
+    let script = "#!/bin/bash\n"
+    for i in 0..count { script.push("f$i() { ${call("f${i + 1}")} }\n") }
+    script.push("f$count() { read -r x; echo $$x; }\nf0\n")
+    script
+}
+
+test "functions that call each other too deeply give one finding that says so" {
+    let limits: Vec<(str, str)> = [
+        (chain(690, { f => "$f;" }), chain(710, { f => "$f;" })),
+        // A subshell counts too.
+        (chain(345, { f => "( $f );" }), chain(355, { f => "( $f );" })),
+        // So do functions that are never called.
+        (chain(690, { f => "$f;" }).replace("\nf0\n", "\n"), chain(710, { f => "$f;" }).replace("\nf0\n", "\n")),
+    ]
+    for (fine, deep) in limits {
+        assert found_in(fine, Options {}).any { f => f.code == 2086 }
+        let found = found_in(deep, Options {})
+        assert [f.code for f in found] == [1072]
+        assert found[0].message == "This is nested too deeply for Limulus, so it can't check the script."
+        assert found_in(deep, Options { excluded: [1072] }).is_empty()
+        // That only needs the data flow.
+        assert [f.code for f in found_in(deep, Options { data_flow: .Some(.Off) })] == [2086]
+        assert [f.code for f in found_in(deep.replace("bash\n", "bash\n# shellcheck extended-analysis=false\n"), Options {})] == [2086]
+    }
+}
+
 test "any script gives findings in order, with positions inside it" {
     verify.property(seed: 11, trials: 1500) { mut t =>
         let pieces = ["a", "x=1", " ", " ", "\n", "'", "\"", "`", "$$x", "$$", "(", ")", "{ ", "}", "[ ", " ]", "[[ ", "<<E\n", "\nE\n",

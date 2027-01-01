@@ -85,8 +85,9 @@ title = "Limulus has a limit on nesting"
 cause = """
 The parser and the checks call themselves for each level, so the limit keeps them within the
 stack. It's 620 levels, where a command substitution counts twice, and a tree of 2500 levels, where
-each `&&` in a list counts. Limulus then reports that and nothing else."""
-evidence = "For 350 command substitutions inside each other, ShellCheck reports each. With 20,000 it needs more than 3 GB."
+each `&&` in a list counts. The analysis of functions and subshells also calls itself for each one that
+runs inside another, which can be 700. Limulus then reports that and nothing else."""
+evidence = "For 350 command substitutions inside each other, ShellCheck reports each. With 20,000 it needs more than 3 GB. It also finishes functions that each call the next one: 1,000 in 2 s, and 5,000 in 45 s with 3.3 GB. Limulus stops at both."
 when.shellcheck = { exit = '^[01]$|^-9$|^-1000$' }
 when.limulus = { exit = '^1$', stdout = 'This is nested too deeply for Limulus, so it can.{1,6}t check the script\.' }
 
