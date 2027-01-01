@@ -219,7 +219,10 @@ priv fn read_here_doc(mut p: Parser, doc: PendingDoc) -> Option<()> {
     if doc.quoted {
         parts.push(p.node_between(start, end, .Literal(p.text(from, to))))
     } else {
+        let others = p.doc_parts.len()
         parts = p.within(Window { from, to, at: start.at }) { p => p.many(here_doc_part) }?
+        // ShellCheck doesn't look for here documents inside here documents, so those stay empty.
+        p.doc_parts.truncate(others)
     }
     p.doc_parts.push(DocParts { doc: doc.id, parts })
     .Some(())

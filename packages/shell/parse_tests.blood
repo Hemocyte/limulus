@@ -133,3 +133,12 @@ test "any text gives an answer with positions inside the script" {
         fine
     }
 }
+
+test "a here document inside a here document stays empty" {
+    for (script, expected) in [
+        ("cat << A\n$$(cat << B\n$$x\nB\n) $$y\nA\ncat << C\n$$z\nC\n", "$$y $$z"),
+        ("cat << A\n$$(cat << B\n$$(cat << C\n$$x\nC\n)\nB\n) $$y\nA\n", "$$y"),
+    ] {
+        assert std.text.join(found(script, { k => k is .Parameter { .. } }), " ") == expected
+    }
+}
