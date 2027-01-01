@@ -74,7 +74,8 @@ pub struct Window {
 pub enum Limit {
     /// Nested deeper than `ParseOptions.max_depth` or `max_height`.
     Depth
-    /// Needed more than `ParseOptions.max_steps` steps, which takes ambiguous nested syntax.
+    /// Needed more than `ParseOptions.max_steps` steps, which takes ambiguous nested syntax,
+    /// or includes more text than `ParseOptions.max_included`.
     Steps
 }
 
@@ -152,7 +153,18 @@ pub struct Parser {
     pub indexed: bool = false
     priv messages: Vec<str> = []
     priv steps: u64 = 0
+    priv included: Included = Included {}
     priv depth: u64 = 0
+}
+
+/// How much text the script has included so far.
+@derive(Copy, Default)
+priv struct Included {
+    /// How deep files include each other.
+    levels: u64 = 0
+    /// In bytes, in this parse and in all so far together.
+    now: u64 = 0
+    together: u64 = 0
 }
 
 pub struct DocParts {
@@ -272,6 +284,27 @@ pub fn Parser.stop(mut p: Parser, limit: Limit) {
     if p.limit is .Some(_) { return }
     p.limit = .Some(limit)
     p.limit_at = p.at
+}
+
+/// Counts a file that is about to be included in `depth` others, and gives up if that's too
+/// much. Each level of files took another parse to find, which had all the levels above it.
+pub fn Parser.count_included(mut p: Parser, text: str, depth: u64) {
+    let all = p.included
+    while all.levels <= depth {
+        all.levels += 1
+        all.together += all.now
+    }
+    // An empty file takes some time and memory too.
+    let size = text.len() + 50
+    all.now += size
+    all.together += size * (all.levels - depth)
+    p.included = all
+    let most = p.options.max_included
+    if p.limit is .None && (all.now > most || all.together > 10 * most) {
+        p.stop(.Steps)
+        // The script is what has to change, and not the file that happened to be next.
+        p.limit_at = Position {}
+    }
 }
 
 pub fn Parser.advance(mut p: Parser) {

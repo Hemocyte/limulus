@@ -136,6 +136,13 @@ pub fn sourced(mut p: Parser, id: NodeId, command: NodeId, words: Vec<NodeId>) -
 }
 
 priv fn included_script(mut p: Parser, file: str, text: str) -> Option<NodeId> {
+    let depth: u64 = 0
+    p.each_context { context =>
+        if context is .Source(_) { depth += 1 }
+        true
+    }
+    p.count_included(text, depth)
+    if p.limit is .Some(_) { return .None }
     p.in_context(.Source(file.clone())) { p =>
         // ShellCheck's `inSeparateContext`: problems in the file are always forgotten.
         // Only its notes are kept.

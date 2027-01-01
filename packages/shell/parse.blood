@@ -25,6 +25,9 @@ pub struct ParseOptions {
     /// How often the parser can move ahead, besides 50 times for each character. It rarely
     /// takes more than 4 for each, except where nested `$((` could be two things.
     pub max_steps: u64 = 2_000_000
+    /// How many bytes of text a script can include, where a file counts again each time. All
+    /// the parses that it takes to find the files can have ten times as much together.
+    pub max_included: u64 = 10_000_000
 }
 
 pub struct ParseResult {
@@ -35,7 +38,7 @@ pub struct ParseResult {
     /// The names of the script and the files it sources, for `Position.file`.
     pub files: Vec<str>
     /// Sourced files that aren't in the options. The result isn't final if there are
-    /// any, see `settle`.
+    /// any, see `settle`. There are none beyond a limit.
     pub requests: Vec<Request>
     pub limit: Option<Limit>
     /// Notes about the sourced files in `requests`.
@@ -87,6 +90,7 @@ pub fn parse_script(script: str, move options: ParseOptions) -> ParseResult {
         }
     }
     if p.limit is .Some(limit) {
+        p.requests.clear()
         let range = Range { start: p.limit_at, end: p.limit_at }
         found.push(Note { range, severity: .Error, code: 1072, message: limit.message() })
     } else if root is .Some(id) {

@@ -64,6 +64,12 @@ SCRIPTS = {
     "xdg/editorconfig.ini": "[*.sh]\nshellcheck.enable = all\n",
 }
 SCRIPTS |= {f"chain/{i}.sh": f"#!/bin/sh\n. chain/{i + 1}.sh\necho $x{i}\n" for i in range(110)}
+# It includes itself by another name, a hundred times.
+SCRIPTS["same/a.sh"] = "#!/bin/sh\n# shellcheck source-path=SCRIPTDIR\n. a.sh\necho $1\n"
+# Several files that include the same library.
+SCRIPTS |= {f"parts/{i}.sh": f"#!/bin/sh\n. parts/library.sh\ncall{i} $x\n" for i in range(12)}
+SCRIPTS["parts/library.sh"] = "".join(f"call{i}() {{\n  if [ -n \"$1\" ]; then echo $1 \"$y{i}\"; fi\n}}\n" for i in range(200))
+SCRIPTS["parts.sh"] = "#!/bin/sh\n" + "".join(f". parts/{i}.sh\n" for i in range(12)) + "call3 \"$1\"\n"
 SCRIPTS |= {
     "deep.sh": "#!/bin/sh\n" + "$(" * 350 + "x" + ")" * 350 + "\n",
     "chain.sh": "#!/bin/sh\na" + " && a" * 2600 + "\n",
@@ -326,6 +332,10 @@ src3.sh
 -x linked/in.sh
 -x chain/0.sh
 -x -a chain/0.sh
+-x same/a.sh
+-x -a same/a.sh
+-x parts.sh
+-x -a parts.sh
 -P lib src2.sh -x
 -P SCRIPTDIR sub/in.sh -x
 -P SCRIPTDIR/../lib sub/in.sh -x

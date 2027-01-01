@@ -26,6 +26,10 @@ random changes of those. It only allows these differences:
   [`--extended-analysis=false`](options.md), Limulus runs the checks that don't need the data flow.
 - ShellCheck crashes on `return ""`, on `--exclude SC`, and on lists of files that aren't UTF-8. Limulus
   reports the problem or goes on.
+- Sourced files can have 10 MB of text together, where a file counts each time it's sourced. Beyond that, the
+  script gets the finding for one that takes the parser too long. ShellCheck goes on, and needs 27 seconds and
+  2.5 GB of memory for 0.7 MB. It only takes 4 seconds for 12.5 MB that are almost only comments. It never
+  finishes for files that source each other in a way that doubles on each level.
 - ShellCheck runs out of memory on some scripts of a few hundred kB, such as large `configure` scripts.
 - ShellCheck crashes on an escape for a character that doesn't exist, such as in `[[ $'\U110000' == x ]]`, and
   on a section of `.editorconfig` with a range that runs backwards, such as `[[z-a].sh]`. Limulus goes on, and

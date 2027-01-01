@@ -53,6 +53,11 @@ Blood, by the author of Limulus.
   shebang line. Its limit is 500 levels, so 250 command substitutions inside each other, because a test build
   needs more stack for each level than a program. So it also has enough in `blood test`. The full entry point
   is `shell.parse_script`.
+- **Sourced files have a limit together.** A file is parsed again each time it's sourced, as in ShellCheck, so
+  files that source each other twice double the work on each level. The limit is 10 MB for one parse. All the
+  parses that it takes to find the files can have 100 MB, since each level of files takes another one. A file
+  also counts 50 bytes, as an empty one takes time and memory too. At the limit, the parser asks for no more
+  files.
 
 ## Analysis
 
