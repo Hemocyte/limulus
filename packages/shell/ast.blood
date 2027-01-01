@@ -132,18 +132,18 @@ priv fn decode_escapes(text: str) -> str {
             continue
         }
         let e = c[i + 1]
-        let width: u64 = if e == 'x' { 2 } else if e == 'u' { 4 } else if e == 'U' { 8 } else { 0 }
-        let base: u32 = if width > 0 { 16 } else { 8 }
-        let first = if width > 0 { i + 2 } else { i + 1 }
-        let at = first
-        let value: u64 = 0
-        let simple = simple_escape(e)
-        if simple is .Some(s) {
+        if simple_escape(e) is .Some(s) {
             std.text.push_scalar(mut out, s)
             i += 2
             continue
         }
-        while at < c.len() && at < first + (if width > 0 { width } else { 3 }) && digit_value(c[at]) < base {
+        let width: u64 = if e == 'x' { 2 } else if e == 'u' { 4 } else if e == 'U' { 8 } else { 0 }
+        let base: u32 = if width > 0 { 16 } else { 8 }
+        let first = if width > 0 { i + 2 } else { i + 1 }
+        let end = std.num.min(first + (if width > 0 { width } else { 3 }), c.len())
+        let at = first
+        let value: u64 = 0
+        while at < end && digit_value(c[at]) < base {
             value = value * base.to_u64() + digit_value(c[at]).to_u64()
             at += 1
         }
@@ -157,7 +157,9 @@ priv fn decode_escapes(text: str) -> str {
         let scalar = if width > 0 { value } else { value % 256 }
         let valid = scalar < 0x110000 && !(scalar >= 0xd800 && scalar < 0xe000)
         std.text.push_scalar(mut out, if valid { scalar.to_u32() } else { 0xfffd })
-        i = at
+        // ShellCheck takes as many characters as the longest number has. It doesn't decode those after a shorter one.
+        for rest in c[at..end] { std.text.push_scalar(mut out, rest) }
+        i = end
     }
     out
 }
