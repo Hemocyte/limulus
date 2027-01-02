@@ -15,6 +15,22 @@ pub fn Tree.same(t: Tree, a: NodeId, b: NodeId) -> bool {
     true
 }
 
+/// Text that two nodes have in common only if they're the `same`. It finds them among many.
+pub fn Tree.shape(t: Tree, id: NodeId) -> str {
+    let out = ""
+    push_shape(t, id, mut out)
+    out
+}
+
+priv fn push_shape(t: Tree, id: NodeId, mut out: str) {
+    // The numbers say where a label ends, and how many of the next ones are children.
+    let text = label(t.kind(id))
+    let children = t.children(id)
+    out.push("${text.len()} ${children.len()} $text")
+    if t.kind(id) is .Coprocess { name: .Some(name), .. } { push_shape(t, name, mut out) }
+    for c in children { push_shape(t, c, mut out) }
+}
+
 /// Everything about a node except its children: its kind, the text and flags in it, and
 /// how many children are in each list.
 priv fn label(kind: Kind) -> str {

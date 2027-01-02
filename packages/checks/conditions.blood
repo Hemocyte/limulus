@@ -277,13 +277,11 @@ priv struct Comparison {
     right: shell.NodeId
 }
 
-/// The comparison that a command makes, where `or` tells which chains to look into.
-priv fn comparison_of(s: analysis.Script, id: shell.NodeId, or: bool) -> Option<Comparison> {
+/// The comparison that a command makes.
+priv fn comparison_of(s: analysis.Script, id: shell.NodeId) -> Option<Comparison> {
     let at = id
     while true {
         match s.kind(at) {
-            .OrIf { left, .. } if or => at = left
-            .AndIf { left, .. } if !or => at = left
             .Pipeline { commands, .. } => {
                 if commands.len() != 1 { return .None }
                 at = commands[0]
@@ -303,6 +301,38 @@ priv fn comparison_of(s: analysis.Script, id: shell.NodeId, or: bool) -> Option<
     .None
 }
 
+/// The first comparison in a list of commands with the same operator between them, and each
+/// operator with the comparison after it.
+priv struct ComparisonList {
+    first: Comparison
+    others: Vec<(shell.NodeId, Comparison)>
+}
+
+/// The list that ends with an operator, which is `||` with `or` and `&&` without. It's `.None` in
+/// the middle of a list, so that each list is only looked at once.
+priv fn comparison_list(s: analysis.Script, id: shell.NodeId, or: bool) -> Option<ComparisonList> {
+    if s.parent(id) is .Some(p) && operands(s, p, or) is .Some(sides) && sides.0 == id { return .None }
+    let right_sides: Vec<(shell.NodeId, shell.NodeId)> = []
+    let at = id
+    while operands(s, at, or) is .Some(sides) {
+        right_sides.push((at, sides.1))
+        at = sides.0
+    }
+    let first = comparison_of(s, at)?
+    let others: Vec<(shell.NodeId, Comparison)> = []
+    for side in right_sides { if comparison_of(s, side.1) is .Some(found) { others.push((side.0, found)) } }
+    .Some(ComparisonList { first, others })
+}
+
+/// The sides of a `||`, or of a `&&`.
+priv fn operands(s: analysis.Script, id: shell.NodeId, or: bool) -> Option<(shell.NodeId, shell.NodeId)> {
+    match s.kind(id) {
+        .OrIf { left, right } if or => .Some((left, right))
+        .AndIf { left, right } if !or => .Some((left, right))
+        _ => .None
+    }
+}
+
 pub fn check_or_neq(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
     match s.kind(id) {
         .TestOr { double, left, right, .. } => {
@@ -320,12 +350,13 @@ pub fn check_or_neq(s: analysis.Script, id: shell.NodeId, mut out: analysis.Note
                 out.warn(id, 2056, "You probably wanted && here, otherwise it's always true.")
             }
         }
-        .OrIf { left, right } => {
-            let .Some(a) = comparison_of(s, left, true) else { return }
-            let .Some(b) = comparison_of(s, right, true) else { return }
-            if a.op != b.op || (a.op != "-ne" && a.op != "!=") || !differ(s, a.left, b.left, a.right, b.right) { return }
-            if s.tree.is_glob(a.right) || s.tree.is_glob(b.right) { return }
-            out.warn(id, 2252, "You probably wanted && here, otherwise it's always true.")
+        .OrIf { .. } => {
+            let .Some(ComparisonList { first: a, others }) = comparison_list(s, id, true) else { return }
+            if (a.op != "-ne" && a.op != "!=") || s.tree.is_glob(a.right) { return }
+            for (operator, b) in others {
+                if a.op != b.op || !differ(s, a.left, b.left, a.right, b.right) || s.tree.is_glob(b.right) { continue }
+                out.warn(operator, 2252, "You probably wanted && here, otherwise it's always true.")
+            }
         }
         _ => ()
     }
@@ -362,12 +393,13 @@ pub fn check_and_eq(s: analysis.Script, id: shell.NodeId, mut out: analysis.Note
                 out.warn(id, 2334, "You probably wanted || here, otherwise it's always false.")
             }
         }
-        .AndIf { left, right } => {
-            let .Some(a) = comparison_of(s, left, false) else { return }
-            let .Some(b) = comparison_of(s, right, false) else { return }
-            if a.op != b.op || !are_different_constants(s, a.op, a.right, b.right) { return }
-            if !differ(s, a.left, b.left, a.right, b.right) { return }
-            out.warn(id, 2333, "You probably wanted || here, otherwise it's always false.")
+        .AndIf { .. } => {
+            let .Some(ComparisonList { first: a, others }) = comparison_list(s, id, false) else { return }
+            for (operator, b) in others {
+                if a.op != b.op || !are_different_constants(s, a.op, a.right, b.right) { continue }
+                if !differ(s, a.left, b.left, a.right, b.right) { continue }
+                out.warn(operator, 2333, "You probably wanted || here, otherwise it's always false.")
+            }
         }
         _ => ()
     }
@@ -522,48 +554,6 @@ pub fn check_subshell_as_test(s: analysis.Script, id: shell.NodeId, mut out: ana
 
 pub fn check_empty_condition(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
     if s.kind(id) is .TestEmpty { .. } { out.style(id, 2212, "Use 'false' instead of empty [/[[ conditionals.") }
-}
-
-/// A pattern of a `case` whose branch ends there.
-priv struct Pattern {
-    id: shell.NodeId
-    exact: Option<Vec<shell.Wild>>
-    fuzzy: Vec<shell.Wild>
-}
-
-pub fn check_unmatchable_cases(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
-    let .Case { word, items } = s.kind(id) else { return }
-    if s.tree.is_constant(word) {
-        out.warn(word, 2194, "This word is constant. Did you forget the $$ on a variable?")
-    } else {
-        let target = s.tree.pseudo_glob(word)
-        for item in items {
-            // Something can always match a word that's only an expansion.
-            if target == [shell.Wild.Many] { break }
-            for p in item.patterns {
-                if shell.globs_overlap(target, s.tree.pseudo_glob(p)) { continue }
-                out.warn(p, 2195, "This pattern will never match the case statement's word. Double check them.")
-            }
-        }
-    }
-    let patterns: Vec<Pattern> = []
-    for item in items {
-        if !(item.end is .Break) { continue }
-        for p in item.patterns {
-            patterns.push(Pattern { id: p, exact: s.tree.exact_pseudo_glob(p), fuzzy: s.tree.pseudo_glob(p) })
-        }
-    }
-    for i in 0..patterns.len() {
-        let .Some(exact) = patterns[i].exact else { continue }
-        for j in i + 1..patterns.len() {
-            if !shell.glob_includes(exact, patterns[j].fuzzy) { continue }
-            let first = patterns[i].id
-            let later = patterns[j].id
-            out.warn(first, 2221, "This pattern always overrides a later one${line_of(s, later)}")
-            out.warn(later, 2222, "This pattern never matches because of a previous pattern${line_of(s, first)}")
-            break
-        }
-    }
 }
 
 /// The test in `[ ]`, if that's all a command is.

@@ -128,25 +128,34 @@ priv fn harmless_or_assigning(s: analysis.Script, word: shell.NodeId, assigning:
 
 pub fn check_redirect_to_same(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
     let .Pipeline { commands, .. } = s.kind(id) else { return }
-    let files: Vec<shell.NodeId> = []
-    for c in commands { files.append_move(redirected_files(s, c)) }
-    if files.is_empty() { return }
-    let message = "Make sure not to read and write the same file in the same pipeline."
+    // The same files are together, apart from whether they're read or written.
+    let files: Map<str, Vec<shell.NodeId>> = Map.new()
+    let sizes: Set<u64> = Set.new()
     for c in commands {
-        for word in s.inside(c) {
-            if !(s.kind(word) is .Word(_)) { continue }
-            for file in files {
-                if file == word || !s.tree.same(file, word) { continue }
-                let a = operator_before(s, file)
-                let b = operator_before(s, word)
-                if (a == "<" && b == "<") || ((a == ">" || a == ">>") && (b == ">" || b == ">>")) { continue }
-                if s.tree.simplified(file).starts_with("/dev/") { continue }
-                if harmless_or_assigning(s, file, false) || harmless_or_assigning(s, word, true) { continue }
-                out.info(word, 2094, message.clone())
-                out.info(file, 2094, message.clone())
-            }
+        for file in redirected_files(s, c) {
+            if s.tree.simplified(file).starts_with("/dev/") || harmless_or_assigning(s, file, false) { continue }
+            let use_ = if operator_before(s, file) == "<" { "read" } else { "written" }
+            files.push_entry("$use_ ${s.tree.shape(file)}", file)
+            sizes.insert(s.inside(file).len())
         }
     }
+    if files.is_empty() { return }
+    let message = "Make sure not to read and write the same file in the same pipeline."
+    let found: Set<u64> = Set.new()
+    for c in commands {
+        for word in s.inside(c) {
+            if !(s.kind(word) is .Word(_)) || !sizes.contains(s.inside(word).len()) { continue }
+            let shape = s.tree.shape(word)
+            let op = operator_before(s, word)
+            let read: Option<u64> = if op == "<" { .None } else { files.index_of_str_opt("read $shape") }
+            let written: Option<u64> = if op == ">" || op == ">>" { .None } else { files.index_of_str_opt("written $shape") }
+            if (read is .None && written is .None) || harmless_or_assigning(s, word, true) { continue }
+            out.info(word, 2094, message.clone())
+            if read is .Some(at) { found.insert(at) }
+            if written is .Some(at) { found.insert(at) }
+        }
+    }
+    for at in found.items_view() { for file in files.values_view()[at] { out.info(file, 2094, message.clone()) } }
 }
 
 priv fn could_be_optimized(s: analysis.Script, id: shell.NodeId) -> bool {

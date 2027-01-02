@@ -1,0 +1,132 @@
+/// Finds the patterns of a `case` that hide a later one, without comparing each with all others.
+namespace checks
+
+priv struct Pattern {
+    id: shell.NodeId
+    glob: Vec<shell.Wild>
+}
+
+/// The patterns up to some place in a `case` that don't include another one yet.
+priv struct Patterns {
+    /// Those without wildcards, which only include the same pattern.
+    plain: Map<Vec<shell.Wild>, Vec<shell.NodeId>> = Map.new()
+    /// The others, by some of their characters. What they include has those too.
+    wild: Map<u64, Vec<Pattern>> = Map.new()
+    /// How many characters those are.
+    lengths: Set<u64> = Set.new()
+    /// How many patterns have the same characters.
+    common: Map<u64, u64> = Map.new()
+}
+
+/// The most characters to look for at once. Their last bytes fit into a number.
+priv const MOST: u64 = 8
+
+/// Characters that are next to each other in a pattern, and how many they are. It's the whole text
+/// between two wildcards, or the start and the end of a longer one.
+priv fn texts_in(glob: Vec<shell.Wild>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let text: u64 = 0
+    let length: u64 = 0
+    for i in 0..glob.len() {
+        let .Char { c } = glob[i] else {
+            text = 0
+            length = 0
+            continue
+        }
+        text = (text << 8) | (c & 255).to_u64()
+        length += 1
+        let last = i + 1 == glob.len() || !(glob[i + 1] is .Char { .. })
+        if last || length == MOST { out.push((text, std.num.min(length, MOST))) }
+    }
+    out
+}
+
+priv fn is_wild(glob: Vec<shell.Wild>) -> bool { glob.any { w => w == shell.Wild.Any || w == shell.Wild.Many } }
+
+/// Counts the characters of a pattern, which has to happen for all before any is added.
+priv fn Patterns.count(mut p: Patterns, glob: Vec<shell.Wild>) {
+    if !is_wild(glob) { return }
+    for text in texts_in(glob) { p.common.update_or_insert(text.0, { => 1 }) { n => n += 1 } }
+}
+
+priv fn Patterns.add(mut p: Patterns, id: shell.NodeId, move glob: Vec<shell.Wild>) {
+    if !is_wild(glob) {
+        p.plain.push_entry(glob, id)
+        return
+    }
+    // The rarest ones leave the fewest patterns to compare. Without any characters, it's 0.
+    let best: (u64, u64) = (0, 0)
+    let count = std.u64.MAX
+    for text in texts_in(glob) {
+        let n = p.common.get(text.0) ?? 0
+        if n <= count {
+            best = text
+            count = n
+        }
+    }
+    p.lengths.insert(best.1)
+    p.wild.push_entry(best.0, Pattern { id, glob })
+}
+
+/// Takes out the patterns that match everything that another one does.
+priv fn Patterns.take_including(mut p: Patterns, glob: Vec<shell.Wild>) -> Vec<shell.NodeId> {
+    let out = p.plain.take_or_default(glob)
+    if p.wild.is_empty() { return out }
+    let places: Set<u64> = Set.new()
+    if p.wild.index_of_opt(0) is .Some(at) { places.insert(at) }
+    let text: u64 = 0
+    let length: u64 = 0
+    for w in glob {
+        let .Char { c } = w else {
+            length = 0
+            continue
+        }
+        text = (text << 8) | (c & 255).to_u64()
+        length += 1
+        for n in p.lengths.items_view() {
+            if n == 0 || n > length { continue }
+            if p.wild.index_of_opt(text & (std.u64.MAX >> (64 - 8 * n))) is .Some(at) { places.insert(at) }
+        }
+    }
+    for at in places.items_view() {
+        p.wild.with_value_mut(at) { some =>
+            some.retain { x =>
+                let includes = shell.glob_includes(x.glob, glob)
+                if includes { out.push(x.id) }
+                !includes
+            }
+        }
+    }
+    out
+}
+
+pub fn check_unmatchable_cases(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
+    let .Case { word, items } = s.kind(id) else { return }
+    if s.tree.is_constant(word) {
+        out.warn(word, 2194, "This word is constant. Did you forget the $$ on a variable?")
+    } else {
+        let target = s.tree.pseudo_glob(word)
+        for item in items {
+            // Something can always match a word that's only an expansion.
+            if target == [shell.Wild.Many] { break }
+            for p in item.patterns {
+                if shell.globs_overlap(target, s.tree.pseudo_glob(p)) { continue }
+                out.warn(p, 2195, "This pattern will never match the case statement's word. Double check them.")
+            }
+        }
+    }
+    // Only in branches that end there.
+    let patterns: Vec<shell.NodeId> = []
+    for item in items { if item.end is .Break { patterns.append_cloned(item.patterns) } }
+    let exact = [s.tree.exact_pseudo_glob(p) for p in patterns]
+    let earlier = Patterns {}
+    for e in exact { if e is .Some(glob) { earlier.count(glob) } }
+    for i in 0..patterns.len() {
+        let later = patterns[i]
+        for first in earlier.take_including(exact[i].clone() ?? s.tree.pseudo_glob(later)) {
+            out.warn(first, 2221, "This pattern always overrides a later one${line_of(s, later)}")
+            out.warn(later, 2222, "This pattern never matches because of a previous pattern${line_of(s, first)}")
+        }
+        if exact[i] is .Some(glob) { earlier.add(later, glob.clone()) }
+    }
+}

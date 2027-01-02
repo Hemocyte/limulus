@@ -788,7 +788,7 @@ pub fn Tree.is_closing_redirect(t: Tree, id: NodeId) -> bool {
 
 /// A wildcard pattern for finding out whether a match can succeed. For example,
 /// `[[ $(cmd).jpg == [a-z] ]]` has `*.jpg` and `?`, which never match.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
 pub enum Wild {
     Any
     Many
@@ -849,67 +849,54 @@ priv fn simplified_glob(glob: Vec<Wild>) -> Vec<Wild> {
 
 /// Whether some text matches both patterns.
 pub fn globs_overlap(a: Vec<Wild>, b: Vec<Wild>) -> bool {
-    // `now[k]` says whether what's left of `a` from here on overlaps `b[k..]`.
-    let next = tail_row(b)
-    for i in 0..a.len() {
-        let x = a[a.len() - 1 - i]
-        let now: Vec<bool> = Vec.filled(b.len() + 1, false)
-        now[b.len()] = x == Wild.Many && next[b.len()]
-        for j in 0..b.len() {
-            let k = b.len() - 1 - j
-            let y = b[k]
-            now[k] = if x == Wild.Many || y == Wild.Many {
-                now[k + 1] || next[k]
-            } else {
-                (x == Wild.Any || y == Wild.Any || x == y) && next[k + 1]
-            }
-        }
-        next = now
+    if !b.contains(Wild.Many) { return glob_matches(a, b, true) }
+    if !a.contains(Wild.Many) { return glob_matches(b, a, true) }
+    // If both have a `*`, those can stand for what the other has in the middle.
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if a[i] == Wild.Many || b[i] == Wild.Many { break }
+        if !fits(a[i], b[i], true) { return false }
     }
-    next[0]
-}
-
-/// Which ends of a pattern match nothing at all.
-priv fn tail_row(b: Vec<Wild>) -> Vec<bool> {
-    let row: Vec<bool> = Vec.filled(b.len() + 1, false)
-    row[b.len()] = true
-    for j in 0..b.len() {
-        let k = b.len() - 1 - j
-        row[k] = b[k] == Wild.Many && row[k + 1]
+    for i in 1..std.num.min(a.len(), b.len()) + 1 {
+        let x = a[a.len() - i]
+        let y = b[b.len() - i]
+        if x == Wild.Many || y == Wild.Many { break }
+        if !fits(x, y, true) { return false }
     }
-    row
+    true
 }
 
 /// Whether the first pattern matches everything that the second does.
-pub fn glob_includes(a: Vec<Wild>, b: Vec<Wild>) -> bool {
-    // Up to the first `*` of `a`, they go together one by one. That's enough for most.
-    let same: u64 = 0
-    while same < a.len() && a[same] != Wild.Many {
-        if same == b.len() || b[same] == Wild.Many { return false }
-        if a[same] != Wild.Any && a[same] != b[same] { return false }
-        same += 1
-    }
-    if same == a.len() { return same == b.len() }
-    let next: Vec<bool> = Vec.filled(b.len() + 1, false)
-    next[b.len()] = true
-    for i in 0..a.len() - same {
-        let x = a[a.len() - 1 - i]
-        let now: Vec<bool> = Vec.filled(b.len() + 1, false)
-        now[b.len()] = x == Wild.Many && next[b.len()]
-        for j in 0..b.len() - same {
-            let k = b.len() - 1 - j
-            let y = b[k]
-            now[k] = if x == Wild.Many {
-                now[k + 1] || (y != Wild.Many && next[k])
-            } else if y == Wild.Many {
-                false
-            } else {
-                (x == Wild.Any || x == y) && next[k + 1]
-            }
+pub fn glob_includes(a: Vec<Wild>, b: Vec<Wild>) -> bool { glob_matches(a, b, false) }
+
+/// Whether a pattern matches a text that can have wildcards itself. It has to match whatever those
+/// stand for, or with `some`, one thing that they can stand for.
+priv fn glob_matches(glob: Vec<Wild>, text: Vec<Wild>, some: bool) -> bool {
+    let i: u64 = 0
+    let k: u64 = 0
+    // What comes after the last `*`, and where that was tried in the text.
+    let after: Option<u64> = .None
+    let tried: u64 = 0
+    while k < text.len() {
+        if i < glob.len() && glob[i] == Wild.Many {
+            i += 1
+            after = .Some(i)
+            tried = k
+        } else if i < glob.len() && fits(glob[i], text[k], some) {
+            i += 1
+            k += 1
+        } else {
+            let .Some(start) = after else { return false }
+            tried += 1
+            i = start
+            k = tried
         }
-        next = now
     }
-    next[same]
+    while i < glob.len() && glob[i] == Wild.Many { i += 1 }
+    i == glob.len()
+}
+
+priv fn fits(glob: Wild, text: Wild, some: bool) -> bool {
+    glob == text || (glob == Wild.Any && text != Wild.Many) || (some && text == Wild.Any)
 }
 
 pub fn Tree.words_can_be_equal(t: Tree, a: NodeId, b: NodeId) -> bool {

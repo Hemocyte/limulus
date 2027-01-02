@@ -59,7 +59,7 @@ pub fn Script.replace_start(s: Script, id: shell.NodeId, count: u32, text: str) 
     let range = s.tree.ranges[id.index]
     range.end = range.start
     range.end.column += count
-    Change { range, text: text.clone(), precedence: s.depth(id), before: false }
+    Change { range, text: text.clone(), precedence: s.depths[id.index], before: false }
 }
 
 /// Replaces the last `count` characters of a node, or inserts after it.
@@ -68,25 +68,15 @@ pub fn Script.replace_end(s: Script, id: shell.NodeId, count: u32, text: str) ->
     range.start = range.end
     // Positions in unescaped backticks can be off, and never get this low otherwise.
     range.start.column -= std.num.min(count, range.start.column)
-    Change { range, text: text.clone(), precedence: s.depth(id), before: true }
+    Change { range, text: text.clone(), precedence: s.depths[id.index], before: true }
 }
 
 pub fn Script.replace(s: Script, id: shell.NodeId, text: str) -> Change {
-    Change { range: s.tree.ranges[id.index], text: text.clone(), precedence: s.depth(id), before: true }
+    Change { range: s.tree.ranges[id.index], text: text.clone(), precedence: s.depths[id.index], before: true }
 }
 
 pub fn Script.surround(s: Script, id: shell.NodeId, text: str) -> Vec<Change> {
     [s.replace_start(id, 0, text), s.replace_end(id, 0, text)]
-}
-
-priv fn Script.depth(s: Script, id: shell.NodeId) -> u32 {
-    let depth: u32 = 1
-    let at = id
-    while s.parents[at.index] is .Some(p) {
-        depth += 1
-        at = p
-    }
-    depth
 }
 
 /// Leaves out findings that occur twice, and those that a directive turns off or that
@@ -94,12 +84,24 @@ priv fn Script.depth(s: Script, id: shell.NodeId) -> u32 {
 pub fn Script.kept(s: Script, move notes: Notes, check_sourced: bool) -> Vec<Note> {
     let seen: Set<Note> = Set.new()
     let out: Vec<Note> = []
+    if notes.list.is_empty() { return out }
+    // The nearest node around each that can turn findings off, or the node itself.
+    let nearest: Vec<Option<shell.NodeId>> = Vec.filled(s.tree.nodes.len(), .None)
+    for id in s.nodes {
+        nearest[id.index] = match s.kind(id) {
+            .Annotated { .. } | .Include { .. } => .Some(id)
+            _ => if s.parent(id) is .Some(p) { nearest[p.index] } else { .None }
+        }
+    }
     for note in notes.list {
         if !seen.insert(note.clone()) { continue }
-        if s.path(note.node).any({ p => s.tree.disables(p, note.code) || (!check_sourced && s.kind(p) is .Include { .. }) }) {
-            continue
+        let off = false
+        let at = nearest[note.node.index]
+        while !off && at is .Some(p) {
+            off = s.tree.disables(p, note.code) || (!check_sourced && s.kind(p) is .Include { .. })
+            at = if s.parent(p) is .Some(outer) { nearest[outer.index] } else { .None }
         }
-        out.push(note.clone())
+        if !off { out.push(note.clone()) }
     }
     out
 }

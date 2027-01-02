@@ -130,10 +130,29 @@ pub fn check_ps1_assignments(s: analysis.Script, id: shell.NodeId, mut out: anal
     let text = s.tree.simplified(value)
     if !text.contains("\\") && !text.contains("\u{1b}") { return }
     // What's enclosed is fine.
-    let rest = replaced(text, "\\\\\\[.*\\\\\\]", "")
+    let rest = without_enclosed(text)
     if matches(rest, "\\\\x1[Bb]|\\\\e|\u{1b}|\\\\033") {
         out.info(value, 2025, "Make sure all escape sequences are enclosed in \\[..\\] to prevent line wrapping issues")
     }
+}
+
+/// The text without what's from the first `\[` to the last `\]` of each line.
+priv fn without_enclosed(text: str) -> str {
+    let out = ""
+    let first = true
+    for line in text.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        let from = line.find("\\[") ?? line.len()
+        let to = line.rfind("\\]") ?? 0
+        if from + 2 <= to {
+            out.push(line[..from])
+            out.push(line[to + 2..])
+        } else {
+            out.push(line)
+        }
+    }
+    out
 }
 
 /// The value of an assignment `PATH=..`.

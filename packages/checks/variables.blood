@@ -105,11 +105,12 @@ priv fn check_unassigned(s: analysis.Script, uppercase: bool, mut out: analysis.
     names.sort_by { a, b => std.text.cmp(a, b) }
     let letters = [letters_of(name) for name in names]
     let seen: Set<str> = Set.new()
+    let expansions: Map<shell.NodeId, Expansion> = Map.new()
     for event in s.events {
         let .Reference { place, name, .. } = event else { continue }
         if written.contains(name) || !seen.insert(name.clone()) || !shell.is_variable_name(name) { continue }
         if shell.one_of(name, shell.data.INTERNAL_VARIABLES) { continue }
-        if is_exempt(s, name, place) { continue }
+        if is_exempt(s, name, place, mut expansions) { continue }
         let similar = closest(name, names, letters)
         if uppercase || has_lowercase(name) {
             let tip = ""
@@ -130,15 +131,31 @@ priv fn has_lowercase(text: str) -> bool {
     false
 }
 
-priv fn is_exempt(s: analysis.Script, name: str, place: shell.NodeId) -> bool {
+/// What counts about a parameter for the names in it.
+priv struct Expansion {
+    name: str
+    /// Whether it's like `${a:+b}`.
+    alternative: bool
+}
+
+priv fn is_exempt(
+    s: analysis.Script,
+    name: str,
+    place: shell.NodeId,
+    mut expansions: Map<shell.NodeId, Expansion>,
+) -> bool {
     for p in s.path(place) {
         let .Parameter { content, .. } = s.kind(p) else { continue }
-        let text = s.tree.simplified(content)
+        // There can be many names in one.
+        if !expansions.contains(p) {
+            let text = s.tree.simplified(content)
+            let modifier = shell.braced_modifier(text)
+            let alternative = modifier.starts_with("+") || modifier.starts_with(":+")
+            expansions.insert(p, Expansion { name: shell.braced_reference(text), alternative })
+        }
         // It can be an index like ${arr[here]}, or guarded by what's around it, as
         // in ${here:+foo$here}. ${foo[bar baz]} may not even use bar and baz.
-        if shell.braced_reference(text) != name { return true }
-        let modifier = shell.braced_modifier(text)
-        if modifier.starts_with("+") || modifier.starts_with(":+") { return true }
+        if expansions.get_view(p) is .Some(e) && (e.name != name || e.alternative) { return true }
     }
     let .Parameter { content, .. } = s.kind(place) else { return false }
     let rest = ""
@@ -193,10 +210,12 @@ priv fn edits(a: str, b: str, limit: u64) -> u64 {
     if longer - shorter >= limit { return limit }
     let row: Vec<u64> = [i for i in 0..b.len() + 1]
     for i in 0..a.len() {
-        let corner = row[0]
-        row[0] = i + 1
-        let least = row[0]
-        for j in 0..b.len() {
+        // Further from the diagonal, it takes `limit` or more.
+        let first = if i + 1 >= limit { i + 1 - limit } else { 0 }
+        let corner = row[first]
+        row[first] = if first == 0 { i + 1 } else { limit }
+        let least = row[first]
+        for j in first..std.num.min(b.len(), i + limit) {
             let above = row[j + 1]
             row[j + 1] = if a.byte(i) == b.byte(j) { corner } else { 1 + std.num.min(corner, std.num.min(above, row[j])) }
             corner = above
@@ -209,21 +228,46 @@ priv fn edits(a: str, b: str, limit: u64) -> u64 {
 }
 
 pub fn check_prefix_assignment_reference(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
-    let .Parameter { content, .. } = s.kind(id) else { return }
-    let path = s.path(id)
-    for p in path {
-        let .SimpleCommand { assignments, words } = s.kind(p) else { continue }
-        if words.is_empty() { continue }
-        if assignments.is_empty() { return }
-        let name = shell.braced_reference(s.tree.simplified(content))
-        for a in assignments {
-            if s.kind(a) is .Assignment { name: set, indices, .. } && indices.is_empty() && set == name && !path.contains(a) {
-                out.warn(a, 2097, "This assignment is only seen by the forked process.")
-                out.warn(id, 2098, "This expansion will not see the mentioned assignment.")
+    let .SimpleCommand { assignments, words } = s.kind(id) else { return }
+    if assignments.is_empty() || words.is_empty() { return }
+    let named: Map<str, Vec<shell.NodeId>> = Map.new()
+    for a in assignments {
+        if s.kind(a) is .Assignment { name, indices, .. } && indices.is_empty() { named.push_entry(name.clone(), a) }
+    }
+    // Each is reported once, however many expansions don't see it.
+    let unreported = named.clone()
+    for part in s.tree.children(id) {
+        for expansion in expansions_seen_by(s, part) {
+            let .Parameter { content, .. } = s.kind(expansion) else { continue }
+            let .Some(at) = named.index_of_str_opt(shell.braced_reference(s.tree.simplified(content))) else { continue }
+            // An assignment isn't there for its own value either, but that's fine.
+            if !named.values_view()[at].any({ a => a != part }) { continue }
+            out.warn(expansion, 2098, "This expansion will not see the mentioned assignment.")
+            unreported.with_value_mut(at) { some =>
+                for a in some { if a != part { out.warn(a, 2097, "This assignment is only seen by the forked process.") } }
+                some.retain { a => a == part }
             }
         }
-        return
     }
+}
+
+/// The parameter expansions in a part of a command, without those in a command inside it that
+/// has words itself.
+priv fn expansions_seen_by(s: analysis.Script, id: shell.NodeId) -> Vec<shell.NodeId> {
+    let out: Vec<shell.NodeId> = []
+    let nodes = s.inside(id)
+    let i: u64 = 0
+    while i < nodes.len() {
+        match s.kind(nodes[i]) {
+            .SimpleCommand { words, .. } if !words.is_empty() => i += s.inside(nodes[i]).len()
+            .Parameter { .. } => {
+                out.push(nodes[i])
+                i += 1
+            }
+            _ => i += 1
+        }
+    }
+    out
 }
 
 /// A `for` loop over the values of arrays.

@@ -22,6 +22,8 @@ pub struct Script {
     pub nodes: Vec<shell.NodeId>
     /// Where each node is in `nodes`, and where what's in it ends.
     spans: Vec<Stretch>
+    /// How many nodes there are from each up to the root, with both.
+    depths: Vec<u32>
     pub dialect: shell.Shell
     /// Whether the dialect comes from a flag or the file name.
     pub dialect_given: bool
@@ -69,13 +71,17 @@ pub fn Script.new(move tree: shell.Tree, setup: Setup) -> Script {
     let parents: Vec<Option<shell.NodeId>> = Vec.filled(tree.nodes.len(), .None)
     let nodes: Vec<shell.NodeId> = Vec.with_capacity(tree.nodes.len())
     let spans: Vec<Stretch> = Vec.filled(tree.nodes.len(), Stretch {})
+    let depths: Vec<u32> = Vec.filled(tree.nodes.len(), 1)
     let next: Vec<shell.NodeId> = [tree.root]
     while next.try_pop() is .Some(id) {
         spans[id.index].from = nodes.len().to_u32()
         nodes.push(id)
         let from = next.len()
         tree.push_reversed(id, mut next)
-        for i in from..next.len() { parents[next[i].index] = .Some(id) }
+        for i in from..next.len() {
+            parents[next[i].index] = .Some(id)
+            depths[next[i].index] = depths[id.index] + 1
+        }
     }
     // A node ends where the last one in it does.
     for i in 0..nodes.len() {
@@ -101,6 +107,7 @@ pub fn Script.new(move tree: shell.Tree, setup: Setup) -> Script {
         parents,
         nodes,
         spans,
+        depths,
         dialect,
         dialect_given: setup.dialect is .Some(_) || setup.fallback is .Some(_),
         settings,
@@ -218,6 +225,11 @@ pub fn Script.inside(s: Script, id: shell.NodeId) -> [shell.NodeId] from { s } {
     s.nodes[at.from.to_u64()..at.to.to_u64()]
 }
 
+/// Whether a node is before another one in `nodes`.
+pub fn Script.comes_before(s: Script, a: shell.NodeId, b: shell.NodeId) -> bool {
+    s.spans[a.index].from < s.spans[b.index].from
+}
+
 /// A node, its parent and so on up to the root.
 pub fn Script.path(s: Script, id: shell.NodeId) -> Vec<shell.NodeId> {
     let out: Vec<shell.NodeId> = [id]
@@ -263,8 +275,8 @@ priv fn Script.assignment_quotes(s: Script, id: shell.NodeId) -> bool {
     if s.dialect != shell.Shell.Sh { return true }
     let .Some(p) = s.parent(id) else { return true }
     let .SimpleCommand { words, .. } = s.kind(p) else { return true }
-    for i in 1..words.len() { if words[i] == id { return false } }
-    true
+    // The assignments before the first word are the command's own.
+    words.is_empty() || !s.comes_before(words[0], id)
 }
 
 /// Whether a node is an argument of a command called `name`.
@@ -282,11 +294,12 @@ pub fn Script.is_param_to(s: Script, name: str, id: shell.NodeId) -> bool {
 
 /// The nearest command around a node, as a `Redirected`.
 pub fn Script.closest_command(s: Script, id: shell.NodeId) -> Option<shell.NodeId> {
-    for p in s.path(id) {
+    let at: Option<shell.NodeId> = .Some(id)
+    while at is .Some(p) {
         match s.kind(p) {
             .Redirected { .. } => return .Some(p)
             .Script { .. } => return .None
-            _ => ()
+            _ => at = s.parent(p)
         }
     }
     .None
