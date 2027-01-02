@@ -17,6 +17,8 @@ pub struct Maps {
     nodes: Vec<[u32; 8]>
     /// How many keys fit in one child of the root.
     top: u32
+    /// How many nodes were made, patched or merged, which says how long it took.
+    handled: u64 = 0
 }
 
 /// Maps with keys below `count`.
@@ -42,6 +44,7 @@ pub fn Maps.lookup(m: Maps, map: u32, key: u32) -> Option<u32> {
 /// A new node with these children. It's up to the caller to keep one that has them already.
 /// `Engine.merge_maps` counts on it that nodes at different places are never shared.
 pub fn Maps.node(mut m: Maps, children: [u32; 8]) -> u32 {
+    m.handled += 1
     m.nodes.push(children)
     m.nodes.len().to_u32() - 1
 }
@@ -64,6 +67,7 @@ pub fn Maps.patch(mut m: Maps, base: u32, over: u32) -> u32 { m.patch_at(base, o
 pub fn Maps.patch_at(mut m: Maps, base: u32, over: u32, size: u32) -> u32 {
     if over == EMPTY || base == over { return base }
     if base == EMPTY { return over }
+    m.handled += 1
     let below = m.nodes[base.to_u64()]
     let above = m.nodes[over.to_u64()]
     let children = above

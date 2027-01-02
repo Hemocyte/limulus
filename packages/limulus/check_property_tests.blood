@@ -151,8 +151,39 @@ test "check_counted gives the same findings as check, and the steps" {
     let checked = provide { ScriptFiles.Absent } { check_counted(script, Options {}) }
     assert checked.found == found_in(script, Options {})
     // The same numbers on every computer.
-    assert checked.steps == 36
-    assert steps_of(all_calling(7), Options {}) == 16302
+    assert checked.steps == 38
+    assert steps_of(all_calling(7), Options {}) == 27131
+}
+
+/// Calls a function after each place that may have defined it, so each call may run any of those.
+priv fn redefining(count: u64) -> str {
+    let script = "#!/bin/sh\n"
+    for i in 0..count { script.push("m || f() { v$i=1; }\nf\n") }
+    script
+}
+
+/// Only those of the data flow.
+priv fn flow_steps(script: str) -> u64 {
+    steps_of(script, Options {}) - steps_of(script, Options { data_flow: .Some(.Off) })
+}
+
+test "calls whose results are reused count as steps" {
+    // Each call may run twice as many functions.
+    assert flow_steps(redefining(400)) > 3 * flow_steps(redefining(200))
+    // Each call looks up what the 400 variables are.
+    let script = "#!/bin/sh\nf() { echo"
+    for i in 0..400 { script.push(" $$a$i") }
+    script.push("; }\n${std.text.repeat("f\n", 2000)}")
+    assert flow_steps(script) > 2000 * 400 / 64
+}
+
+test "calls of functions reach the limit on steps" {
+    let under = redefining(1845)
+    assert flow_steps(under) < 3_000_000
+    assert !found_in(under, Options {}).any { f => f.code == 1072 }
+    let over = redefining(1846)
+    assert flow_steps(over) >= 3_000_000
+    assert [f.code for f in found_in(over, Options {})] == [1072]
 }
 
 test "the steps grow with the script, its data flow and the files it sources" {
