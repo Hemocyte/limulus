@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/hemocyte/limulus/compare/v0.4.0...v0.4.1) (2027-01-02)
+<!-- birgus: 3c608942f2fc043d7b2fab6ad0d4ee6b5620dae9 -->
+
+### Bug Fixes
+
+* count the work of the checks in the limit on steps ([#60](https://github.com/hemocyte/limulus/issues/60)) ([3c60894](https://github.com/hemocyte/limulus/commit/3c608942f2fc043d7b2fab6ad0d4ee6b5620dae9))
+
 ## [0.4.0](https://github.com/hemocyte/limulus/compare/v0.3.0...v0.4.0) (2027-01-02)
 <!-- birgus: 90fa0226622673699d79017e7dbe2e6bae22e40c -->
 
