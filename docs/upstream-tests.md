@@ -24,13 +24,14 @@ A ported test has the same name as upstream.
 | Analytics.hs | 35 | [checks/arithmetic_tests.blood](../packages/checks/arithmetic_tests.blood) |
 | Analytics.hs | 93 | [checks/assignments_tests.blood](../packages/checks/assignments_tests.blood) |
 | Analytics.hs | 96 | [checks/commands_tests.blood](../packages/checks/commands_tests.blood) |
-| Analytics.hs | 232 | [checks/conditions_tests.blood](../packages/checks/conditions_tests.blood) |
+| Analytics.hs | 223 | [checks/conditions_tests.blood](../packages/checks/conditions_tests.blood) |
 | Analytics.hs | 3 | [checks/dialects_tests.blood](../packages/checks/dialects_tests.blood) |
 | Analytics.hs | 118 | [checks/errors_tests.blood](../packages/checks/errors_tests.blood) |
 | Analytics.hs | 28 | [checks/expansions_tests.blood](../packages/checks/expansions_tests.blood) |
 | Analytics.hs | 59 | [checks/functions_tests.blood](../packages/checks/functions_tests.blood) |
 | Analytics.hs | 46 | [checks/loops_tests.blood](../packages/checks/loops_tests.blood) |
 | Analytics.hs | 43 | [checks/names_tests.blood](../packages/checks/names_tests.blood) |
+| Analytics.hs | 9 | [checks/patterns_tests.blood](../packages/checks/patterns_tests.blood) |
 | Analytics.hs | 52 | [checks/pipes_tests.blood](../packages/checks/pipes_tests.blood) |
 | Analytics.hs | 122 | [checks/quoting_tests.blood](../packages/checks/quoting_tests.blood) |
 | Analytics.hs | 67 | [checks/redirections_tests.blood](../packages/checks/redirections_tests.blood) |

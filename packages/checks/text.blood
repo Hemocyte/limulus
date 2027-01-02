@@ -8,11 +8,6 @@ priv fn matches(text: str, pattern: str) -> bool {
     r.matches(text)
 }
 
-priv fn replaced(text: str, pattern: str, with: str) -> str {
-    let .Some(r) = posix_regex.Regex.new(pattern) else { return text.clone() }
-    r.replace(text, with)
-}
-
 priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
 
 priv fn is_letter(c: u32) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }

@@ -287,6 +287,8 @@ priv struct Engine {
     sets: Vec<Vec<u32>> = []
     set_index: Map<Vec<u32>, u32> = Map.new()
     exits: Vec<Exits> = []
+    /// What `exits_of_set` gave for each set, or 0.
+    exits_by_set: Vec<u32> = []
     /// The last merges, each at a place that depends on its nodes. The length is a power
     /// of 2.
     merges: Vec<Merge>
@@ -393,6 +395,14 @@ priv fn Engine.new_union(mut e: Engine, a: u32, b: u32) -> u32 {
 priv fn Engine.exits_of(mut e: Engine, exits: Exits) -> u32 {
     e.exits.push(exits)
     e.exits.len().to_u32()
+}
+
+/// The same for a set. Each set gets the same again, so that there's less to merge.
+priv fn Engine.exits_of_set(mut e: Engine, set: u32) -> u32 {
+    let at = set.to_u64()
+    if at >= e.exits_by_set.len() { e.exits_by_set.append_move(Vec.filled(at + 1 - e.exits_by_set.len(), 0)) }
+    if e.exits_by_set[at] == 0 { e.exits_by_set[at] = e.exits_of(Exits { set }) }
+    e.exits_by_set[at]
 }
 
 /// The set for what a state has in `exits`.
@@ -597,7 +607,7 @@ pub fn Engine.read_exits(mut e: Engine) -> u32 {
     }
     let set = if found == 0 { e.set([]) } else { e.exit_set(found) }
     e.depend(i, .Exits(set))
-    if found == 0 { e.exits_of(Exits { set }) } else { found }
+    if found == 0 { e.exits_of_set(set) } else { found }
 }
 
 // Writing to the output
@@ -708,7 +718,7 @@ pub fn Engine.run_step(mut e: Engine, g: Graph, step: u32) {
     match g.steps[step.to_u64()] {
         .Structural | .Marker | .Entry | .ResolvedExit => ()
         .DropPrefixAssignments => e.output.prefix = EMPTY
-        .SetExitCode(id) => e.output.exits = e.exits_of(Exits { set: e.set([id]) })
+        .SetExitCode(id) => e.output.exits = e.exits_of_set(e.set([id]))
         .UnresolvedExit | .Unreachable => e.output.unreachable = true
         .Effects(list) => for effect in list { e.run_effect(effect) }
         .Execute { name } => if name is .Some(n) { e.run_command(g, n) }
@@ -1253,7 +1263,7 @@ pub fn Engine.state_from(mut e: Engine, needs: Vec<Dependency>) -> State {
                 let variable = e.variable(Variable { properties })
                 partial.set_map(scope, e.maps.insert(partial.map(scope), name, variable))
             }
-            .Exits(set) => whole.exits = e.exits_of(Exits { set })
+            .Exits(set) => whole.exits = e.exits_of_set(set)
             // Nothing asks for the functions.
             .Function { .. } | .Running { .. } => ()
         }
@@ -1352,17 +1362,26 @@ priv fn Flow.variable_in(f: Flow, m: Moment, scope: Scope, name: u32) -> Option<
     merged
 }
 
-/// The nodes that may have set `$?`.
-pub fn Flow.exits(f: Flow, m: Moment) -> Vec<shell.NodeId> {
-    let found: Set<u32> = Set.new()
+/// What the runs that got to a moment have for `$?`, for `nodes_of`. Many moments have the same.
+pub fn Flow.exits(f: Flow, m: Moment) -> Vec<u32> {
+    let out: Vec<u32> = []
     let at = m.seen
     while at != NOWHERE {
         let seen = f.seen[at.to_u64()]
-        let set = if seen.state.exits == 0 { f.bases[seen.base.to_u64()].exits } else { seen.state.exits }
-        if set != 0 {
-            for part in parts_of(f.exits, set - 1) { for x in f.sets[part.to_u64()] { found.insert(x) } }
-        }
+        let exits = if seen.state.exits == 0 { f.bases[seen.base.to_u64()].exits } else { seen.state.exits }
+        if exits != 0 { out.push(exits) }
         at = seen.previous
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// The nodes that may have set `$?`.
+pub fn Flow.nodes_of(f: Flow, exits: Vec<u32>) -> Vec<shell.NodeId> {
+    let found: Set<u32> = Set.new()
+    for e in exits {
+        for part in parts_of(f.exits, e - 1) { for x in f.sets[part.to_u64()] { found.insert(x) } }
     }
     let all = found.items()
     all.sort()

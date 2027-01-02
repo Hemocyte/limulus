@@ -55,24 +55,31 @@ priv const QUOTE_CONSUMERS: [str; 25] = [
     "mumps -run LOOP%XCMD", "",
 ]
 
-pub fn check_single_quoted_variables(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
-    let .SingleQuoted(text) = s.kind(id) else { return }
-    if !looks_expandable(text) { return }
-    let command = s.closest_command(id)
-    let name = match command {
-        .Some(c) => consumer_name(s, c)
-        .None => ""
+pub fn check_single_quoted_variables(s: analysis.Script, mut out: analysis.Notes) {
+    // A command can have many of them, so what goes for all is only looked up once.
+    let names: Map<shell.NodeId, str> = Map.new()
+    let scripts: Map<shell.NodeId, ScriptWords> = Map.new()
+    for id in s.nodes {
+        let .SingleQuoted(text) = s.kind(id) else { continue }
+        if !looks_expandable(text) { continue }
+        let command = s.closest_command(id)
+        let name = ""
+        if command is .Some(c) {
+            if !names.contains(c) { names.insert(c, consumer_name(s, c)) }
+            name = names.lookup(c) ?? ""
+        }
+        if name == "sed" {
+            if matches(text, "\\$$[acdgGilpPsxy]($$|[^a-zA-Z])|\\$$\\{[[:space:]]*($$|/|[acdgGilpPsxy]($$|[^a-zA-Z]))") { continue }
+        } else {
+            if name != "" && shell.one_of(name, QUOTE_CONSUMERS) { continue }
+            if name.ends_with("awk") || name.starts_with("perl") || is_quoted_on_purpose(s, id) { continue }
+            if command is .Some(c) {
+                if !scripts.contains(c) { scripts.insert(c, script_words(s, c)) }
+                if scripts.get_view(c) is .Some(found) && found.around(s, id) { continue }
+            }
+        }
+        out.info(id, 2016, "Expressions don't expand in single quotes, use double quotes for that.")
     }
-    if name == "sed" {
-        if matches(text, "\\$$[acdgGilpPsxy]($$|[^a-zA-Z])|\\$$\\{[[:space:]]*($$|/|[acdgGilpPsxy]($$|[^a-zA-Z]))") { return }
-    } else {
-        if name != "" && shell.one_of(name, QUOTE_CONSUMERS) { return }
-        if name.ends_with("awk") || name.starts_with("perl") { return }
-        let path = s.path(id)
-        for i in 0..std.num.min(path.len(), 3) { if is_quoted_on_purpose(s, path[i]) { return } }
-        if command is .Some(c) && is_shell_script_argument(s, c, path) { return }
-    }
-    out.info(id, 2016, "Expressions don't expand in single quotes, use double quotes for that.")
 }
 
 /// Whether text has something like `$a`, `${` or backticks: \$[{(0-9a-zA-Z_]|`[^`]+`
@@ -97,17 +104,27 @@ priv fn looks_expandable(text: str) -> bool {
     false
 }
 
+/// Whether this is the value of a prompt or the operand of `-v`.
 priv fn is_quoted_on_purpose(s: analysis.Script, id: shell.NodeId) -> bool {
-    match s.kind(id) {
-        .Assignment { name, .. } => shell.one_of(name, ["PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND"])
-        .TestUnary { op, .. } => op == "-v"
-        _ => false
+    let at = id
+    for _ in 0..3 {
+        let fine = match s.kind(at) {
+            .Assignment { name, .. } => shell.one_of(name, ["PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND"])
+            .TestUnary { op, .. } => op == "-v"
+            _ => false
+        }
+        if fine { return true }
+        let .Some(p) = s.parent(at) else { return false }
+        at = p
     }
+    false
 }
 
 /// The name of a command, or what `find`, `git` or `mumps` run.
 priv fn consumer_name(s: analysis.Script, id: shell.NodeId) -> str {
     let .Some(name) = s.tree.command_basename(id) else { return "" }
+    // Only for these do the arguments count.
+    if name != "find" && name != "git" && name != "mumps" { return name }
     let inner = id
     while s.kind(inner) is .Redirected { command, .. } { inner = command }
     let words: Vec<Option<str>> = []
@@ -132,36 +149,58 @@ priv fn consumer_name(s: analysis.Script, id: shell.NodeId) -> str {
 
 priv fn nth(words: Vec<Option<str>>, i: u64) -> str { if i < words.len() { words[i].clone() ?? "" } else { "" } }
 
-/// Like `runc exec ctr sh -c 'echo $HOME'`.
-priv fn is_shell_script_argument(s: analysis.Script, command: shell.NodeId, path: Vec<shell.NodeId>) -> bool {
-    let .Redirected { command: inner, .. } = s.kind(command) else { return false }
-    let .SimpleCommand { words, .. } = s.kind(inner) else { return false }
-    let before: Vec<str> = []
-    for w in words {
-        if path.contains(w) { break }
-        before.push(s.tree.literal(w) ?? "")
-    }
-    for i in 0..before.len() {
-        if shell.one_of(shell.basename(before[i]), [
-            "sh", "bash", "dash", "ash", "ksh", "ksh88", "ksh93", "mksh", "oksh", "zsh",
-        ]) && ends_with_dash_c(before, i + 1) {
-            return true
-        }
-    }
-    false
+/// The words of a command that are scripts, as in `runc exec ctr sh -c 'echo $HOME'`.
+priv struct ScriptWords {
+    words: Set<shell.NodeId> = Set.new()
+    /// Whether the command ends where a script is missing. An assignment or redirection
+    /// counts as one then.
+    missing: bool = false
 }
 
-priv fn ends_with_dash_c(words: Vec<str>, from: u64) -> bool {
-    let i = from
-    while i < words.len() {
-        let flag = words[i].clone()
-        if i + 1 == words.len() { return matches(flag, "^-[a-zA-Z]*c[a-zA-Z]*$$") }
-        if shell.one_of(flag, ["-o", "+o", "-O", "+O"]) {
-            i += 2
-        } else if flag.starts_with("-") || flag.starts_with("+") {
-            i += 1
-        } else {
-            return false
+priv fn script_words(s: analysis.Script, command: shell.NodeId) -> ScriptWords {
+    let out = ScriptWords {}
+    let .Redirected { command: inner, .. } = s.kind(command) else { return out }
+    let .SimpleCommand { words, .. } = s.kind(inner) else { return out }
+    let texts = [s.tree.literal(w) ?? "" for w in words]
+    // The flags of one shell can go on into those of another.
+    let seen: Vec<bool> = Vec.filled(words.len(), false)
+    for i in 0..words.len() {
+        if !shell.one_of(shell.basename(texts[i]), [
+            "sh", "bash", "dash", "ash", "ksh", "ksh88", "ksh93", "mksh", "oksh", "zsh",
+        ]) {
+            continue
+        }
+        let at = i + 1
+        while at < words.len() && !seen[at] {
+            seen[at] = true
+            let flag = texts[at].clone()
+            if flag.contains("c") && matches(flag, "^-[a-zA-Z]*c[a-zA-Z]*$$") {
+                if at + 1 < words.len() { out.words.insert(words[at + 1]) } else { out.missing = true }
+            }
+            if shell.one_of(flag, ["-o", "+o", "-O", "+O"]) {
+                at += 2
+            } else if flag.starts_with("-") || flag.starts_with("+") {
+                at += 1
+            } else {
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Whether a node of the command is in one of them.
+priv fn ScriptWords.around(a: ScriptWords, s: analysis.Script, id: shell.NodeId) -> bool {
+    if a.words.is_empty() && !a.missing { return false }
+    let at = id
+    while s.parent(at) is .Some(p) {
+        match s.kind(p) {
+            // The assignments come before the words.
+            .SimpleCommand { words, .. } => {
+                return if words.is_empty() || s.comes_before(at, words[0]) { a.missing } else { a.words.contains(at) }
+            }
+            .Redirected { .. } => return a.missing
+            _ => at = p
         }
     }
     false

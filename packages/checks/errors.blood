@@ -236,27 +236,46 @@ priv fn is_status(s: analysis.Script, id: shell.NodeId) -> bool {
     s.kind(id) is .Parameter { content, .. } && (s.tree.literal(content) ?? "") == "?"
 }
 
-pub fn check_overwritten_exit_code(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {
-    if !is_status(s, id) { return }
+/// What may have set `$?` somewhere.
+priv struct Sources {
+    nodes: Vec<shell.NodeId> = []
+    /// Whether all are tests, and whether all print something.
+    conditions: bool = true
+    printing: bool = true
+}
+
+pub fn check_overwritten_exit_code(s: analysis.Script, mut out: analysis.Notes) {
     let .Some(flow) = s.flow else { return }
-    let .Some(moment) = flow.before(id) else { return }
-    let sources = flow.exits(moment)
-    if sources.is_empty() { return }
-    let conditions = !sources.any({ c => !is_test(s, c) })
-    let printing = !sources.any({ c => !is_printing(s, c) })
-    if !conditions && !printing { return }
+    // After an `if` with many branches there are many sources, and the same for each `$?`.
+    let known: Map<Vec<u32>, Sources> = Map.new()
+    for id in s.nodes {
+        if !is_status(s, id) { continue }
+        let .Some(moment) = flow.before(id) else { continue }
+        let exits = flow.exits(moment)
+        if !known.contains(exits) {
+            let nodes = flow.nodes_of(exits)
+            let conditions = nodes.all { c => is_test(s, c) }
+            let printing = nodes.all { c => is_printing(s, c) }
+            known.insert(exits.clone(), Sources { nodes, conditions, printing })
+        }
+        if known.get_view(exits) is .Some(sources) { check_status_use(s, flow, id, sources, mut out) }
+    }
+}
+
+priv fn check_status_use(s: analysis.Script, flow: analysis.Flow, id: shell.NodeId, sources: Sources, mut out: analysis.Notes) {
+    if sources.nodes.is_empty() || (!sources.conditions && !sources.printing) { return }
     // An assignment is fine unless the condition looked at $? too.
     if s.path(id).any({ p => s.kind(p) is .Assignment { .. } })
-        && !sources.any({ c => s.inside(c).any({ n => n != id && is_status(s, n) }) })
+        && !sources.nodes.any({ c => s.inside(c).any({ n => n != id && is_status(s, n) }) })
     {
         return
     }
     // If nothing depends on the condition, its own status is probably what's meant.
     // This tells `x; [ $? -gt 0 ] && exit $?` from `[ cond ]; exit $?`.
-    if conditions && sources.any({ c => !flow.always_follows(id, c) }) {
+    if sources.conditions && sources.nodes.any({ c => !flow.always_follows(id, c) }) {
         out.warn(id, 2319, "This $$? refers to a condition, not a command. Assign to a variable to avoid it being overwritten.")
     }
-    if printing {
+    if sources.printing {
         out.warn(id, 2320, "This $$? refers to echo/printf, not a previous command. Assign to variable to avoid it being overwritten.")
     }
 }

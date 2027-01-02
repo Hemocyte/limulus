@@ -25,6 +25,15 @@ test "groups take as much as they can from left to right" {
     assert groups("(a|b)*", "abab") == ["b"]
 }
 
+test "a run of characters can start at many places" {
+    assert found("^(a|ab|abb)b*.$$", "abbbc") == "abbbc"
+    assert found("^\\[.*\\]\\[.*\\]", "[a][b][c]d") == "[a][b][c]"
+    assert found("^\\[.*\\]\\[.*\\]", "[a] [b]") == "(none)"
+    assert found("^(a|ab|abbbb)b+c", "abbbbd") == "(none)"
+    assert groups("^(\\[.+\\])? *:([^-=?+].*)", "[a]:b]  :c:d") == ["[a]:b]", "c:d"]
+    assert groups("((a|ab)b*)*c", "abbabc") == ["ab", "ab"]
+}
+
 test "line ends are special" {
     assert found("a.*", "xab\ncd") == "ab"
     assert found("[^x]+", "ab\ncd") == "ab"

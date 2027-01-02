@@ -197,18 +197,20 @@ priv fn check_stage(s: analysis.Script, stage: shell.NodeId, input: bool, output
     }
     let .Redirected { redirections, .. } = s.kind(stage) else { return }
     let changed: Vec<(str, shell.NodeId)> = []
+    let counts: Map<str, u64> = Map.new()
     for r in redirections {
         let .Some(fds) = descriptors(s, r) else { return }
-        for fd in fds { changed.push((fd.clone(), r)) }
+        for fd in fds {
+            changed.push((fd.clone(), r))
+            counts.insert(fd.clone(), (counts.lookup(fd) ?? 0) + 1)
+        }
     }
     let last_input: Option<shell.NodeId> = .None
     let last_output: Option<shell.NodeId> = .None
     for c in changed {
         if c.0 == "0" { last_input = .Some(c.1) }
         if c.0 == "1" { last_output = .Some(c.1) }
-        let count: u64 = 0
-        for other in changed { if other.0 == c.0 { count += 1 } }
-        if count < 2 { continue }
+        if (counts.lookup(c.0) ?? 0) < 2 { continue }
         let name = match c.0 {
             "0" => "stdin"
             "1" => "stdout"

@@ -120,9 +120,9 @@ pub fn checks() -> Vec<Check> {
             name: "checkUnquotedExpansions",
             run: each([.CommandSubstitution, .BraceSubstitution, .Backticks], check_unquoted_expansions),
         },
-        Check { name: "checkSingleQuotedVariables", run: each([.SingleQuoted], check_single_quoted_variables) },
+        Check { name: "checkSingleQuotedVariables", run: .Whole(check_single_quoted_variables) },
         Check { name: "checkRedirectToSame", run: each([.Pipeline], check_redirect_to_same) },
-        Check { name: "checkPrefixAssignmentReference", run: each([.Parameter], check_prefix_assignment_reference) },
+        Check { name: "checkPrefixAssignmentReference", run: each([.SimpleCommand], check_prefix_assignment_reference) },
         Check {
             name: "checkLoopKeywordScope",
             run: each([.SimpleCommand, .Redirected, .Annotated], check_loop_keyword_scope),
@@ -202,7 +202,7 @@ pub fn checks() -> Vec<Check> {
         },
         Check { name: "checkCommandIsUnreachable", run: each([.Pipeline, .Function], check_command_is_unreachable) },
         Check { name: "checkSpacefulnessCfg", run: each([.Parameter], check_spacefulness_cfg) },
-        Check { name: "checkOverwrittenExitCode", run: each([.Parameter], check_overwritten_exit_code) },
+        Check { name: "checkOverwrittenExitCode", run: .Whole(check_overwritten_exit_code) },
         Check {
             name: "checkUnnecessaryArithmeticExpansionIndex",
             run: each([.Assignment], check_unnecessary_arithmetic_expansion_index),

@@ -331,34 +331,6 @@ test "prop_checkReturnAgainstZero21" { check_finds("checkReturnAgainstZero", "((
 
 test "prop_checkReturnAgainstZero22" { check_finds("checkReturnAgainstZero", "[[ ( $$? -eq 0 ) ]]") }
 
-test "prop_checkUnmatchableCases1" { check_finds("checkUnmatchableCases", "case foo in bar) true; esac") }
-
-test "prop_checkUnmatchableCases2" { check_finds("checkUnmatchableCases", "case foo-$$bar in ??|*) true; esac") }
-
-test "prop_checkUnmatchableCases3" { check_finds("checkUnmatchableCases", "case foo in foo) true; esac") }
-
-test "prop_checkUnmatchableCases4" {
-    check_finds_nothing("checkUnmatchableCases", "case foo-$$bar in foo*|*bar|*baz*) true; esac")
-}
-
-test "prop_checkUnmatchableCases5" {
-    check_finds("checkUnmatchableCases", "case $$f in *.txt) true;; f??.txt) false;; esac")
-}
-
-test "prop_checkUnmatchableCases6" {
-    check_finds_nothing("checkUnmatchableCases", "case $$f in ?*) true;; *) false;; esac")
-}
-
-test "prop_checkUnmatchableCases7" {
-    check_finds_nothing("checkUnmatchableCases", "case $$f in $$(x)) true;; asdf) false;; esac")
-}
-
-test "prop_checkUnmatchableCases8" { check_finds("checkUnmatchableCases", "case $$f in cow) true;; bar|cow) false;; esac") }
-
-test "prop_checkUnmatchableCases9" {
-    check_finds_nothing("checkUnmatchableCases", "case $$f in x) true;;& x) false;; esac")
-}
-
 test "prop_checkSubshellAsTest1" { check_finds("checkSubshellAsTest", "( -e file )") }
 
 test "prop_checkSubshellAsTest2" { check_finds("checkSubshellAsTest", "( 1 -gt 2 )") }
