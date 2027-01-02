@@ -20,6 +20,7 @@ import programs, scripts, versions
 FLAGS = ["--norc", "-f", "json1"]
 PLACE = scripts.CORPUS / "scripts"
 ONE_THREAD = {**programs.ENV, "BLOOD_THREADS": "1"}
+NO_DATA_FLOW = "--extended-analysis=false"
 QUIET = [(os.POSIX_SPAWN_OPEN, n, "/dev/null", os.O_RDWR, 0) for n in (0, 1, 2)]
 
 
@@ -109,9 +110,9 @@ def main():
     names = sorted((n for n in names if size(n) <= programs.HEAVY), key=lambda n: (size(n), n))
     typical, large, many = names[len(names) // 2], names[-len(names) // 100], names[::20]
 
-    for files in ["/dev/null"], [typical], [large], many:
-        if len({answer(program, files) for program in (programs.SHELLCHECK, *limulus.values())}) != 1:
-            sys.exit(f"benchmark: the programs don't give the same findings for {' '.join(files[:3])}")
+    for args in ["/dev/null"], [typical], [large], many, [NO_DATA_FLOW, *many]:
+        if len({answer(program, args) for program in (programs.SHELLCHECK, *limulus.values())}) != 1:
+            sys.exit(f"benchmark: the programs don't give the same findings for {' '.join(args[:3])}")
 
     every = lambda env, name="": {f"{n}{name}": (p, env) for n, p in limulus.items()}
     shellcheck = {"ShellCheck": (programs.SHELLCHECK, programs.ENV)}
@@ -121,6 +122,8 @@ def main():
         f"A large script, {lines(large):,} lines": measure({**shellcheck, **every(programs.ENV)}, [large], 7),
         f"{len(many)} scripts, {sum(map(lines, many)):,} lines": measure({**shellcheck, **every(ONE_THREAD, ", one thread"), **every(programs.ENV)}, many, 3),
     }
+
+    simpler = measure({**shellcheck, "Limulus": (programs.LIMULUS, ONE_THREAD)}, [NO_DATA_FLOW, *many], 3)
 
     rows = []
     for title, found in results.items():
@@ -149,6 +152,9 @@ def main():
     more = f" with {options.more}" if options.more else ""
     after = [
         f"Checking each of those {len(gains)} scripts alone was {times(gains[0])} to {times(gains[-1])} times as fast with Limulus, with a median of {times(statistics.median(gains))}.",
+        "",
+        f"Without data flow analysis (`{NO_DATA_FLOW}`), the {len(many)} scripts take ShellCheck {number(simpler['ShellCheck']['time'], 'ms')}"
+        f" and Limulus {number(simpler['Limulus']['time'], 'ms')} on one thread.",
         "",
         f"Measured on {datetime.date.today():%Y-%m-%d} on an {cpu} with {count} cores and {name}. ShellCheck is the official program of release 0.12.0,"
         f" and Limulus {versions.current()}{more} was built with Blood {versions.blood()} in the same way as the released programs. Both ran with `{' '.join(FLAGS)}`.",

@@ -45,22 +45,22 @@ takes, so shorter is better.
 
 Checking each of those 202 scripts alone was 4.1 to 117 times as fast with Limulus, with a median of 17.
 
+Without data flow analysis (`--extended-analysis=false`), the 202 scripts take ShellCheck 6.7 s and Limulus 142 ms on one thread.
+
 Measured on 2027-01-01 on an Intel Core i5-9500T with 6 cores and Ubuntu 26.04.1 LTS. ShellCheck is the official program of release 0.12.0, and Limulus 0.2.0 with the changes up to #40 was built with Blood 0.0.30 in the same way as the released programs. Both ran with `--norc -f json1`.
 
 {/* /benchmark */}
 
 ## Where the time goes
 
-Data flow analysis is one reason for the difference. Without it (`--extended-analysis=false`), those 202 scripts
-take ShellCheck 6.7 s instead of 11.7 s, and Limulus 142 ms instead of 183 ms on one thread. Limulus also checks
-several scripts at once, and ShellCheck one after the other.
+Data flow analysis is one reason for the difference, as the times without it show. Limulus also checks several
+scripts at once, and ShellCheck one after the other.
 
-The memory that ShellCheck takes for the 202 scripts isn't always the same. It was between 553 and 750 MiB in our
-measurements.
+The memory that ShellCheck takes for many scripts isn't always the same. It can be a third more the next time.
 
 ## Which scripts
 
 The scripts are from public repositories, which
 [corpus/scripts.tsv](https://github.com/hemocyte/limulus/blob/main/corpus/scripts.tsv) lists. The typical one has
 the median size, and the large one is larger than 99% of the others. `scripts/benchmark` in the repository measures
-the table again, except for the numbers without data flow analysis.
+all numbers again.
