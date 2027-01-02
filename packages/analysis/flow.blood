@@ -318,15 +318,25 @@ priv struct Engine {
     cache: Map<u32, Vec<Cached>> = Map.new()
     use_cache: bool = true
     steps: u64 = 0
+    /// What else it did, see `WORK`.
+    work: u64 = 0
     runs: Map<Vec<u32>, Run> = Map.new()
     /// Why it gave up.
     stopped: Option<str> = .None
 }
 
 /// How many steps a script may take. A run of a function also counts the ones it's in, since
-/// it keeps the way to it.
+/// it keeps the way to it. Work that grows within a step counts too, see `WORK`.
 priv const MOST_STEPS: u64 = 3_000_000
 priv const TOO_LONG: str = "The data flow in this script takes too long to follow, so Limulus can't check it."
+/// How much work counts as one more step. What a call did before is reused, but looking it up
+/// and merging it takes time and memory as well.
+priv const WORK: u64 = 64
+priv const WORK_OF_CALL: u64 = 8
+priv const WORK_OF_NODE: u64 = 8
+priv const WORK_OF_DEPENDENCY: u64 = 64
+/// For each number in a new set.
+priv const WORK_OF_MEMBER: u64 = 4
 /// After how many steps in one function the cache is no longer used.
 priv const CACHED_ROUNDS: u64 = 990_000
 /// How many results to remember for a function.
@@ -337,6 +347,15 @@ priv const MOST_FRAMES: u64 = 700
 
 priv const INTEGER_VALUE: Variable = Variable { spaces: .Clean, number: .Surely }
 priv const UNKNOWN_FUNCTION: u32 = 0
+
+/// How many steps it took so far, with the work.
+priv fn Engine.taken(e: Engine) -> u64 { e.steps + (e.work + e.maps.handled * WORK_OF_NODE) / WORK }
+
+/// Gives up after too many steps.
+priv fn Engine.goes_on(mut e: Engine) -> bool {
+    if e.taken() >= MOST_STEPS { e.stopped = .Some(TOO_LONG) }
+    e.stopped is .None
+}
 
 pub fn Engine.variable(mut e: Engine, v: Variable) -> u32 {
     if e.variable_index.lookup(v) is .Some(at) { return at }
@@ -386,6 +405,7 @@ priv fn Engine.new_union(mut e: Engine, a: u32, b: u32) -> u32 {
             k += 1
         }
     }
+    e.work += out.len() * WORK_OF_MEMBER
     if out.len() == x.len() { return a }
     if out.len() == y.len() { return b }
     e.set(out)
@@ -411,6 +431,7 @@ priv fn Engine.exit_set(mut e: Engine, exits: u32) -> u32 {
     if e.exits[at].set != NOWHERE { return e.exits[at].set }
     let all: Vec<u32> = []
     for part in parts_of(e.exits, exits - 1) { all.append_cloned(e.sets[part.to_u64()]) }
+    e.work += all.len() * WORK_OF_MEMBER
     all.sort()
     all.dedup()
     let set = e.set(all)
@@ -445,8 +466,12 @@ pub fn Engine.patch(mut e: Engine, base: State, over: State) -> State {
 // which makes it a dependency of the function and of those it was called by.
 
 pub fn Engine.depend(mut e: Engine, from: u64, dependency: Dependency) {
+    e.work += (e.frames.len() - from) * 2
     for i in from..e.frames.len() {
-        if e.frames[i].known.insert(dependency) { e.frames[i].needs.push(dependency) }
+        if e.frames[i].known.insert(dependency) {
+            e.frames[i].needs.push(dependency)
+            e.work += WORK_OF_DEPENDENCY
+        }
     }
 }
 
@@ -651,6 +676,7 @@ pub fn Engine.merge_maps(mut e: Engine, a: u32, b: u32, what: Merged, key: u32, 
 }
 
 pub fn Engine.merge_nodes(mut e: Engine, a: u32, b: u32, what: Merged, key: u32, size: u32) -> u32 {
+    e.maps.handled += 1
     let x = e.maps.nodes[a.to_u64()]
     let y = e.maps.nodes[b.to_u64()]
     let children = x
@@ -830,6 +856,8 @@ pub fn Engine.joined(mut e: Engine, a: Variable, b: Variable) -> Variable {
         let y: view str = e.literals[b.literal.to_u64() - 1]
         literal = if x.is_empty() { b.literal } else if y.is_empty() { a.literal } else if x.len() + y.len() > LONGEST_JOINED { 0 } else {
             let both = "$x$y"
+            // Each is kept twice.
+            e.work += both.len() / 2
             e.literal(both)
         }
     }
@@ -864,7 +892,9 @@ pub fn Engine.run_command(mut e: Engine, g: Graph, name: u32) {
     let targets = e.sets[set.to_u64()].clone()
     let original = e.output
     let merged: Option<State> = .None
+    e.work += targets.len() * WORK_OF_CALL
     for entry in targets {
+        if !e.goes_on() { break }
         e.output = original
         e.run_function(g, entry)
         merged = .Some(if merged is .Some(m) { e.merge(m, e.output) } else { e.output })
@@ -891,6 +921,8 @@ pub fn Engine.run_cached(mut e: Engine, g: Graph, entry: u32, exit: u32, is_call
     let exits: Option<u32> = if e.use_cache && e.cache.contains(entry) { e.peek_exits() } else { .None }
     if e.use_cache && e.cache.get_view(entry) is .Some(list) {
         for i in 0..list.len() {
+            // Each is looked up here and then in what this runs in.
+            e.work += list[i].needs.len() * (1 + e.frames.len() / 8)
             if e.meets(entry, list[i].needs, exits) {
                 found = .Some(list[i].result)
                 break
@@ -1016,10 +1048,7 @@ pub fn Engine.settle(mut e: Engine, g: Graph, entry: u32) -> Vec<Settled> {
     let rounds: u64 = 0
     let joined: Map<u32, Joined> = Map.new()
     while pending.try_pop() is .Some(step) {
-        if e.steps >= MOST_STEPS {
-            e.stopped = .Some(TOO_LONG)
-            break
-        }
+        if !e.goes_on() { break }
         e.steps += 1
         if rounds == CACHED_ROUNDS { e.use_cache = false }
         rounds += 1
@@ -1191,12 +1220,11 @@ pub fn Flow.analyze(t: shell.Tree, rules: Rules, mut steps: u64) -> Result<Flow,
     let functions: Vec<u32> = []
     for set in e.maps.values(end.functions) {
         for entry in e.sets[set.to_u64()] {
-            if entry != UNKNOWN_FUNCTION && !reached[entry.to_u64()] && !functions.contains(entry) {
-                functions.push(entry)
-            }
+            if entry != UNKNOWN_FUNCTION && !reached[entry.to_u64()] { functions.push(entry) }
         }
     }
     functions.sort()
+    functions.dedup()
     let outside = e.patch(environment, end)
     outside.exits = 0
     for entry in functions {
@@ -1205,7 +1233,7 @@ pub fn Flow.analyze(t: shell.Tree, rules: Rules, mut steps: u64) -> Result<Flow,
         e.step = entry
         e.run_function(g, entry)
     }
-    steps = e.steps
+    steps = e.taken()
     if e.stopped is .Some(why) { return .Err(why.clone()) }
 
     // Each run says what changed in it. With what it depended on, that is the state.
