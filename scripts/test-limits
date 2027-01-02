@@ -60,6 +60,31 @@ BEYOND |= {
     # This takes more than a million steps, where ShellCheck gives up.
     "commands": ({"a.sh": "ls;\n" * 400_000}, None, None),
 }
+
+
+def letters(number, length, of):
+    """A different text for each number, from the same letters."""
+    return "".join(of[number // len(of) ** i % len(of)] for i in range(length))
+
+
+def similar_names(count):
+    """Assigns variables, and uses others with similar names."""
+    names = [letters(i, 8, "abc") for i in range(count)]
+    return {"a.sh": "".join(f'export ABC{name}=1\necho "$CAB{name}"\n' for name in names)}
+
+
+def similar_patterns(count):
+    patterns = [letters(i, 14, ["a*", "b*"]) for i in range(count)]
+    return {"a.sh": "case $1 in\n" + "".join(f"{pattern}) ;;\n" for pattern in patterns) + "esac\n"}
+
+
+MUCH_TO_COMPARE = "Some checks take too long for this script, so Limulus can't check it."
+BEYOND |= {
+    "fewer similar names": (similar_names(5000), None, None),
+    "similar names": (similar_names(5300), MUCH_TO_COMPARE, MUCH_TO_COMPARE),
+    "fewer similar patterns": (similar_patterns(7600), None, None),
+    "similar patterns": (similar_patterns(7900), MUCH_TO_COMPARE, MUCH_TO_COMPARE),
+}
 LONG = {
     "lines": "echo $x\n" * 50_000, "one line": "echo " + "$x " * 50_000, "one word": "echo " + "$x" * 30_000,
     "one string": "echo '" + "a b\n" * 200_000 + "'", "comments": "# comment\n" * 100_000,

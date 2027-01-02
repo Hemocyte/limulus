@@ -847,11 +847,11 @@ priv fn simplified_glob(glob: Vec<Wild>) -> Vec<Wild> {
     out
 }
 
-/// Whether some text matches both patterns.
-pub fn globs_overlap(a: Vec<Wild>, b: Vec<Wild>) -> bool {
-    if !b.contains(Wild.Many) { return glob_matches(a, b, true) }
-    if !a.contains(Wild.Many) { return glob_matches(b, a, true) }
-    // If both have a `*`, those can stand for what the other has in the middle.
+/// Whether some text matches both patterns. `many` says whether the first one has a `*`, because
+/// looking for that again for each pattern of a `case` takes long.
+pub fn globs_overlap(a: Vec<Wild>, many: bool, b: Vec<Wild>, mut work: Work) -> bool {
+    if work.is_over() { return false }
+    if !b.contains(Wild.Many) { return glob_matches(a, b, true, mut work) }
     for i in 0..std.num.min(a.len(), b.len()) {
         if a[i] == Wild.Many || b[i] == Wild.Many { break }
         if !fits(a[i], b[i], true) { return false }
@@ -862,15 +862,17 @@ pub fn globs_overlap(a: Vec<Wild>, b: Vec<Wild>) -> bool {
         if x == Wild.Many || y == Wild.Many { break }
         if !fits(x, y, true) { return false }
     }
-    true
+    // If both have a `*`, those can stand for what the other has in the middle.
+    many || glob_matches(b, a, true, mut work)
 }
 
 /// Whether the first pattern matches everything that the second does.
-pub fn glob_includes(a: Vec<Wild>, b: Vec<Wild>) -> bool { glob_matches(a, b, false) }
+pub fn glob_includes(a: Vec<Wild>, b: Vec<Wild>, mut work: Work) -> bool { glob_matches(a, b, false, mut work) }
 
 /// Whether a pattern matches a text that can have wildcards itself. It has to match whatever those
 /// stand for, or with `some`, one thing that they can stand for.
-priv fn glob_matches(glob: Vec<Wild>, text: Vec<Wild>, some: bool) -> bool {
+priv fn glob_matches(glob: Vec<Wild>, text: Vec<Wild>, some: bool, mut work: Work) -> bool {
+    if !work.goes_on(36) { return false }
     let i: u64 = 0
     let k: u64 = 0
     // What comes after the last `*`, and where that was tried in the text.
@@ -880,17 +882,20 @@ priv fn glob_matches(glob: Vec<Wild>, text: Vec<Wild>, some: bool) -> bool {
         if i < glob.len() && glob[i] == Wild.Many {
             i += 1
             after = .Some(i)
+            work.done += k - tried
             tried = k
         } else if i < glob.len() && fits(glob[i], text[k], some) {
             i += 1
             k += 1
         } else {
+            if !work.goes_on(k - tried + 1) { return false }
             let .Some(start) = after else { return false }
             tried += 1
             i = start
             k = tried
         }
     }
+    work.done += k - tried
     while i < glob.len() && glob[i] == Wild.Many { i += 1 }
     i == glob.len()
 }
@@ -899,8 +904,9 @@ priv fn fits(glob: Wild, text: Wild, some: bool) -> bool {
     glob == text || (glob == Wild.Any && text != Wild.Many) || (some && text == Wild.Any)
 }
 
-pub fn Tree.words_can_be_equal(t: Tree, a: NodeId, b: NodeId) -> bool {
-    globs_overlap(t.pseudo_glob(a), t.pseudo_glob(b))
+pub fn Tree.words_can_be_equal(t: Tree, a: NodeId, b: NodeId, mut work: Work) -> bool {
+    let first = t.pseudo_glob(a)
+    globs_overlap(first, first.contains(Wild.Many), t.pseudo_glob(b), mut work)
 }
 
 // Variables

@@ -601,7 +601,7 @@ priv fn case_steps(t: shell.Tree, mut g: Graph, word: shell.NodeId, items: Vec<s
             if before is .Some(b) { g.then(b, alternative) }
             if first is .None { first = .Some(alternative.first) }
             // Nothing gets past `*`.
-            before = if t.exact_pseudo_glob(pattern) is .Some(glob) && shell.glob_includes(glob, [.Many]) {
+            before = if t.exact_pseudo_glob(pattern) is .Some(glob) && glob == [shell.Wild.Many] {
                 .None
             } else {
                 .Some(alternative)

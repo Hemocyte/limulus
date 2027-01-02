@@ -165,10 +165,9 @@ priv fn is_last_in_function(s: analysis.Script, id: shell.NodeId) -> bool {
     for i in 3..path.len() {
         if !(s.kind(path[i]) is .Function { .. }) { continue }
         let .BraceGroup(commands) = s.kind(path[i - 1]) else { continue }
-        let at: u64 = 0
-        while at < commands.len() && commands[at] != path[i - 2] { at += 1 }
-        if at + 1 == commands.len() { return true }
-        return at + 2 == commands.len() && returns_status(s, commands[at + 1])
+        let count = commands.len()
+        if count > 0 && commands[count - 1] == path[i - 2] { return true }
+        return count > 1 && commands[count - 2] == path[i - 2] && returns_status(s, commands[count - 1])
     }
     false
 }

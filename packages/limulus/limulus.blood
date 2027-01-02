@@ -116,9 +116,9 @@ pub fn check(script: str, options: Options) -> Vec<Finding> needs { ScriptFiles 
 /// What `check_counted` gives.
 pub struct Checked {
     pub found: Vec<Finding>
-    /// How many steps the parser and the data flow took. Most scripts take 1 to 4 for each
-    /// character. The same script and options always take the same number, on every computer.
-    /// The checks that run after the data flow don't count.
+    /// How many steps the parser, the data flow and the checks took. Most scripts take 1 to 4 for
+    /// each character. The same script and options always take the same number, on every computer.
+    /// Of the checks, only what can grow faster than the script counts.
     pub steps: u64
 }
 
@@ -213,7 +213,11 @@ priv fn checked(move parsed: shell.ParseResult, options: Options) -> Checked {
     Checked { found: sorted(out), steps }
 }
 
-/// Adds the findings of the checks that work on the tree, and gives the steps of the data flow.
+/// Why a script with too much to compare has no findings.
+priv const TOO_LONG: str = "Some checks take too long for this script, so Limulus can't check it."
+
+/// Adds the findings of the checks that work on the tree, and gives the steps of those and of the
+/// data flow.
 priv fn analyze(move tree: shell.Tree, files: Vec<str>, options: Options, mut out: Vec<Finding>) -> u64 {
     let s = analysis.Script.new(tree, analysis.Setup {
         dialect: options.shell,
@@ -226,15 +230,15 @@ priv fn analyze(move tree: shell.Tree, files: Vec<str>, options: Options, mut ou
         },
     })
     if s.stopped is .Some(why) {
-        // The same as for a limit of the parser.
-        out.clear()
-        if wanted(.Error, 1072, options) {
-            let start = place(shell.Position {})
-            out.push(Finding { file: files[0].clone(), start, end: start, severity: .Error, code: 1072, message: why.clone() })
-        }
+        give_up(why, files, options, mut out)
         return s.steps
     }
     let notes = checks.run(s, options.optional_checks)
+    let steps = s.steps + notes.steps()
+    if notes.work.is_over() {
+        give_up(TOO_LONG, files, options, mut out)
+        return steps
+    }
     for note in s.kept(notes, options.check_sourced) {
         if !wanted(note.severity, note.code, options) { continue }
         let range = s.tree.range(note.node)
@@ -252,7 +256,15 @@ priv fn analyze(move tree: shell.Tree, files: Vec<str>, options: Options, mut ou
             fix,
         })
     }
-    s.steps
+    steps
+}
+
+/// Says why instead of any findings, the same as for a limit of the parser.
+priv fn give_up(why: str, files: Vec<str>, options: Options, mut out: Vec<Finding>) {
+    out.clear()
+    if !wanted(.Error, 1072, options) { return }
+    let start = place(shell.Position {})
+    out.push(Finding { file: files[0].clone(), start, end: start, severity: .Error, code: 1072, message: why.clone() })
 }
 
 priv fn replacement(c: analysis.Change, files: Vec<str>) -> Replacement {

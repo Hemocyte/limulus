@@ -127,11 +127,12 @@ pub fn check_unpassed_in_functions(s: analysis.Script, mut out: analysis.Notes) 
         if words.len() > 1 { passed.insert(name.clone()) }
         calls.push((name, id))
     }
+    // Turning off SC2120 at the function turns off both.
+    for item in functions.entries() { if s.disables(item.1, 2120) { passed.insert(item.0.clone()) } }
     for call in calls {
         let (name, id) = call
         let .Some(function) = functions.lookup(name) else { continue }
-        // Turning off SC2120 at the function turns off both.
-        if passed.contains(name) || s.disables(function, 2120) { continue }
+        if passed.contains(name) { continue }
         out.info(id, 2119, "Use ${shell.escape_for_message(name)} \"$$@\" if function's $$1 should mean script's $$1.")
         out.warn(function, 2120, "$name references arguments, but none are ever passed.")
     }
@@ -142,24 +143,29 @@ priv fn is_in_bats_test(s: analysis.Script, id: shell.NodeId) -> bool { s.path(i
 pub fn check_use_before_definition(s: analysis.Script, mut out: analysis.Notes) {
     let .Some(flow) = s.flow else { return }
     let functions: Map<str, Vec<shell.NodeId>> = Map.new()
+    let outside_tests: Set<str> = Set.new()
     for id in s.nodes {
         let .Function { name, .. } = s.kind(id) else { continue }
-        let all = functions.lookup(name) ?? []
-        all.push(id)
-        functions.insert(name.clone(), all)
+        functions.push_entry(name.clone(), id)
+        if !is_in_bats_test(s, id) { outside_tests.insert(name.clone()) }
     }
     if functions.is_empty() { return }
     for id in s.nodes {
         let .SimpleCommand { words, .. } = s.kind(id) else { continue }
         if words.is_empty() { continue }
         let .Some(name) = s.tree.literal(words[0]) else { continue }
-        let .Some(definitions) = functions.lookup(name) else { continue }
+        let .Some(definitions) = functions.get_view(name) else { continue }
+        if out.work.is_over() { return }
         // Bats loads the whole file before it runs a test, so all of them have the
         // functions outside of tests.
-        if is_in_bats_test(s, id) && definitions.any({ d => !is_in_bats_test(s, d) }) { continue }
+        if outside_tests.contains(name) && is_in_bats_test(s, id) { continue }
         // Every definition has to be later: one whose order isn't known, such as in a
         // function that nothing visibly calls, may already have run.
-        if definitions.any({ d => !flow.always_follows(d, id) }) { continue }
+        if definitions.any({ d =>
+            // With what the next question takes.
+            out.work.done += 16
+            !flow.always_follows(d, id)
+        }) { continue }
         // If one was defined before, this is another definition.
         if definitions.any({ d => flow.always_follows(id, d) }) { continue }
         out.error(id, 2218, "This function is only defined later. Move the definition up.")

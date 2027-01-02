@@ -1,0 +1,17 @@
+/// A limit on what comparing everything in a script with everything else takes.
+namespace shell
+
+/// One unit is about what comparing two characters takes, which is 2 ns.
+pub struct Work {
+    pub done: u64 = 0
+    /// Where to give up, so that what was found until then can't be used.
+    pub most: u64 = std.u64.MAX
+}
+
+pub fn Work.is_over(w: Work) -> bool { w.done >= w.most }
+
+/// Counts some more, and says whether to go on.
+pub fn Work.goes_on(mut w: Work, units: u64) -> bool {
+    if !w.is_over() { w.done += units }
+    !w.is_over()
+}

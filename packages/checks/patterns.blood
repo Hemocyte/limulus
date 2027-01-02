@@ -69,7 +69,7 @@ priv fn Patterns.add(mut p: Patterns, id: shell.NodeId, move glob: Vec<shell.Wil
 }
 
 /// Takes out the patterns that match everything that another one does.
-priv fn Patterns.take_including(mut p: Patterns, glob: Vec<shell.Wild>) -> Vec<shell.NodeId> {
+priv fn Patterns.take_including(mut p: Patterns, glob: Vec<shell.Wild>, mut work: shell.Work) -> Vec<shell.NodeId> {
     let out = p.plain.take_or_default(glob)
     if p.wild.is_empty() { return out }
     let places: Set<u64> = Set.new()
@@ -91,7 +91,7 @@ priv fn Patterns.take_including(mut p: Patterns, glob: Vec<shell.Wild>) -> Vec<s
     for at in places.items_view() {
         p.wild.with_value_mut(at) { some =>
             some.retain { x =>
-                let includes = shell.glob_includes(x.glob, glob)
+                let includes = shell.glob_includes(x.glob, glob, mut work)
                 if includes { out.push(x.id) }
                 !includes
             }
@@ -106,11 +106,12 @@ pub fn check_unmatchable_cases(s: analysis.Script, id: shell.NodeId, mut out: an
         out.warn(word, 2194, "This word is constant. Did you forget the $$ on a variable?")
     } else {
         let target = s.tree.pseudo_glob(word)
+        let many = target.contains(shell.Wild.Many)
         for item in items {
             // Something can always match a word that's only an expansion.
             if target == [shell.Wild.Many] { break }
             for p in item.patterns {
-                if shell.globs_overlap(target, s.tree.pseudo_glob(p)) { continue }
+                if shell.globs_overlap(target, many, s.tree.pseudo_glob(p), mut out.work) { continue }
                 out.warn(p, 2195, "This pattern will never match the case statement's word. Double check them.")
             }
         }
@@ -123,7 +124,7 @@ pub fn check_unmatchable_cases(s: analysis.Script, id: shell.NodeId, mut out: an
     for e in exact { if e is .Some(glob) { earlier.count(glob) } }
     for i in 0..patterns.len() {
         let later = patterns[i]
-        for first in earlier.take_including(exact[i].clone() ?? s.tree.pseudo_glob(later)) {
+        for first in earlier.take_including(exact[i].clone() ?? s.tree.pseudo_glob(later), mut out.work) {
             out.warn(first, 2221, "This pattern always overrides a later one${line_of(s, later)}")
             out.warn(later, 2222, "This pattern never matches because of a previous pattern${line_of(s, first)}")
         }

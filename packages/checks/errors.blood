@@ -57,14 +57,12 @@ priv fn sets_errexit(s: analysis.Script, id: shell.NodeId) -> bool {
     false
 }
 
-priv fn is_condition_of(branches: Vec<shell.Branch>, id: shell.NodeId) -> bool {
-    branches.any { b => b.condition.contains(id) }
-}
-
 pub fn check_set_e_suppressed(s: analysis.Script, mut out: analysis.Notes) {
     if !s.settings.errexit { return }
     let functions = defined(s)
     if functions.is_empty() { return }
+    // For each `$(..)` with a call, whether it has `set -e`.
+    let setting: Map<shell.NodeId, bool> = Map.new()
     for id in s.nodes {
         let .SimpleCommand { words, .. } = s.kind(id) else { continue }
         if words.is_empty() { continue }
@@ -78,11 +76,12 @@ pub fn check_set_e_suppressed(s: analysis.Script, mut out: analysis.Notes) {
                 .Negated { .. } => "a ! condition"
                 .AndIf { left, .. } if left == child => "an && condition"
                 .OrIf { left, .. } if left == child => "an || condition"
-                .If { branches, .. } if is_condition_of(branches, child) => "an 'if' condition"
-                .Until { condition, .. } if condition.contains(child) => "an 'until' condition"
-                .While { condition, .. } if condition.contains(child) => "a 'while' condition"
+                .If { branches, .. } if s.is_in_condition(branches, child) => "an 'if' condition"
+                .Until { body, .. } if s.is_before_body(child, body) => "an 'until' condition"
+                .While { body, .. } if s.is_before_body(child, body) => "a 'while' condition"
                 .CommandSubstitution(_) | .Backticks(_) => {
-                    if !s.settings.inherit_errexit && !sets_errexit(s, path[i]) {
+                    if !setting.contains(path[i]) { setting.insert(path[i], sets_errexit(s, path[i])) }
+                    if !s.settings.inherit_errexit && setting.lookup(path[i]) is .Some(false) {
                         out.info(word, 2311, "Bash implicitly disabled set -e for this function invocation because it's inside a command substitution. Add set -e; before it or enable inherit_errexit.")
                     }
                     continue

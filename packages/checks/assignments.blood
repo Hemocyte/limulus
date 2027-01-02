@@ -42,7 +42,7 @@ pub fn check_wrong_arithmetic_assignment(s: analysis.Script, id: shell.NodeId, m
         let op = ""
         for c: u32 in line.chars() {
             if op != "" {
-                if is_assigned(s, name) {
+                if s.assigned.contains(name) {
                     out.warn(value, 2100, "Use $$((..)) for arithmetics, e.g. i=$$((i $op 2))")
                 }
                 return
@@ -56,11 +56,6 @@ pub fn check_wrong_arithmetic_assignment(s: analysis.Script, id: shell.NodeId, m
             }
         }
     }
-}
-
-/// Whether anything in the script sets or tests a variable.
-priv fn is_assigned(s: analysis.Script, variable: str) -> bool {
-    s.events.any { e => e is .Assignment { name, .. } && name == variable }
 }
 
 pub fn check_array_as_string(s: analysis.Script, id: shell.NodeId, mut out: analysis.Notes) {

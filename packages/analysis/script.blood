@@ -32,6 +32,8 @@ pub struct Script {
     pub events: Vec<Event>
     /// Where the events of each node are in `events`.
     event_spans: Vec<Stretch>
+    /// The variables that anything in the script sets or tests.
+    pub assigned: Set<str>
     pub flow: Option<Flow>
     /// Why the script can't be checked.
     pub stopped: Option<str>
@@ -113,6 +115,7 @@ pub fn Script.new(move tree: shell.Tree, setup: Setup) -> Script {
         settings,
         events: [],
         event_spans: [],
+        assigned: Set.new(),
         flow,
         stopped,
         steps,
@@ -120,6 +123,7 @@ pub fn Script.new(move tree: shell.Tree, setup: Setup) -> Script {
     let found: Vec<Event> = []
     let event_spans: Vec<Stretch> = Vec.filled(s.nodes.len(), Stretch {})
     s.push_events(s.tree.root, mut found, mut event_spans)
+    for event in found { if event is .Assignment { name, .. } { s.assigned.insert(name.clone()) } }
     s.events = found
     s.event_spans = event_spans
     s
@@ -223,6 +227,12 @@ pub fn Script.parent(s: Script, id: shell.NodeId) -> Option<shell.NodeId> { s.pa
 pub fn Script.inside(s: Script, id: shell.NodeId) -> [shell.NodeId] from { s } {
     let at = s.spans[id.index]
     s.nodes[at.from.to_u64()..at.to.to_u64()]
+}
+
+/// How many nodes `inside` gives.
+pub fn Script.size(s: Script, id: shell.NodeId) -> u64 {
+    let at = s.spans[id.index]
+    (at.to - at.from).to_u64()
 }
 
 /// Whether a node is before another one in `nodes`.
@@ -420,7 +430,7 @@ pub fn Script.is_condition(s: Script, id: shell.NodeId) -> bool {
         let decides = match s.kind(p) {
             .BatsTest { .. } => true
             .AndIf { left, .. } | .OrIf { left, .. } => left == at
-            .If { branches, .. } => branches.any { b => ends_with_node(b.condition, at) }
+            .If { branches, .. } => s.ends_condition(branches, at)
             .While { condition, .. } | .Until { condition, .. } => ends_with_node(condition, at)
             _ => false
         }
@@ -428,6 +438,33 @@ pub fn Script.is_condition(s: Script, id: shell.NodeId) -> bool {
         at = p
     }
     false
+}
+
+/// Whether a command in an `if` is the last one of a condition.
+priv fn Script.ends_condition(s: Script, branches: Vec<shell.Branch>, id: shell.NodeId) -> bool {
+    !branches.is_empty() && ends_with_node(branches[s.branch_with(branches, id)].condition, id)
+}
+
+/// Whether a command in an `if` is in a condition.
+pub fn Script.is_in_condition(s: Script, branches: Vec<shell.Branch>, id: shell.NodeId) -> bool {
+    !branches.is_empty() && s.is_before_body(id, branches[s.branch_with(branches, id)].body)
+}
+
+/// Whether a command of a loop or an `if` is in the condition before a body.
+pub fn Script.is_before_body(s: Script, id: shell.NodeId, body: Vec<shell.NodeId>) -> bool {
+    body.is_empty() || s.comes_before(id, body[0])
+}
+
+/// The branch of an `if` that has a command, or the last one for those in `else`.
+priv fn Script.branch_with(s: Script, branches: Vec<shell.Branch>, id: shell.NodeId) -> u64 {
+    // There can be many branches, which are in order.
+    let from: u64 = 0
+    let to = branches.len()
+    while from + 1 < to {
+        let middle = (from + to) / 2
+        if s.comes_before(id, branches[middle].condition[0]) { to = middle } else { from = middle }
+    }
+    from
 }
 
 priv fn ends_with_node(ids: Vec<shell.NodeId>, id: shell.NodeId) -> bool {
