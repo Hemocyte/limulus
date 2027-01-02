@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.4.0](https://github.com/hemocyte/limulus/compare/v0.3.0...v0.4.0) (2027-01-02)
+<!-- birgus: 90fa0226622673699d79017e7dbe2e6bae22e40c -->
+
+### Features
+
+* tell callers of the library how much work a check took ([#52](https://github.com/hemocyte/limulus/issues/52)) ([4000467](https://github.com/hemocyte/limulus/commit/400046746ccd8612fdeaf0a3d6afa5d02a3a09db))
+
+### Bug Fixes
+
+* don't install a program that stops with an error when it starts ([#51](https://github.com/hemocyte/limulus/issues/51)) ([10673f7](https://github.com/hemocyte/limulus/commit/10673f731625fda2893c025a04299e8d84e826fa))
+* count more of the work in the limit on steps ([#56](https://github.com/hemocyte/limulus/issues/56)) ([90fa022](https://github.com/hemocyte/limulus/commit/90fa0226622673699d79017e7dbe2e6bae22e40c))
+
+### Performance Improvements
+
+* check long commands, lists and pipelines faster ([#57](https://github.com/hemocyte/limulus/issues/57)) ([0befe2a](https://github.com/hemocyte/limulus/commit/0befe2a8d9640ab4271281e805057ae83c4bd534))
+* follow long values and `case` commands with less time and memory ([#58](https://github.com/hemocyte/limulus/issues/58)) ([c648323](https://github.com/hemocyte/limulus/commit/c648323b39046182ce6a9220ba8a06acc49d775e))
+
 ## [0.3.0](https://github.com/hemocyte/limulus/compare/v0.2.0...v0.3.0) (2027-01-01)
 <!-- birgus: 82d7f95a5b9bb4091e708a66ec59c0dc8c9d7f55 -->
 
