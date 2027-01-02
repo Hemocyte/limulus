@@ -67,6 +67,12 @@ test "a name in another expansion doesn't have to be assigned" {
     check_codes("checkUnassignedReferences", [], "echo \"$${a:+$$a $$b}\"")
 }
 
+test "a long value still has the right properties" {
+    let double = "a=$$a$$a\n".repeat(100)
+    check_codes("checkSpacefulnessCfg", [], "a=b\n${double}echo $$a")
+    check_codes("checkSpacefulnessCfg", [2086], "a='b c'\n${double}echo $$a")
+}
+
 test "checkPS1Assignments leaves out what's enclosed on each line" {
     check_codes("checkPS1Assignments", [], "PS1='a\\[\\e[0m\\] b \\[\\e[1m\\]'")
     check_codes("checkPS1Assignments", [], "PS1='\\[\\e\\]\n\\[\\e\\]'")

@@ -818,13 +818,17 @@ pub fn Engine.value_of(mut e: Engine, value: Value) -> Variable {
     }
 }
 
+/// The longest value to put together from others, in bytes. No check looks
+/// at the text itself, so longer ones aren't worth their memory.
+priv const LONGEST_JOINED: u64 = 1000
+
 /// The value of `$a$b`.
 pub fn Engine.joined(mut e: Engine, a: Variable, b: Variable) -> Variable {
     let literal: u32 = 0
     if a.literal != 0 && b.literal != 0 {
         let x: view str = e.literals[a.literal.to_u64() - 1]
         let y: view str = e.literals[b.literal.to_u64() - 1]
-        literal = if x.is_empty() { b.literal } else if y.is_empty() { a.literal } else {
+        literal = if x.is_empty() { b.literal } else if y.is_empty() { a.literal } else if x.len() + y.len() > LONGEST_JOINED { 0 } else {
             let both = "$x$y"
             e.literal(both)
         }
@@ -1001,6 +1005,8 @@ priv const MANY: u64 = 8
 priv struct Joined {
     count: u64 = 0
     state: Option<State> = .None
+    /// How many of all the steps before it have run.
+    arrived: u64 = 0
 }
 
 /// Runs the steps from `entry` until nothing changes.
@@ -1023,18 +1029,22 @@ pub fn Engine.settle(mut e: Engine, g: Graph, entry: u32) -> Vec<Settled> {
         let input = known.state
         // Whether all steps so far have a state.
         let all = true
-        for i in first + known.count..last {
-            let at = e.settled[e.before.steps[i].to_u64()]
+        let left = if many { known.arrived - known.count } else { last - first }
+        let next = first + known.count
+        while next < last && left > 0 {
+            let at = e.settled[e.before.steps[next].to_u64()]
+            next += 1
             if at == NOWHERE {
-                if many && all { joined.insert(step, Joined { count: i - first, state: input }) }
+                if many && all { joined.insert(step, Joined { count: next - 1 - first, state: input, arrived: known.arrived }) }
                 all = false
                 continue
             }
+            left -= 1
             let state = states[at.to_u64()].after
             if state.unreachable { continue }
             input = .Some(if input is .Some(i) { e.merge(i, state) } else { state })
         }
-        if many && all { joined.insert(step, Joined { count: last - first, state: input }) }
+        if many && all { joined.insert(step, Joined { count: next - first, state: input, arrived: known.arrived }) }
         let start = input ?? (if first == last { State {} } else { UNREACHABLE })
         e.input = start
         e.output = start
@@ -1048,12 +1058,24 @@ pub fn Engine.settle(mut e: Engine, g: Graph, entry: u32) -> Vec<Settled> {
             states[at.to_u64()] = result
             if !joined.is_empty() {
                 let (next, end) = e.after.range(step)
-                for i in next..end { joined.remove(e.after.steps[i]) }
+                for i in next..end {
+                    let after = e.after.steps[i]
+                    if joined.lookup(after) is .Some(j) { joined.insert(after, Joined { arrived: j.arrived }) }
+                }
             }
             if e.same(old, result.after) { continue }
         } else {
             e.settled[step.to_u64()] = states.len().to_u32()
             states.push(result)
+            let (next, end) = e.after.range(step)
+            for i in next..end {
+                let after = e.after.steps[i]
+                let (from, to) = e.before.range(after)
+                if to - from < MANY { continue }
+                let j = joined.lookup(after) ?? Joined {}
+                j.arrived += 1
+                joined.insert(after, j)
+            }
         }
         // The last one first, since a step that's lower than the others is added at the end.
         let (next, i) = e.after.range(step)
@@ -1079,10 +1101,16 @@ priv fn put_at(mut list: Vec<u32>, at: u64, x: u32) {
 
 /// Adds a step to those to run, the lowest of which is last.
 priv fn add_pending(mut pending: Vec<u32>, step: u32) {
-    let i = pending.len()
-    while i > 0 && pending[i - 1] < step { i -= 1 }
-    if i > 0 && pending[i - 1] == step { return }
-    put_at(mut pending, i, step)
+    // How many are at least as high. Often it's all of them, and else it can be any number.
+    let from: u64 = 0
+    let to = pending.len()
+    if to == 0 || pending[to - 1] >= step { from = to }
+    while from < to {
+        let middle = (from + to) / 2
+        if pending[middle] >= step { from = middle + 1 } else { to = middle }
+    }
+    if from > 0 && pending[from - 1] == step { return }
+    put_at(mut pending, from, step)
 }
 
 // The result
