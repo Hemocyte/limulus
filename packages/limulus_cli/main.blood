@@ -1,7 +1,7 @@
 /// The `limulus` program. It takes the same flags as `shellcheck` and prints the same.
 namespace limulus_cli
 
-priv const VERSION: str = "0.3.0"
+priv const VERSION: str = "0.4.0"
 
 // Exit statuses. When scripts have different ones, the worst counts.
 priv const FOUND: u8 = 1
