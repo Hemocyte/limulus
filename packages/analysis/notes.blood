@@ -28,7 +28,20 @@ pub struct Change {
 
 pub struct Notes {
     pub list: Vec<Note> = []
+    /// What the checks did that can grow faster than the script.
+    pub work: shell.Work = shell.Work {}
 }
+
+/// How much work counts as one step.
+priv const WORK_OF_STEP: u64 = 512
+
+/// For the notes of a script, whose checks may take the steps that the data flow left.
+pub fn Script.notes(s: Script) -> Notes {
+    Notes { work: shell.Work { most: (MOST_STEPS - std.num.min(s.steps, MOST_STEPS)) * WORK_OF_STEP } }
+}
+
+/// How many steps the checks took.
+pub fn Notes.steps(n: Notes) -> u64 { n.work.done / WORK_OF_STEP }
 
 pub fn Notes.add(mut n: Notes, severity: shell.Severity, node: shell.NodeId, code: u32, move message: str) {
     n.list.push(Note { node, severity, code, message })
@@ -93,15 +106,32 @@ pub fn Script.kept(s: Script, move notes: Notes, check_sourced: bool) -> Vec<Not
             _ => if s.parent(id) is .Some(p) { nearest[p.index] } else { .None }
         }
     }
+    // Whether a code is off there. A directive can have many codes.
+    let known: Map<(shell.NodeId, u32), bool> = Map.new()
     for note in notes.list {
         if !seen.insert(note.clone()) { continue }
-        let off = false
-        let at = nearest[note.node.index]
-        while !off && at is .Some(p) {
-            off = s.tree.disables(p, note.code) || (!check_sourced && s.kind(p) is .Include { .. })
-            at = if s.parent(p) is .Some(outer) { nearest[outer.index] } else { .None }
+        if nearest[note.node.index] is .Some(first) {
+            let key = (first, note.code)
+            if !known.contains(key) { known.insert(key, s.turns_off(nearest, first, note.code, check_sourced)) }
+            if known.lookup(key) is .Some(true) { continue }
         }
-        if !off { out.push(note.clone()) }
+        out.push(note.clone())
     }
     out
+}
+
+/// Whether a code is off in a node that can turn findings off, by that node or one around it.
+priv fn Script.turns_off(
+    s: Script,
+    nearest: Vec<Option<shell.NodeId>>,
+    first: shell.NodeId,
+    code: u32,
+    check_sourced: bool,
+) -> bool {
+    let at: Option<shell.NodeId> = .Some(first)
+    while at is .Some(p) {
+        if s.tree.disables(p, code) || (!check_sourced && s.kind(p) is .Include { .. }) { return true }
+        at = if s.parent(p) is .Some(outer) { nearest[outer.index] } else { .None }
+    }
+    false
 }

@@ -152,7 +152,7 @@ priv fn is_bash_variable(s: analysis.Script, name: str) -> bool {
     if !shell.one_of(name, BASH_VARIABLES) && !shell.one_of(name, ["COPROC", "FUNCNAME", "GROUPS", "HISTCMD", "MAPFILE"]) {
         return false
     }
-    !(name == "_" && s.dialect is .Dash | .BusyboxSh) && !is_assigned(s, name)
+    !(name == "_" && s.dialect is .Dash | .BusyboxSh) && !s.assigned.contains(name)
 }
 
 /// What bash's kinds of `${..}` look like, by their codes.

@@ -326,7 +326,8 @@ priv struct Engine {
 }
 
 /// How many steps a script may take. A run of a function also counts the ones it's in, since
-/// it keeps the way to it. Work that grows within a step counts too, see `WORK`.
+/// it keeps the way to it. Work that grows within a step counts too, see `WORK`. The checks share
+/// the limit, see `Script.notes`.
 priv const MOST_STEPS: u64 = 3_000_000
 priv const TOO_LONG: str = "The data flow in this script takes too long to follow, so Limulus can't check it."
 /// How much work counts as one more step. What a call did before is reused, but looking it up

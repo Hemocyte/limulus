@@ -152,7 +152,7 @@ test "check_counted gives the same findings as check, and the steps" {
     assert checked.found == found_in(script, Options {})
     // The same numbers on every computer.
     assert checked.steps == 38
-    assert steps_of(all_calling(7), Options {}) == 27131
+    assert steps_of(all_calling(7), Options {}) == 27132
 }
 
 /// Calls a function after each place that may have defined it, so each call may run any of those.
@@ -177,13 +177,81 @@ test "calls whose results are reused count as steps" {
     assert flow_steps(script) > 2000 * 400 / 64
 }
 
+/// What the finding says if the script is over the limit, and nothing if it isn't.
+priv fn over_limit(script: str) -> Option<str> {
+    let found = found_in(script, Options {})
+    if !found.any({ f => f.code == 1072 }) { return .None }
+    // There's never another one with it.
+    assert found.len() == 1
+    .Some(found[0].message.clone())
+}
+
+priv const TOO_LONG_TO_CHECK: str = "Some checks take too long for this script, so Limulus can't check it."
+
 test "calls of functions reach the limit on steps" {
     let under = redefining(1845)
     assert flow_steps(under) < 3_000_000
-    assert !found_in(under, Options {}).any { f => f.code == 1072 }
+    assert over_limit(under) == .None
     let over = redefining(1846)
     assert flow_steps(over) >= 3_000_000
-    assert [f.code for f in found_in(over, Options {})] == [1072]
+    assert (over_limit(over) ?? "").contains("data flow")
+}
+
+test "the checks and the data flow share the limit on steps" {
+    // Neither half reaches it alone.
+    let first = redefining(1500)
+    assert over_limit(called_early(5587)) == .None
+    assert over_limit("$first${called_early(5586)}") == .None
+    assert over_limit("$first${called_early(5587)}") == .Some(TOO_LONG_TO_CHECK)
+}
+
+/// A different name for each number, from the same letters.
+priv fn letters(number: u64, length: u64, of: Vec<str>) -> str {
+    let out = ""
+    let left = number
+    for _ in 0..length {
+        out.push(of[left % of.len()])
+        left = left / of.len()
+    }
+    out
+}
+
+/// Assigns variables, and uses others with similar names.
+priv fn similar_names(count: u64) -> str {
+    let script = "#!/bin/sh\n"
+    for i in 0..count {
+        let name = letters(i, 8, ["a", "b", "c"])
+        script.push("export ABC$name=1\necho \"$$CAB$name\"\n")
+    }
+    script
+}
+
+/// A `case` with patterns that are all similar.
+priv fn similar_patterns(count: u64) -> str {
+    let script = "#!/bin/sh\ncase $$1 in\n"
+    for i in 0..count { script.push("${letters(i, 14, ["a*", "b*"])}) ;;\n") }
+    script.push("esac\n")
+    script
+}
+
+/// Calls a function before each place that defines it.
+priv fn called_early(count: u64) -> str {
+    "#!/bin/sh\n${std.text.repeat("g\n", count)}${std.text.repeat("g() { :; }\n", count)}"
+}
+
+/// How many more steps a script takes than two of half its length.
+priv fn beyond_twice(long: str, short: str) -> u64 { steps_of(long, Options {}) - 2 * steps_of(short, Options {}) }
+
+test "comparing names, patterns and definitions counts as steps" {
+    // Twice as long is four times the comparisons. `scripts/test-limits` reaches the limit with these.
+    assert beyond_twice(similar_names(800), similar_names(400)) > 2 * beyond_twice(similar_names(400), similar_names(200))
+    assert beyond_twice(similar_patterns(800), similar_patterns(400)) > 2 * beyond_twice(similar_patterns(400), similar_patterns(200))
+    assert beyond_twice(called_early(800), called_early(400)) > 2 * beyond_twice(called_early(400), called_early(200))
+}
+
+test "comparing calls with definitions reaches the limit on steps" {
+    assert over_limit(called_early(9698)) == .None
+    assert over_limit(called_early(9699)) == .Some(TOO_LONG_TO_CHECK)
 }
 
 test "the steps grow with the script, its data flow and the files it sources" {

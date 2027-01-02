@@ -439,9 +439,10 @@ pub fn run_one(s: analysis.Script, check: Run) -> analysis.Notes {
 }
 
 priv fn run_all(s: analysis.Script, runs: Vec<Check>, plan: Plan) -> analysis.Notes {
-    let out = analysis.Notes {}
-    for c in runs { if c.run is .Whole { run: f } { f(s, mut out) } }
+    let out = s.notes()
+    for c in runs { if c.run is .Whole { run: f } && !out.work.is_over() { f(s, mut out) } }
     for id in s.nodes {
+        if out.work.is_over() { break }
         let looking = plan.by_kind[s.kind(id).name().index()]
         while looking.take_first() is .Some(i) {
             if runs[i].run is .Each { run: f, .. } { f(s, id, mut out) }

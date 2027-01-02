@@ -112,7 +112,7 @@ priv fn check_string_operand(s: analysis.Script, id: shell.NodeId, op: str, doub
         out.error(id, 2170, "Invalid number for $op. Use ${string_operator(op, "\\")} to compare as string (or use $fix to expand as $kind).")
         return
     }
-    if is_variable && !s.tree.word_parts(id).any({ p => s.tree.is_quotes(p) }) && is_assigned(s, text) { return }
+    if is_variable && !s.tree.word_parts(id).any({ p => s.tree.is_quotes(p) }) && s.assigned.contains(text) { return }
     out.warn(id, 2309, "$op treats this as $kind. Use ${string_operator(op, "")} to compare as string (or expand explicitly with $fix).")
 }
 
@@ -190,7 +190,7 @@ pub fn check_constant_ifs(s: analysis.Script, id: shell.NodeId, mut out: analysi
     if (double && is_arithmetic_op(op)) || op == "-nt" || op == "-ot" || op == "-ef" { return }
     if s.tree.is_constant(left) && s.tree.is_constant(right) {
         out.warn(id, 2050, "This expression is constant. Did you forget the $$ on a variable?")
-    } else if is_equality(op) && !s.tree.words_can_be_equal(left, right) {
+    } else if is_equality(op) && !s.tree.words_can_be_equal(left, right, mut out.work) {
         out.warn(id, 2193, "The arguments to this comparison can never be equal. Make sure your syntax is correct.")
     }
 }
@@ -658,7 +658,7 @@ pub fn check_default_case(s: analysis.Script, id: shell.NodeId, mut out: analysi
     let .Case { items, .. } = s.kind(id) else { return }
     for item in items {
         for p in item.patterns {
-            if s.tree.exact_pseudo_glob(p) is .Some(glob) && shell.glob_includes(glob, [.Many]) { return }
+            if s.tree.exact_pseudo_glob(p) is .Some(glob) && glob == [shell.Wild.Many] { return }
         }
     }
     out.info(id, 2249, "Consider adding a default *) case, even if it just exits with error.")

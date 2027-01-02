@@ -96,22 +96,17 @@ pub fn check_unassigned_references(s: analysis.Script, mut out: analysis.Notes) 
 pub fn check_unassigned_uppercase(s: analysis.Script, mut out: analysis.Notes) { check_unassigned(s, true, mut out) }
 
 priv fn check_unassigned(s: analysis.Script, uppercase: bool, mut out: analysis.Notes) {
-    let written: Set<str> = Set.new()
-    let names: Vec<str> = []
-    for event in s.events {
-        let .Assignment { name, .. } = event else { continue }
-        if written.insert(name.clone()) && shell.is_variable_name(name) { names.push(name.clone()) }
-    }
+    let names = [name.clone() for name in s.assigned.items_view() if shell.is_variable_name(name)]
     names.sort_by { a, b => std.text.cmp(a, b) }
     let letters = [letters_of(name) for name in names]
     let seen: Set<str> = Set.new()
     let expansions: Map<shell.NodeId, Expansion> = Map.new()
     for event in s.events {
         let .Reference { place, name, .. } = event else { continue }
-        if written.contains(name) || !seen.insert(name.clone()) || !shell.is_variable_name(name) { continue }
+        if s.assigned.contains(name) || !seen.insert(name.clone()) || !shell.is_variable_name(name) { continue }
         if shell.one_of(name, shell.data.INTERNAL_VARIABLES) { continue }
         if is_exempt(s, name, place, mut expansions) { continue }
-        let similar = closest(name, names, letters)
+        let similar = closest(name, names, letters, mut out.work)
         if uppercase || has_lowercase(name) {
             let tip = ""
             if shell.one_of(name, shell.data.COMMON_COMMANDS) {
@@ -180,7 +175,8 @@ priv fn letters_of(name: str) -> u64 {
 }
 
 /// The most similar name, if it's similar enough to be a misspelling.
-priv fn closest(name: str, names: Vec<str>, letters: Vec<u64>) -> Option<str> {
+priv fn closest(name: str, names: Vec<str>, letters: Vec<u64>, mut work: shell.Work) -> Option<str> {
+    if !work.goes_on(names.len() / 2) { return .None }
     let best: u64 = 3
     let found: Option<str> = .None
     let lower = name.lower()
@@ -191,8 +187,9 @@ priv fn closest(name: str, names: Vec<str>, letters: Vec<u64>) -> Option<str> {
         let candidate: view str = names[i]
         // None are the same, or it would be assigned.
         if best == 1 { break }
+        if !work.goes_on(14 + candidate.len() / 2) { return .None }
         let same = candidate.len() == name.len() && candidate.lower() == lower
-        let distance = if same { 1 } else { edits(name, candidate, best) }
+        let distance = if same { 1 } else { edits(name, candidate, best, mut work) }
         if distance < best {
             best = distance
             found = .Some(candidate.to_owned())
@@ -204,7 +201,7 @@ priv fn closest(name: str, names: Vec<str>, letters: Vec<u64>) -> Option<str> {
 
 /// The number of characters to add, remove or change to turn one name into another,
 /// or `limit` if it's not below that.
-priv fn edits(a: str, b: str, limit: u64) -> u64 {
+priv fn edits(a: str, b: str, limit: u64, mut work: shell.Work) -> u64 {
     let longer = std.num.max(a.len(), b.len())
     let shorter = std.num.min(a.len(), b.len())
     if longer - shorter >= limit { return limit }
@@ -222,8 +219,12 @@ priv fn edits(a: str, b: str, limit: u64) -> u64 {
             least = std.num.min(least, row[j + 1])
         }
         // It never gets less in the next rows.
-        if least >= limit { return limit }
+        if least >= limit {
+            work.done += (i + 1) * 8
+            return limit
+        }
     }
+    work.done += a.len() * 8
     row[b.len()]
 }
 
@@ -273,8 +274,8 @@ priv fn expansions_seen_by(s: analysis.Script, id: shell.NodeId) -> Vec<shell.No
 /// A `for` loop over the values of arrays.
 priv struct ValueLoop {
     loop_: shell.NodeId
-    /// The words of the loop that are arrays, with their names.
-    arrays: Vec<(shell.NodeId, str)>
+    /// The arrays by name, each with the first word of the loop that has its values.
+    arrays: Map<str, shell.NodeId>
 }
 
 pub fn check_array_value_used_as_index(s: analysis.Script, mut out: analysis.Notes) {
@@ -283,23 +284,21 @@ pub fn check_array_value_used_as_index(s: analysis.Script, mut out: analysis.Not
         match event {
             .Assignment { base, name, array, source, .. } => {
                 if s.kind(base) is .For { .. } && !array && source is .Words(words) {
-                    let arrays: Vec<(shell.NodeId, str)> = []
-                    for w in words { if array_with_values(s, w) is .Some(found) { arrays.push((w, found)) } }
+                    let arrays: Map<str, shell.NodeId> = Map.new()
+                    for w in words {
+                        if array_with_values(s, w) is .Some(found) && !arrays.contains(found) { arrays.insert(found, w) }
+                    }
                     loops.insert(name.clone(), ValueLoop { loop_: base, arrays })
                 } else {
                     loops.remove(name)
                 }
             }
             .Reference { place, name, .. } => {
-                let .Some(l) = loops.lookup(name) else { continue }
-                let .Some(index) = array_indexed_with(s, name, place) else { continue }
-                for a in l.arrays {
-                    if a.1 != index.1 { continue }
-                    if s.is_parent_of(l.loop_, place) {
-                        out.warn(a.0, 2302, "This loops over values. To loop over keys, use \"$${!array[@]}\".")
-                        out.warn(index.0, 2303, "${shell.escape_for_message(name)} is an array value, not a key. Use directly or loop over keys instead.")
-                    }
-                    break
+                let .Some(l) = loops.get_view(name) else { continue }
+                let .Some(index) = array_indexed_with(s, name, place, mut out.work) else { continue }
+                if l.arrays.lookup(index.1) is .Some(word) && s.is_parent_of(l.loop_, place) {
+                    out.warn(word, 2302, "This loops over values. To loop over keys, use \"$${!array[@]}\".")
+                    out.warn(index.0, 2303, "${shell.escape_for_message(name)} is an array value, not a key. Use directly or loop over keys instead.")
                 }
             }
             _ => ()
@@ -318,7 +317,13 @@ priv fn array_with_values(s: analysis.Script, id: shell.NodeId) -> Option<str> {
 }
 
 /// The array that a variable is an index of, and where to report that.
-priv fn array_indexed_with(s: analysis.Script, name: str, id: shell.NodeId) -> Option<(shell.NodeId, str)> {
+priv fn array_indexed_with(
+    s: analysis.Script,
+    name: str,
+    id: shell.NodeId,
+    mut work: shell.Work,
+) -> Option<(shell.NodeId, str)> {
+    if work.is_over() { return .None }
     let outer = s.parent(id)?
     match s.kind(id) {
         .Parameter { content, .. } => {
@@ -326,6 +331,7 @@ priv fn array_indexed_with(s: analysis.Script, name: str, id: shell.NodeId) -> O
             // Is it ${arr[$name]}?
             if !(s.kind(outer) is .Word(_)) { return .None }
             let .Parameter { content: around, .. } = s.kind(s.parent(outer)?) else { return .None }
+            work.done += s.size(around) * 7
             let parts = s.tree.word_parts(around)
             if parts.len() < 3 || parts[1] != id { return .None }
             if !(s.kind(parts[0]) is .Literal(_)) || !(s.kind(parts[2]) is .Literal(_)) { return .None }
@@ -337,6 +343,7 @@ priv fn array_indexed_with(s: analysis.Script, name: str, id: shell.NodeId) -> O
             // Is it ${something[name]}?
             if !(s.kind(outer) is .Parameter { .. }) { return .None }
             let text = s.tree.simplified(id)
+            work.done += s.size(id) * 7 + text.len() / 16
             if !shell.braced_modifier(text).starts_with("[$name]") { return .None }
             .Some((outer, shell.braced_reference(text)))
         }

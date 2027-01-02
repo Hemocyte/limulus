@@ -185,11 +185,16 @@ pub fn check_while_getopts_case(s: analysis.Script, c: Called, mut out: analysis
         if s.kind(p) is .Script { .. } { return }
         if s.kind(p) is .While { body: inside, .. } {
             body = inside.clone()
+            out.work.done += body.len() / 4
             break
         }
     }
     let found: Option<shell.NodeId> = .None
-    for b in body { if found is .None { found = case_in(s, b) } }
+    for b in body {
+        out.work.done += 25
+        found = case_in(s, b)
+        if found is .Some(_) { break }
+    }
     let .Some(id) = found else { return }
     let .Case { word, items } = s.kind(id) else { return }
     // It has to be a `case` on the variable, which nothing else changes.
@@ -198,12 +203,16 @@ pub fn check_while_getopts_case(s: analysis.Script, c: Called, mut out: analysis
     let .Parameter { content, .. } = s.kind(parts[0]) else { return }
     let named = s.tree.word_parts(content)
     if named.len() != 1 || !(s.kind(named[0]) is .Literal(text) && text == variable) { return }
-    if body.any({ b => s.modifies(b, variable) }) { return }
+    for b in body {
+        out.work.done += 10 + s.events_in(b).len() * 4
+        if s.modifies(b, variable) { return }
+    }
 
     let handled: Map<str, shell.NodeId> = Map.new()
     let other = false
     for item in items {
         for p in item.patterns {
+            out.work.done += 130
             match s.tree.literal(p) {
                 .Some(text) => handled.insert(text, p)
                 .None => other = true

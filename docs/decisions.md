@@ -74,10 +74,12 @@ Blood, by the author of Limulus.
 - **Runs are only merged for what a check asks.** A function is analyzed again for each different state it's
   called in, and ShellCheck merges the results of all those runs before the checks start. Limulus keeps the
   runs, and merges what they say about one variable at one step when a check asks for it.
-- **The data flow has a limit on steps.** It takes at most 3,000,000, and real scripts get to 700,000. Beyond
-  that, the script gets one finding, SC1072, that says so. A result that is reused counts for what looking it
-  up and merging it takes. Counting steps and not time gives the same findings on every computer. The code of
-  ShellCheck stops with an error after 1,000,000 steps in one function.
+- **The data flow and the checks have a limit on steps.** Together they take at most 3,000,000, and real
+  scripts get to 700,000. Beyond that, the script gets one finding, SC1072, that says so. Of the checks, only
+  what compares many things in a script with each other counts, and a step is about as much work there. In the
+  data flow, a result that is reused counts for what looking it up and merging it takes. Counting steps and not
+  time gives the same findings on every computer. The code of ShellCheck stops with an error after 1,000,000
+  steps in one function.
 - **An analysis remembers its lookups and merges.** A lookup outside the current function gives the same
   answer until that function ends, and so does a merge of two map nodes.
 

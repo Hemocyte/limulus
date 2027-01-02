@@ -328,7 +328,7 @@ pub fn check_translated_string_variable(s: analysis.Script, id: shell.NodeId, mu
     let .DollarDoubleQuoted(parts) = s.kind(id) else { return }
     if parts.len() != 1 { return }
     let .Literal(text) = s.kind(parts[0]) else { return }
-    if !shell.is_variable_name(text) || !is_assigned(s, text) { return }
+    if !shell.is_variable_name(text) || !s.assigned.contains(text) { return }
     out.with_fix(.Warning, id, 2256, "This translated string is the name of a variable. Flip leading $$ and \" if this should be a quoted substitution.", [
         s.replace_start(id, 2, "\"$$"),
     ])
